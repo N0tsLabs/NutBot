@@ -1,0 +1,1196 @@
+/* 坚果助手 · 桌面控制台（零框架，纯 DOM） */
+
+const STATUS_LABEL = {
+  queued: '排队中',
+  awaiting_approval: '待批准',
+  running: '执行中',
+  succeeded: '成功',
+  failed: '失败',
+  canceled: '已取消',
+  timeout: '超时',
+  rejected: '已拦截',
+};
+const TERMINAL = ['succeeded', 'failed', 'canceled', 'timeout', 'rejected'];
+const ROUTES = [
+  ['assistant', '助手'],
+  ['devices', '设备'],
+  ['memory', '记忆'],
+  ['automation', '自动化'],
+  ['settings', '设置'],
+];
+
+const PAGE_META = {
+  assistant: ['助手', '一句话交给它，在任意一台设备上执行'],
+  devices: ['设备', '配对后的电脑共享同一个 Harness'],
+  memory: ['记忆', '随 Harness 同步的长期记忆'],
+  automation: ['自动化', '定时任务、技能与 MCP 配置'],
+  settings: ['设置', '人格、执行策略与 agent 模板'],
+};
+
+const state = {
+  token: localStorage.getItem('n0ts.token') || '',
+  route: 'assistant',
+  bootstrap: null,
+  devices: [],
+  tasks: [],
+  skills: [],
+  tasksLoading: false,
+  memoryQuery: '',
+  automationTab: 'schedules',
+  openTask: null,
+  es: null,
+  modal: null,
+};
+
+const $ = (selector, root = document) => root.querySelector(selector);
+const view = () => $('#view');
+
+/* --------------------------------- DOM --------------------------------- */
+
+function h(tag, attrs = {}, ...children) {
+  const node = document.createElement(tag);
+  for (const [key, value] of Object.entries(attrs || {})) {
+    if (value === null || value === undefined || value === false) continue;
+    if (key === 'class') node.className = value;
+    else if (key === 'text') node.textContent = value;
+    else if (key === 'dataset') Object.assign(node.dataset, value);
+    else if (key === 'value') node.value = value;
+    else if (key === 'checked') node.checked = Boolean(value);
+    else if (key.startsWith('on') && typeof value === 'function') node.addEventListener(key.slice(2).toLowerCase(), value);
+    else node.setAttribute(key, value);
+  }
+  append(node, children);
+  return node;
+}
+
+function append(node, children) {
+  for (const child of children.flat(Infinity)) {
+    if (child === null || child === undefined || child === false || child === '') continue;
+    node.append(child instanceof Node ? child : document.createTextNode(String(child)));
+  }
+  return node;
+}
+
+function badge(status) {
+  return h('span', { class: `badge ${status}` }, STATUS_LABEL[status] || status);
+}
+
+function fmtTime(value) {
+  if (!value) return '—';
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return String(value);
+  return date.toLocaleString('zh-CN', { hour12: false, month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' });
+}
+
+function truncate(text, max) {
+  const value = String(text ?? '');
+  return value.length > max ? `${value.slice(0, max - 1)}…` : value;
+}
+
+function formatBytes(bytes) {
+  if (!bytes) return '0 B';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+}
+
+function toast(message, bad = false) {
+  const node = $('#toast');
+  node.textContent = message;
+  node.className = `toast show${bad ? ' bad' : ''}`;
+  clearTimeout(toast._timer);
+  toast._timer = setTimeout(() => { node.className = 'toast'; }, 2800);
+}
+
+/* --------------------------------- API --------------------------------- */
+
+async function api(path, options = {}) {
+  const response = await fetch(path, {
+    method: options.method || 'GET',
+    headers: {
+      ...(state.token ? { authorization: `Bearer ${state.token}` } : {}),
+      ...(options.body ? { 'content-type': 'application/json' } : {}),
+    },
+    body: options.body ? JSON.stringify(options.body) : undefined,
+  });
+  const text = await response.text();
+  let data = {};
+  try { data = text ? JSON.parse(text) : {}; } catch { data = { raw: text }; }
+  if (response.status === 401) {
+    if (state.route !== 'login') showLogin();
+    throw new Error('访问令牌无效');
+  }
+  if (!response.ok) throw new Error(data?.error?.message || `HTTP ${response.status}`);
+  return data;
+}
+
+async function apiPublic(path, options = {}) {
+  const response = await fetch(path, {
+    method: options.method || 'GET',
+    headers: options.body ? { 'content-type': 'application/json' } : {},
+    body: options.body ? JSON.stringify(options.body) : undefined,
+  });
+  const text = await response.text();
+  let data = {};
+  try { data = text ? JSON.parse(text) : {}; } catch { data = { raw: text }; }
+  if (!response.ok) throw new Error(data?.error?.message || `HTTP ${response.status}`);
+  return data;
+}
+
+/* --------------------------------- 启动 --------------------------------- */
+
+async function boot() {
+  try {
+    state.bootstrap = await apiPublic('/api/bootstrap');
+  } catch (err) {
+    $('#boot').innerHTML = `<p>无法连接本机内核：${String(err.message)}</p>`;
+    return;
+  }
+
+  if (!window.n0tsDesktop?.token && !state.token) {
+    state.token = localStorage.getItem('n0ts.token') || '';
+  }
+  if (window.n0tsDesktop?.token) state.token = window.n0tsDesktop.token;
+
+  if (!state.bootstrap.initialized) {
+    showOnboarding();
+    return;
+  }
+  if (!state.token) {
+    showLogin();
+    return;
+  }
+  try {
+    await api('/api/login', { method: 'POST', body: { token: state.token } });
+  } catch {
+    showLogin();
+    return;
+  }
+  showApp();
+  await refreshAll();
+  connectEvents();
+  navigate(location.hash.slice(1) || 'assistant');
+}
+
+function storeToken(token) {
+  state.token = token;
+  if (!window.n0tsDesktop) localStorage.setItem('n0ts.token', token);
+}
+
+function showOnboarding() {
+  $('#boot').classList.add('hidden');
+  $('#login').classList.add('hidden');
+  $('#app').classList.add('hidden');
+  $('#onboarding').classList.remove('hidden');
+}
+
+function showLogin() {
+  $('#boot').classList.add('hidden');
+  $('#onboarding').classList.add('hidden');
+  $('#app').classList.add('hidden');
+  $('#login').classList.remove('hidden');
+  setTimeout(() => $('#token-input')?.focus(), 40);
+}
+
+function showApp() {
+  $('#boot').classList.add('hidden');
+  $('#onboarding').classList.add('hidden');
+  $('#login').classList.add('hidden');
+  $('#app').classList.remove('hidden');
+}
+
+async function refreshAll() {
+  await Promise.allSettled([refreshDevices(), refreshTasks(), refreshSkills()]);
+  renderChrome();
+}
+
+async function refreshDevices() {
+  try {
+    const { devices } = await api('/api/devices');
+    state.devices = devices;
+  } catch (err) {
+    /* 离线时保留旧数据 */
+  }
+}
+
+async function refreshTasks() {
+  if (state.tasksLoading) return;
+  state.tasksLoading = true;
+  try {
+    const data = await api(`/api/tasks?limit=40${state.taskStatusFilter ? `&status=${state.taskStatusFilter}` : ''}`);
+    state.tasks = data.tasks;
+    if (data.devices) state.devices = data.devices;
+  } catch {
+    /* ignore */
+  } finally {
+    state.tasksLoading = false;
+  }
+}
+
+async function refreshSkills() {
+  try {
+    const { skills } = await api('/api/skills');
+    state.skills = skills;
+  } catch {
+    /* ignore */
+  }
+}
+
+function renderChrome() {
+  const harness = state.bootstrap?.harness;
+  $('#brand-name').textContent = harness?.name || '坚果助手';
+  $('#brand-sub').textContent = 'N0tsBot';
+  $('#self-device').textContent = state.bootstrap?.device?.name || '本机';
+  $('#self-endpoint').textContent = state.bootstrap?.endpoint || '';
+  const [title, subtitle] = PAGE_META[state.route] || PAGE_META.assistant;
+  $('#page-title').textContent = title;
+  $('#page-sub').textContent = subtitle;
+  for (const button of document.querySelectorAll('#nav button')) {
+    button.classList.toggle('active', button.dataset.route === state.route);
+  }
+}
+
+/* ------------------------------- 事件总线 ------------------------------- */
+
+function connectEvents() {
+  state.es?.close();
+  const source = new EventSource(`/api/events?token=${encodeURIComponent(state.token)}`);
+  state.es = source;
+  source.addEventListener('hello', () => setConn(true, '实时同步'));
+  source.addEventListener('task.updated', (event) => {
+    const task = JSON.parse(event.data);
+    if (state.openTask?.id === task.id) updateOpenTaskStatus(task);
+    if (state.route === 'assistant') scheduleTaskRefresh();
+  });
+  source.addEventListener('task.output', (event) => {
+    const payload = JSON.parse(event.data);
+    if (state.openTask?.id === payload.taskId && !state.openTask.remote) appendOutput(payload.text);
+  });
+  source.addEventListener('device.updated', () => {
+    refreshDevices().then(() => { if (['devices', 'assistant'].includes(state.route)) render({ silent: true }); renderChrome(); });
+  });
+  source.addEventListener('state.updated', () => {
+    if (['memory', 'automation', 'settings'].includes(state.route)) render({ silent: true });
+  });
+  source.addEventListener('schedule.updated', () => {
+    if (state.route === 'automation') render({ silent: true });
+  });
+  source.onerror = () => setConn(false, '重连中');
+}
+
+let taskRefreshTimer = null;
+function scheduleTaskRefresh() {
+  clearTimeout(taskRefreshTimer);
+  taskRefreshTimer = setTimeout(() => refreshTasks().then(() => render({ silent: true })), 300);
+}
+
+function setConn(online, text) {
+  const node = $('#conn');
+  node.className = `conn ${online ? 'on' : 'off'}`;
+  node.querySelector('span').textContent = text;
+}
+
+/* --------------------------------- 路由 --------------------------------- */
+
+function navigate(route, options = {}) {
+  if (!ROUTES.some(([id]) => id === route)) route = 'assistant';
+  state.route = route;
+  if (options.push !== false) location.hash = route;
+  renderChrome();
+  render();
+}
+
+async function render(options = {}) {
+  const container = view();
+  const activeId = document.activeElement?.id || '';
+  const selection = document.activeElement?.selectionStart ?? null;
+  if (!options.silent) container.replaceChildren(h('div', { class: 'empty' }, '加载中…'));
+  try {
+    const node = await views[state.route]();
+    const scroll = container.scrollTop;
+    container.replaceChildren(node);
+    if (options.silent) container.scrollTop = scroll;
+    if (activeId) {
+      const element = document.getElementById(activeId);
+      if (element) {
+        element.focus();
+        if (selection !== null && typeof element.setSelectionRange === 'function') element.setSelectionRange(selection, selection);
+      }
+    }
+  } catch (err) {
+    container.replaceChildren(h('div', { class: 'empty' }, h('span', { class: 'big' }, '⚠️'), `加载失败：${err.message}`));
+  }
+}
+
+/* --------------------------------- 视图 --------------------------------- */
+
+const views = {
+  async assistant() {
+    await refreshDevices().catch(() => {});
+    await refreshTasks().catch(() => {});
+    const self = state.bootstrap?.device;
+    const targets = [
+      { id: self?.id || '', name: `${self?.name || '本机'}（本机）`, online: true },
+      ...state.devices.filter((device) => !device.self),
+    ];
+
+    const input = h('textarea', { id: 'composer-input', placeholder: '让坚果在这台电脑上做什么？\n例如：把 D:\\报表.xlsx 复制到 D:\\备份' });
+    const executor = h('select', { id: 'composer-executor' }, [
+      h('option', { value: 'shell' }, '执行命令'),
+      h('option', { value: 'agent' }, '交给 agent'),
+    ]);
+    const target = h('select', { id: 'composer-target' }, targets.map((device) => h('option', { value: device.id }, `${device.name}${device.online ? '' : ' · 离线'}`)));
+    const advanced = h('button', { class: 'ghost sm', onclick: () => advancedBox.classList.toggle('hidden') }, '更多选项');
+    const cwd = h('input', { id: 'composer-cwd', placeholder: '工作目录（可选）' });
+    const skill = h('select', { id: 'composer-skill' }, [h('option', { value: '' }, '不使用技能'), ...state.skills.map((item) => h('option', { value: item.name }, item.name))]);
+    const timeout = h('input', { id: 'composer-timeout', type: 'number', min: '1', placeholder: '超时秒数' });
+    const advancedBox = h('div', { class: 'composer-advanced hidden' }, h('div', { class: 'field' }, h('span', {}, '工作目录'), cwd), h('div', { class: 'field' }, h('span', {}, '技能'), skill), h('div', { class: 'field' }, h('span', {}, '超时'), timeout));
+
+    const submit = async () => {
+      const text = input.value.trim();
+      if (!text) return toast('先写点什么', true);
+      const isAgent = executor.value === 'agent';
+      try {
+        const result = await api('/api/tasks', {
+          method: 'POST',
+          body: {
+            executor: executor.value,
+            command: isAgent ? undefined : text,
+            prompt: isAgent ? text : undefined,
+            deviceId: target.value || undefined,
+            cwd: cwd.value.trim() || undefined,
+            skill: skill.value || undefined,
+            timeoutSec: timeout.value ? Number(timeout.value) : undefined,
+          },
+        });
+        input.value = '';
+        toast(result.task.status === 'awaiting_approval' ? '已提交，等待批准' : '已提交');
+        await refreshTasks();
+        render({ silent: true });
+        openTask(result.task.id, result.task.deviceId, Boolean(result.task.remote));
+      } catch (err) {
+        toast(err.message, true);
+      }
+    };
+    input.addEventListener('keydown', (event) => {
+      if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') submit();
+    });
+
+    return h(
+      'div',
+      {},
+      h(
+        'div',
+        { class: 'card composer' },
+        input,
+        h('div', { class: 'composer-row' }, executor, target, advanced, h('span', { class: 'spacer' }), h('button', { class: 'primary', onclick: submit }, '交给坚果 ⌘↵')),
+        advancedBox,
+        h('div', { class: 'hint-box' }, '命中白名单的命令直接执行；其它会等你批准。切换目标设备，就在那台电脑上执行。'),
+      ),
+      h(
+        'div',
+        { class: 'section-title' },
+        h('h2', {}, '最近任务'),
+        h('span', { class: 'spacer' }),
+        h('button', { class: 'ghost sm', onclick: () => render() }, '刷新'),
+      ),
+      state.tasks.length
+        ? h('div', { class: 'card pad-none' }, taskTable(state.tasks))
+        : h('div', { class: 'card empty' }, h('span', { class: 'big' }, '◈'), '还没有任务。上面写一句话就能开始。'),
+    );
+  },
+
+  async devices() {
+    await refreshDevices();
+    const self = state.bootstrap?.device;
+    return h(
+      'div',
+      {},
+      h(
+        'div',
+        { class: 'toolbar' },
+        h('button', { class: 'primary', onclick: openPair }, '＋ 配对一台新电脑'),
+        h('span', { class: 'muted small' }, '配对后两台电脑共用同一个人格、配置和记忆。'),
+      ),
+      h(
+        'div',
+        { class: 'grid cards' },
+        state.devices.map((device) =>
+          h(
+            'div',
+            { class: 'card' },
+            h('div', { class: 'row' }, h('span', { class: `dot ${device.self ? 'self' : device.online ? 'on' : 'off'}` }), h('strong', {}, device.name), device.self ? h('span', { class: 'chip' }, '本机') : null),
+            h(
+              'div',
+              { class: 'muted small', style: 'margin-top:8px;display:grid;gap:2px' },
+              h('span', {}, `${device.platform || 'unknown'} · ${device.online ? (device.self ? '运行中' : '在线') : '离线'}`),
+              h('span', { class: 'mono' }, device.endpoint || '地址未知'),
+              h('span', {}, device.self ? '这台设备' : `最后同步 ${fmtTime(device.lastSeen)}`),
+              device.lastError ? h('span', { style: 'color:var(--red)' }, truncate(device.lastError, 48)) : null,
+            ),
+            device.self
+              ? null
+              : h(
+                  'div',
+                  { class: 'row', style: 'margin-top:12px' },
+                  h('button', { class: 'sm', onclick: () => editDevice(device) }, '编辑地址'),
+                  h('button', {
+                    class: 'sm danger',
+                    onclick: async () => {
+                      if (!confirm(`从 Harness 中移除「${device.name}」？\n它需要重新配对才能接入。`)) return;
+                      try {
+                        await api(`/api/devices/${device.id}`, { method: 'DELETE' });
+                        toast('已移除');
+                        await refreshDevices();
+                        render();
+                      } catch (err) {
+                        toast(err.message, true);
+                      }
+                    },
+                  }, '移除'),
+                ),
+          ),
+        ),
+      ),
+      h('div', { class: 'hint-box', style: 'margin-top:14px' }, `本机 ID：${self?.id || ''} · 地址：${state.bootstrap?.endpoint || ''}。如果设备换了 IP，点「编辑地址」改成新的局域网地址。`),
+    );
+  },
+
+  async memory() {
+    const query = new URLSearchParams({ limit: '100' });
+    if (state.memoryQuery) query.set('q', state.memoryQuery);
+    const data = await api(`/api/memory?${query}`);
+    const search = debounce(() => render({ silent: true }), 260);
+
+    return h(
+      'div',
+      {},
+      h(
+        'div',
+        { class: 'toolbar' },
+        h('input', { id: 'memory-search', placeholder: '搜索记忆…', value: state.memoryQuery, oninput: (event) => { state.memoryQuery = event.target.value; search(); } }),
+        h('button', { class: 'primary', onclick: openMemoryForm }, '＋ 写入记忆'),
+      ),
+      h(
+        'div',
+        { class: 'card pad-none' },
+        data.items.length
+          ? h(
+              'div',
+              { class: 'table-wrap' },
+              h(
+                'table',
+                {},
+                h('thead', {}, h('tr', {}, h('th', {}, 'Key'), h('th', {}, '内容'), h('th', {}, '来源'), h('th', {}, '更新'), h('th', {}, ''))),
+                h(
+                  'tbody',
+                  {},
+                  data.items.map((item) =>
+                    h(
+                      'tr',
+                      {},
+                      h('td', { class: 'mono' }, item.key),
+                      h('td', {}, truncate(item.type === 'list' ? (item.items || []).map((entry) => entry.text).join(' | ') : stringify(item.value), 90)),
+                      h('td', { class: 'muted small mono' }, item.deviceId || '—'),
+                      h('td', { class: 'muted small' }, fmtTime(item.updatedAt)),
+                      h('td', {}, h('button', {
+                        class: 'sm danger',
+                        onclick: async () => {
+                          if (!confirm(`删除记忆 ${item.key}？`)) return;
+                          await api(`/api/memory?key=${encodeURIComponent(item.key)}`, { method: 'DELETE' });
+                          render({ silent: true });
+                        },
+                      }, '删除')),
+                    ),
+                  ),
+                ),
+              ),
+            )
+          : h('div', { class: 'empty' }, h('span', { class: 'big' }, '◍'), state.memoryQuery ? '没有匹配的记忆' : '还没有记忆。让助手记住点什么，它会在所有设备上生效。'),
+      ),
+      h('p', { class: 'muted small', style: 'margin-top:12px' }, `共 ${data.stats.keys} 条 · 约 ${formatBytes(data.stats.approxBytes)} · op log seq ${data.stats.latestSeq}。冲突按 HLC 合并，离线写入也不会丢。`),
+    );
+  },
+
+  async automation() {
+    const [schedules, mcp] = await Promise.all([api('/api/schedules'), api('/api/mcp')]);
+    const tab = state.automationTab;
+    const tabs = h(
+      'div',
+      { class: 'tabs' },
+      [['schedules', '定时任务'], ['skills', '技能'], ['mcp', 'MCP']].map(([id, label]) =>
+        h('button', { class: tab === id ? 'active' : '', onclick: () => { state.automationTab = id; render(); } }, label),
+      ),
+    );
+
+    if (tab === 'schedules') {
+      return h(
+        'div',
+        {},
+        tabs,
+        h('div', { class: 'toolbar' }, h('button', { class: 'primary', onclick: openScheduleForm }, '＋ 新建定时任务'), h('span', { class: 'muted small' }, '只在目标设备上执行一次，不会每台机器都跑。')),
+        schedules.schedules.length
+          ? h('div', { class: 'card pad-none' }, h('div', { class: 'table-wrap' }, h('table', {},
+              h('thead', {}, h('tr', {}, h('th', {}, '名称'), h('th', {}, '计划'), h('th', {}, '执行设备'), h('th', {}, '下次'), h('th', {}, '上次'), h('th', {}, ''))),
+              h('tbody', {}, schedules.schedules.map((schedule) =>
+                h('tr', {},
+                  h('td', {}, h('div', {}, schedule.name), h('div', { class: 'muted small mono' }, schedule.cron)),
+                  h('td', {}, schedule.human || schedule.cron),
+                  h('td', { class: 'small' }, deviceName(schedule.deviceId)),
+                  h('td', { class: 'muted small' }, fmtTime(schedule.nextRunAt)),
+                  h('td', {}, schedule.lastStatus ? badge(schedule.lastStatus) : h('span', { class: 'muted small' }, '—')),
+                  h('td', {}, h('div', { class: 'row' },
+                    h('button', { class: 'sm', onclick: async () => { await api(`/api/schedules/${schedule.id}/run`, { method: 'POST' }); toast('已触发'); render({ silent: true }); } }, '运行'),
+                    h('button', { class: 'sm ghost', onclick: async () => { await api(`/api/schedules/${schedule.id}`, { method: 'PATCH', body: { enabled: !schedule.enabled } }); render({ silent: true }); } }, schedule.enabled ? '停用' : '启用'),
+                    h('button', { class: 'sm danger', onclick: async () => { if (!confirm(`删除「${schedule.name}」？`)) return; await api(`/api/schedules/${schedule.id}`, { method: 'DELETE' }); render({ silent: true }); } }, '删除'),
+                  )),
+                ),
+              )),
+            )))
+          : h('div', { class: 'card empty' }, h('span', { class: 'big' }, '⏱'), '还没有定时任务'),
+      );
+    }
+
+    if (tab === 'skills') {
+      await refreshSkills();
+      return h(
+        'div',
+        {},
+        tabs,
+        h('div', { class: 'toolbar' }, h('button', { class: 'primary', onclick: () => openSkillForm() }, '＋ 新建技能'), h('span', { class: 'muted small' }, '技能是注入 agent 的提示片段，随 Harness 同步。')),
+        state.skills.length
+          ? h('div', { class: 'grid cards' }, state.skills.map((skill) =>
+              h('div', { class: 'card' },
+                h('div', { class: 'row' }, h('strong', {}, skill.name), h('span', { class: 'chip' }, skill.executor || 'agent')),
+                h('p', { class: 'muted small', style: 'margin:8px 0 0' }, skill.description || '（无描述）'),
+                h('div', { class: 'row', style: 'margin-top:12px' },
+                  h('button', { class: 'sm', onclick: () => openSkillForm(skill) }, '编辑'),
+                  h('button', { class: 'sm danger', onclick: async () => { if (!confirm(`删除技能 ${skill.name}？`)) return; await api(`/api/skills?name=${encodeURIComponent(skill.name)}`, { method: 'DELETE' }); await refreshSkills(); render({ silent: true }); } }, '删除'),
+                ),
+              ),
+            ))
+          : h('div', { class: 'card empty' }, h('span', { class: 'big' }, '✦'), '还没有技能'),
+      );
+    }
+
+    return h(
+      'div',
+      {},
+      tabs,
+      h('div', { class: 'toolbar' },
+        h('button', { class: 'primary', onclick: openMcpForm }, '＋ 添加 MCP 服务'),
+        h('button', { class: 'ghost', onclick: async () => { const data = await api('/api/mcp/export'); await copy(JSON.stringify(data, null, 2)); toast('已复制 mcpServers JSON'); } }, '导出配置'),
+      ),
+      mcp.servers.length
+        ? h('div', { class: 'card pad-none' }, h('div', { class: 'table-wrap' }, h('table', {},
+            h('thead', {}, h('tr', {}, h('th', {}, '名称'), h('th', {}, '类型'), h('th', {}, '命令 / 地址'), h('th', {}, '状态'), h('th', {}, ''))),
+            h('tbody', {}, mcp.servers.map((server) =>
+              h('tr', {},
+                h('td', {}, server.name),
+                h('td', {}, server.transport),
+                h('td', { class: 'mono small' }, truncate(server.transport === 'stdio' ? `${server.command} ${(server.args || []).join(' ')}` : server.url, 70)),
+                h('td', {}, server.enabled ? h('span', { style: 'color:var(--green)' }, '启用') : h('span', { class: 'muted' }, '停用')),
+                h('td', {}, h('button', { class: 'sm danger', onclick: async () => { if (!confirm(`删除 ${server.name}？`)) return; await api(`/api/mcp?name=${encodeURIComponent(server.name)}`, { method: 'DELETE' }); render({ silent: true }); } }, '删除')),
+              ),
+            )),
+          )))
+        : h('div', { class: 'card empty' }, h('span', { class: 'big' }, '⌘'), '还没有 MCP 服务'),
+      h('p', { class: 'muted small', style: 'margin-top:12px' }, 'MCP 配置只是注册表：具体服务在各台电脑上启动，因为要访问那台电脑的资源。'),
+    );
+  },
+
+  async settings() {
+    const [harness, config] = await Promise.all([api('/api/harness'), api('/api/config')]);
+    const persona = harness.harness.persona;
+    const name = h('input', { id: 'set-name', value: harness.harness.profile.name });
+    const personaName = h('input', { id: 'set-persona-name', value: persona.name });
+    const tone = h('input', { id: 'set-tone', value: persona.tone });
+    const boundaries = h('textarea', { id: 'set-boundaries' }, persona.boundaries);
+    const systemPrompt = h('textarea', { id: 'set-system', placeholder: '追加到 agent 提示词的自定义内容（可选）' }, persona.systemPrompt);
+    const preview = h('div', { class: 'persona-preview' }, personaPreview(harness.harness.profile.name, persona));
+
+    const saveHarness = async () => {
+      try {
+        await api('/api/harness', {
+          method: 'PUT',
+          body: {
+            name: name.value,
+            persona: { name: personaName.value, tone: tone.value, boundaries: boundaries.value, systemPrompt: systemPrompt.value },
+          },
+        });
+        toast('已保存，正在同步到其它设备');
+        state.bootstrap = await apiPublic('/api/bootstrap');
+        renderChrome();
+        render({ silent: true });
+      } catch (err) {
+        toast(err.message, true);
+      }
+    };
+
+    const mode = h('select', {}, ['allowlist', 'ask', 'full'].map((value) => h('option', { value, selected: config.policy.defaultMode === value }, value)));
+    const onMiss = h('select', {}, [['ask', '转人工批准'], ['deny', '直接拒绝']].map(([value, label]) => h('option', { value, selected: config.policy.onMiss === value }, label)));
+    const maxRuntime = h('input', { type: 'number', value: config.policy.maxRuntimeSec });
+    const allow = h('textarea', { rows: '5' }, (config.policy.allow || []).join('\n'));
+    const deny = h('textarea', { rows: '4' }, (config.policy.deny || []).join('\n'));
+
+    const savePolicy = async () => {
+      try {
+        await api('/api/config', {
+          method: 'PUT',
+          body: {
+            policy: {
+              defaultMode: mode.value,
+              onMiss: onMiss.value,
+              maxRuntimeSec: Number(maxRuntime.value) || 900,
+              allow: allow.value.split('\n').map((line) => line.trim()).filter(Boolean),
+              deny: deny.value.split('\n').map((line) => line.trim()).filter(Boolean),
+            },
+          },
+        });
+        toast('策略已保存');
+      } catch (err) {
+        toast(err.message, true);
+      }
+    };
+
+    const profileName = h('select', {}, Object.keys(config.agent.profiles).map((key) => h('option', { value: key, selected: config.agent.defaultProfile === key }, key)));
+    const profiles = h('textarea', { rows: '8' }, JSON.stringify(config.agent.profiles, null, 2));
+    const saveAgent = async () => {
+      try {
+        const parsed = JSON.parse(profiles.value);
+        await api('/api/config', { method: 'PUT', body: { agent: { defaultProfile: profileName.value, profiles: parsed } } });
+        toast('agent 配置已保存');
+      } catch (err) {
+        toast(err.message, true);
+      }
+    };
+
+    const desktop = window.n0tsDesktop;
+    const autoLaunch = h('input', { type: 'checkbox' });
+    if (desktop) {
+      desktop.getAutoLaunch().then((enabled) => { autoLaunch.checked = Boolean(enabled); }).catch(() => {});
+    }
+
+    return h(
+      'div',
+      {},
+      h('div', { class: 'section-title' }, h('h2', {}, '这个 Harness 是谁')),
+      h(
+        'div',
+        { class: 'card', style: 'display:grid;gap:14px' },
+        h('div', { class: 'grid', style: 'grid-template-columns:1fr 1fr' },
+          h('div', { class: 'field' }, h('span', {}, 'Harness 名称'), name),
+          h('div', { class: 'field' }, h('span', {}, '助手自称'), personaName),
+        ),
+        h('div', { class: 'field' }, h('span', {}, '语气'), tone),
+        h('div', { class: 'field' }, h('span', {}, '边界'), boundaries),
+        h('div', { class: 'field' }, h('span', {}, '附加要求'), systemPrompt),
+        h('div', { class: 'field' }, h('span', {}, '注入给 agent 的样子'), preview),
+        h('div', { class: 'row' }, h('button', { class: 'primary', onclick: saveHarness }, '保存并同步')),
+      ),
+      h('p', { class: 'muted small' }, '这些内容存在共享状态里：在任意一台设备修改，几秒内所有设备都会变成同一个助手。'),
+
+      h('div', { class: 'section-title' }, h('h2', {}, '执行策略')),
+      h(
+        'div',
+        { class: 'card', style: 'display:grid;gap:14px' },
+        h('div', { class: 'grid', style: 'grid-template-columns:1fr 1fr 1fr' },
+          h('div', { class: 'field' }, h('span', {}, '默认模式'), mode),
+          h('div', { class: 'field' }, h('span', {}, '白名单未命中'), onMiss),
+          h('div', { class: 'field' }, h('span', {}, '最长执行（秒）'), maxRuntime),
+        ),
+        h('div', { class: 'grid', style: 'grid-template-columns:1fr 1fr' },
+          h('div', { class: 'field' }, h('span', {}, '白名单（每行一个正则）'), allow),
+          h('div', { class: 'field' }, h('span', {}, '危险命令黑名单'), deny),
+        ),
+        h('div', { class: 'row' }, h('button', { class: 'primary', onclick: savePolicy }, '保存策略')),
+      ),
+      h('div', { class: 'hint-box' }, '默认 allowlist：命中白名单直接执行，其余转人工批准，黑名单直接拦截。它不是防定向攻击的边界，公网使用请配合 Tailscale 等组网。'),
+
+      h('div', { class: 'section-title' }, h('h2', {}, 'Agent 命令模板')),
+      h(
+        'div',
+        { class: 'card', style: 'display:grid;gap:14px' },
+        h('div', { class: 'field' }, h('span', {}, '默认 profile'), profileName),
+        h('div', { class: 'field' }, h('span', {}, 'profiles（{prompt} / {cwd} / {skill}）'), profiles),
+        h('div', { class: 'row' }, h('button', { class: 'primary', onclick: saveAgent }, '保存模板')),
+      ),
+
+      h('div', { class: 'section-title' }, h('h2', {}, '本机')),
+      h(
+        'div',
+        { class: 'card' },
+        h(
+          'dl',
+          { class: 'kv' },
+          h('dt', {}, '设备'), h('dd', {}, `${config.local.deviceName} · ${config.local.platform}`),
+          h('dt', {}, '本机地址'), h('dd', { class: 'mono' }, config.local.endpoint),
+          h('dt', {}, '数据目录'), h('dd', { class: 'mono' }, config.local.home),
+          h('dt', {}, '同步间隔'), h('dd', {}, `${config.sync.intervalSec} 秒`),
+          h('dt', {}, '版本'), h('dd', {}, `v${state.bootstrap.version}`),
+        ),
+        h('div', { class: 'row', style: 'margin-top:14px' },
+          desktop ? h('label', { class: 'row small' }, autoLaunch, '开机自动启动') : null,
+          h('button', { class: 'sm ghost', onclick: () => desktop?.openPath(config.local.home) }, '打开数据目录'),
+          h('button', { class: 'sm ghost', onclick: () => openPair() }, '生成配对信息'),
+        ),
+      ),
+      h('div', { class: 'hint-box' }, 'harness.json 里的共享密钥是这个 Harness 的钥匙，不要提交到 Git、不要发给别人。'),
+    );
+  },
+};
+
+function personaPreview(name, persona) {
+  return `你是「${name}」，用户的跨设备个人助理。\n语气：${persona.tone}\n边界：${persona.boundaries}${persona.systemPrompt ? `\n补充要求：${persona.systemPrompt}` : ''}`;
+}
+
+function deviceName(id) {
+  if (!id) return '自动';
+  if (id === state.bootstrap?.device?.id) return `${state.bootstrap.device.name}（本机）`;
+  const device = state.devices.find((item) => item.id === id);
+  return device ? device.name : id;
+}
+
+function taskTable(tasks) {
+  return h(
+    'div',
+    { class: 'table-wrap' },
+    h(
+      'table',
+      {},
+      h('thead', {}, h('tr', {}, h('th', {}, '状态'), h('th', {}, '任务'), h('th', {}, '设备'), h('th', {}, '时间'))),
+      h('tbody', {}, tasks.map((task) =>
+        h('tr', { class: 'clickable', onclick: () => openTask(task.id, task.deviceId, Boolean(task.remote)) },
+          h('td', {}, badge(task.status)),
+          h('td', {}, h('div', { class: 'task-hit' }, h('span', { class: 'title' }, truncate(task.title, 60)), h('span', { class: 'id' }, task.id))),
+          h('td', { class: 'muted small' }, deviceName(task.deviceId)),
+          h('td', { class: 'muted small' }, fmtTime(task.createdAt)),
+        ),
+      )),
+    ),
+  );
+}
+
+/* --------------------------------- 弹窗 --------------------------------- */
+
+function openModal(content, options = {}) {
+  const root = $('#modal-root');
+  root.classList.remove('hidden');
+  root.replaceChildren(h('div', { class: 'modal', onclick: (event) => event.stopPropagation() }, content));
+  root.onclick = () => (options.dismissable === false ? null : closeModal());
+  state.modal = options;
+  return root;
+}
+
+function closeModal() {
+  const root = $('#modal-root');
+  if (root.classList.contains('hidden')) return;
+  state.openTask = null;
+  clearInterval(state.openTaskPoller);
+  root.classList.add('hidden');
+  root.replaceChildren();
+}
+
+async function openTask(id, deviceId, remote) {
+  closeModal();
+  const query = deviceId ? `?deviceId=${encodeURIComponent(deviceId)}` : '';
+  let task;
+  try {
+    ({ task } = await api(`/api/tasks/${encodeURIComponent(id)}${query}`));
+  } catch (err) {
+    return toast(err.message, true);
+  }
+
+  const output = h('pre', { class: 'log' }, task.output || (TERMINAL.includes(task.status) ? '(无输出)' : '等待输出…'));
+  const statusBox = h('div', {}, badge(task.status));
+  const headBadge = h('div', {}, badge(task.status));
+  state.openTask = { id: task.id, deviceId: task.deviceId, remote: Boolean(remote || task.remote), outputBox: output, statusBox, headBadge };
+
+  const actions = h('div', { class: 'modal-foot' });
+  if (task.status === 'awaiting_approval') {
+    actions.append(h('button', { class: 'primary', onclick: async () => { await api(`/api/tasks/${task.id}/approve${query}`, { method: 'POST' }); toast('已批准'); refreshOpen(); } }, '批准执行'));
+  }
+  if (!TERMINAL.includes(task.status)) {
+    actions.append(h('button', { class: 'danger', onclick: async () => { await api(`/api/tasks/${task.id}/cancel${query}`, { method: 'POST' }); toast('已取消'); refreshOpen(); } }, '取消'));
+  }
+  actions.append(h('button', { class: 'ghost', onclick: closeModal }, '关闭'));
+
+  const body = h(
+    'div',
+    { class: 'modal-body' },
+    h(
+      'dl',
+      { class: 'kv' },
+      h('dt', {}, '状态'), statusBox,
+      h('dt', {}, '设备'), h('dd', {}, deviceName(task.deviceId) + (state.openTask.remote ? ' · 远程' : '')),
+      h('dt', {}, '执行器'), h('dd', {}, task.executor),
+      h('dt', {}, '创建'), h('dd', {}, fmtTime(task.createdAt)),
+      ...(task.finishedAt ? [h('dt', {}, '结束'), h('dd', {}, `${fmtTime(task.finishedAt)} · exit ${task.exitCode ?? '-'}`)] : []),
+      ...(task.error ? [h('dt', {}, '错误'), h('dd', { style: 'color:var(--red)' }, task.error)] : []),
+      ...(task.policy ? [h('dt', {}, '策略'), h('dd', { class: 'muted small' }, `${task.policy} · ${task.policyReason || ''}`)] : []),
+      ...(task.command ? [h('dt', {}, '命令'), h('dd', { class: 'mono small' }, task.command)] : []),
+      ...(task.prompt ? [h('dt', {}, '提示'), h('dd', { class: 'muted small' }, truncate(task.prompt, 400))] : []),
+    ),
+    h('div', { class: 'field' }, h('span', {}, '输出'), output),
+    h('div', { class: 'field' }, h('span', {}, '事件'), h('div', { class: 'muted small mono', style: 'white-space:pre-wrap' },
+      (task.events || []).slice(-14).map((event) => `${event.at.slice(11, 19)}  ${event.type}`).join('\n'))),
+  );
+
+  openModal(h('div', {},
+    h('div', { class: 'modal-head' }, h('div', { style: 'flex:1' }, h('h3', {}, task.title), h('div', { class: 'muted small mono' }, task.id)), headBadge),
+    body,
+    actions,
+  ));
+  output.scrollTop = output.scrollHeight;
+
+  if (state.openTask.remote && !TERMINAL.includes(task.status)) {
+    state.openTaskPoller = setInterval(() => {
+      if (state.openTask?.remote) refreshOpen();
+    }, 1800);
+  }
+
+  async function refreshOpen() {
+    if (!state.openTask) return;
+    try {
+      const { task: latest } = await api(`/api/tasks/${encodeURIComponent(id)}${query}`);
+      updateOpenTaskStatus(latest);
+      if (latest.output && state.openTask.outputBox) {
+        const box = state.openTask.outputBox;
+        const atBottom = box.scrollTop + box.clientHeight >= box.scrollHeight - 40;
+        box.textContent = latest.output;
+        if (atBottom) box.scrollTop = box.scrollHeight;
+      }
+      if (latest.status === 'awaiting_approval' || !TERMINAL.includes(latest.status)) {
+        /* 按钮状态变化留给下次打开，避免重建弹窗 */
+      }
+    } catch {
+      /* ignore */
+    }
+  }
+}
+
+function updateOpenTaskStatus(task) {
+  if (!state.openTask) return;
+  state.openTask.statusBox.replaceChildren(badge(task.status), task.error ? h('div', { class: 'small', style: 'color:var(--red)' }, task.error) : '');
+  state.openTask.headBadge.replaceChildren(badge(task.status));
+}
+
+function appendOutput(text) {
+  const box = state.openTask?.outputBox;
+  if (!box) return;
+  if (box.textContent === '等待输出…') box.textContent = '';
+  const atBottom = box.scrollTop + box.clientHeight >= box.scrollHeight - 40;
+  box.append(document.createTextNode(text));
+  if (atBottom) box.scrollTop = box.scrollHeight;
+}
+
+/* -------------------------------- 各种表单 -------------------------------- */
+
+function openPair() {
+  const codeBox = h('div', { class: 'mono', style: 'font-size:24px;letter-spacing:0.16em;padding:8px 0' }, '生成中…');
+  const payloadBox = h('div', { class: 'code-inline', style: 'display:block;padding:10px;word-break:break-all;white-space:pre-wrap' }, '…');
+  const endpointBox = h('div', { class: 'muted small mono' }, '…');
+
+  openModal(h('div', {},
+    h('div', { class: 'modal-head' }, h('h3', {}, '配对一台新电脑')),
+    h('div', { class: 'modal-body' },
+      h('p', { class: 'muted', style: 'margin:0' }, '在那台电脑上安装坚果助手，选择「加入已有 Harness」，粘贴下面的配对信息。10 分钟内有效，只能使用一次。'),
+      codeBox,
+      h('div', { class: 'field' }, h('span', {}, '配对信息（点按钮复制）'), payloadBox),
+      h('div', { class: 'field' }, h('span', {}, '局域网地址'), endpointBox),
+      h('div', { class: 'row' }, h('button', { class: 'primary', onclick: () => copy(payloadBox.textContent).then(() => toast('已复制')) }, '复制配对信息')),
+      h('div', { class: 'hint-box' }, '两台电脑需要在同一个局域网，或者通过 Tailscale 等组网互通。配对只交换加密后的 Harness 密钥，不经过任何第三方服务器。'),
+    ),
+    h('div', { class: 'modal-foot' }, h('button', { class: 'ghost', onclick: closeModal }, '关闭')),
+  ));
+
+  api('/api/pair/start', { method: 'POST' })
+    .then((data) => {
+      codeBox.textContent = data.code;
+      payloadBox.textContent = data.payload;
+      endpointBox.textContent = data.endpoint;
+    })
+    .catch((err) => {
+      codeBox.textContent = '生成失败';
+      payloadBox.textContent = err.message;
+    });
+}
+
+function openJoin() {
+  const pairing = h('textarea', { rows: '3', placeholder: '粘贴另一台电脑上的配对信息' });
+  const deviceName = h('input', { placeholder: '这台电脑的名字（可选）' });
+  const submit = async () => {
+    try {
+      const result = await apiPublic('/api/pair/join', { method: 'POST', body: { pairing: pairing.value, deviceName: deviceName.value } });
+      storeToken(result.uiToken);
+      toast('已加入');
+      await boot();
+    } catch (err) {
+      toast(err.message, true);
+    }
+  };
+  openModal(h('div', {},
+    h('div', { class: 'modal-head' }, h('h3', {}, '加入已有 Harness')),
+    h('div', { class: 'modal-body' },
+      h('div', { class: 'field' }, h('span', {}, '配对信息'), pairing),
+      h('div', { class: 'field' }, h('span', {}, '设备名'), deviceName),
+      h('div', { class: 'hint-box' }, '加入后会拉取人格、配置、记忆、技能和定时任务。原设备需要在线。'),
+    ),
+    h('div', { class: 'modal-foot' }, h('button', { class: 'ghost', onclick: closeModal }, '取消'), h('button', { class: 'primary', onclick: submit }, '加入')),
+  ));
+}
+
+function openCreateHarness() {
+  const name = h('input', { value: '坚果', placeholder: '助手的名字' });
+  const deviceName = h('input', { placeholder: '这台电脑的名字（可选）' });
+  const submit = async () => {
+    try {
+      const result = await apiPublic('/api/harness/init', { method: 'POST', body: { name: name.value, deviceName: deviceName.value } });
+      storeToken(result.uiToken);
+      toast('已创建');
+      await boot();
+    } catch (err) {
+      toast(err.message, true);
+    }
+  };
+  openModal(h('div', {},
+    h('div', { class: 'modal-head' }, h('h3', {}, '创建新 Harness')),
+    h('div', { class: 'modal-body' },
+      h('div', { class: 'field' }, h('span', {}, '助手叫什么'), name),
+      h('div', { class: 'field' }, h('span', {}, '这台电脑的名字'), deviceName),
+      h('div', { class: 'hint-box' }, '创建后，在「设备」里生成配对信息，就能把其它电脑接入同一个 Harness。'),
+    ),
+    h('div', { class: 'modal-foot' }, h('button', { class: 'ghost', onclick: closeModal }, '取消'), h('button', { class: 'primary', onclick: submit }, '创建')),
+  ));
+  name.focus();
+}
+
+function editDevice(device) {
+  const endpoint = h('input', { value: device.endpoint || '', placeholder: 'http://192.168.1.20:17890' });
+  const name = h('input', { value: device.name });
+  const submit = async () => {
+    try {
+      await api(`/api/devices/${device.id}`, { method: 'PATCH', body: { name: name.value, endpoint: endpoint.value } });
+      toast('已保存');
+      closeModal();
+      await refreshDevices();
+      render({ silent: true });
+    } catch (err) {
+      toast(err.message, true);
+    }
+  };
+  openModal(h('div', {},
+    h('div', { class: 'modal-head' }, h('h3', {}, '编辑设备')),
+    h('div', { class: 'modal-body' },
+      h('div', { class: 'field' }, h('span', {}, '名称'), name),
+      h('div', { class: 'field' }, h('span', {}, '地址'), endpoint),
+      h('div', { class: 'hint-box' }, '设备换了 IP 或端口时改这里。地址必须是对方能访问到的局域网/Tailscale 地址。'),
+    ),
+    h('div', { class: 'modal-foot' }, h('button', { class: 'ghost', onclick: closeModal }, '取消'), h('button', { class: 'primary', onclick: submit }, '保存')),
+  ));
+}
+
+function openMemoryForm() {
+  const key = h('input', { placeholder: 'profile/tone 或 fact/office-address' });
+  const value = h('textarea', { placeholder: '值：字符串或 JSON' });
+  const tags = h('input', { placeholder: '标签，逗号分隔（可选）' });
+  const submit = async () => {
+    try {
+      let parsed = value.value;
+      try { parsed = JSON.parse(value.value); } catch { /* 纯文本 */ }
+      await api('/api/memory', { method: 'POST', body: { key: key.value.trim(), value: parsed, tags: tags.value.split(',').map((item) => item.trim()).filter(Boolean) } });
+      closeModal();
+      toast('已写入，并同步到所有设备');
+      render({ silent: true });
+    } catch (err) {
+      toast(err.message, true);
+    }
+  };
+  openModal(h('div', {},
+    h('div', { class: 'modal-head' }, h('h3', {}, '写入记忆')),
+    h('div', { class: 'modal-body' },
+      h('div', { class: 'field' }, h('span', {}, 'Key'), key),
+      h('div', { class: 'field' }, h('span', {}, '值'), value),
+      h('div', { class: 'field' }, h('span', {}, '标签'), tags),
+      h('div', { class: 'hint-box' }, '约定：profile/* 偏好、fact/* 事实、journal/* 过程记录。'),
+    ),
+    h('div', { class: 'modal-foot' }, h('button', { class: 'ghost', onclick: closeModal }, '取消'), h('button', { class: 'primary', onclick: submit }, '写入')),
+  ));
+  key.focus();
+}
+
+function openScheduleForm() {
+  const name = h('input', { placeholder: '每日构建检查' });
+  const cron = h('input', { value: '0 9 * * *' });
+  const command = h('textarea', { rows: '3', placeholder: 'git pull && npm run build' });
+  const device = h('select', {}, h('option', { value: state.bootstrap?.device?.id }, `${state.bootstrap?.device?.name || '本机'}（本机）`), state.devices.filter((d) => !d.self).map((d) => h('option', { value: d.id }, d.name)));
+  const submit = async () => {
+    try {
+      await api('/api/schedules', { method: 'POST', body: { name: name.value, cron: cron.value, executor: 'shell', command: command.value, deviceId: device.value } });
+      closeModal();
+      toast('已创建');
+      render({ silent: true });
+    } catch (err) {
+      toast(err.message, true);
+    }
+  };
+  openModal(h('div', {},
+    h('div', { class: 'modal-head' }, h('h3', {}, '新建定时任务')),
+    h('div', { class: 'modal-body' },
+      h('div', { class: 'field' }, h('span', {}, '名称'), name),
+      h('div', { class: 'field' }, h('span', {}, 'Cron（分 时 日 月 周）'), cron),
+      h('div', { class: 'field' }, h('span', {}, '命令'), command),
+      h('div', { class: 'field' }, h('span', {}, '在哪台设备执行'), device),
+      h('div', { class: 'hint-box' }, '只会在选中的设备上执行一次。设备离线时不会自动改到别的机器上跑。'),
+    ),
+    h('div', { class: 'modal-foot' }, h('button', { class: 'ghost', onclick: closeModal }, '取消'), h('button', { class: 'primary', onclick: submit }, '创建')),
+  ));
+}
+
+function openSkillForm(skill = null) {
+  const name = h('input', { value: skill?.name || '', placeholder: 'release-check', disabled: Boolean(skill) });
+  const description = h('input', { value: skill?.description || '', placeholder: '一句话说明这个技能' });
+  const executor = h('select', {}, ['agent', 'shell'].map((value) => h('option', { value, selected: (skill?.executor || 'agent') === value }, value)));
+  const body = h('textarea', { rows: '9', placeholder: '给 agent 的提示内容…' }, skill?.body || '');
+  const submit = async () => {
+    try {
+      await api('/api/skills', { method: 'PUT', body: { name: name.value.trim(), description: description.value, executor: executor.value, body: body.value } });
+      closeModal();
+      await refreshSkills();
+      toast('已保存');
+      render({ silent: true });
+    } catch (err) {
+      toast(err.message, true);
+    }
+  };
+  openModal(h('div', {},
+    h('div', { class: 'modal-head' }, h('h3', {}, skill ? '编辑技能' : '新建技能')),
+    h('div', { class: 'modal-body' },
+      h('div', { class: 'field' }, h('span', {}, '名称'), name),
+      h('div', { class: 'field' }, h('span', {}, '说明'), description),
+      h('div', { class: 'field' }, h('span', {}, '执行器'), executor),
+      h('div', { class: 'field' }, h('span', {}, '内容'), body),
+    ),
+    h('div', { class: 'modal-foot' }, h('button', { class: 'ghost', onclick: closeModal }, '取消'), h('button', { class: 'primary', onclick: submit }, '保存')),
+  ));
+}
+
+function openMcpForm() {
+  const name = h('input', { placeholder: 'filesystem' });
+  const transport = h('select', {}, ['stdio', 'http'].map((value) => h('option', { value }, value)));
+  const command = h('input', { placeholder: 'npx' });
+  const args = h('input', { placeholder: '-y,@modelcontextprotocol/server-filesystem,/path' });
+  const url = h('input', { placeholder: 'https://example.com/mcp（http 类型）' });
+  const submit = async () => {
+    try {
+      await api('/api/mcp', {
+        method: 'PUT',
+        body: {
+          name: name.value.trim(),
+          transport: transport.value,
+          command: transport.value === 'stdio' ? command.value : '',
+          args: transport.value === 'stdio' ? args.value.split(',').map((item) => item.trim()).filter(Boolean) : [],
+          url: transport.value === 'http' ? url.value : '',
+        },
+      });
+      closeModal();
+      toast('已保存');
+      render({ silent: true });
+    } catch (err) {
+      toast(err.message, true);
+    }
+  };
+  openModal(h('div', {},
+    h('div', { class: 'modal-head' }, h('h3', {}, '添加 MCP 服务')),
+    h('div', { class: 'modal-body' },
+      h('div', { class: 'field' }, h('span', {}, '名称'), name),
+      h('div', { class: 'field' }, h('span', {}, '类型'), transport),
+      h('div', { class: 'field' }, h('span', {}, '命令'), command),
+      h('div', { class: 'field' }, h('span', {}, '参数（逗号分隔）'), args),
+      h('div', { class: 'field' }, h('span', {}, 'URL'), url),
+    ),
+    h('div', { class: 'modal-foot' }, h('button', { class: 'ghost', onclick: closeModal }, '取消'), h('button', { class: 'primary', onclick: submit }, '保存')),
+  ));
+}
+
+/* -------------------------------- 工具函数 -------------------------------- */
+
+function debounce(fn, wait) {
+  let timer;
+  return (...args) => {
+    clearTimeout(timer);
+    timer = setTimeout(() => fn(...args), wait);
+  };
+}
+
+function stringify(value) {
+  if (value === null || value === undefined) return '—';
+  return typeof value === 'string' ? value : JSON.stringify(value);
+}
+
+async function copy(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    const area = h('textarea', { style: 'position:fixed;opacity:0' }, text);
+    document.body.append(area);
+    area.select();
+    document.execCommand('copy');
+    area.remove();
+    return true;
+  }
+}
+
+document.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape') closeModal();
+});
+
+$('#login-form').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const token = $('#token-input').value.trim();
+  const error = $('#login-error');
+  error.textContent = '';
+  try {
+    const response = await fetch('/api/login', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ token }),
+    });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data?.error?.message || '令牌无效');
+    storeToken(token);
+    showApp();
+    await refreshAll();
+    connectEvents();
+    navigate('assistant');
+  } catch (err) {
+    error.textContent = err.message;
+  }
+});
+
+$('#choose-create').addEventListener('click', openCreateHarness);
+$('#choose-join').addEventListener('click', openJoin);
+
+window.addEventListener('hashchange', () => {
+  const route = location.hash.slice(1) || 'assistant';
+  if (route !== state.route) navigate(route, { push: false });
+});
+
+window.n0tsDesktop?.onPairLink?.((link) => {
+  try {
+    const url = new URL(link);
+    const pairing = JSON.stringify({ endpoint: url.searchParams.get('endpoint'), code: url.searchParams.get('code') });
+    if (!state.bootstrap?.initialized) {
+      openJoin();
+      setTimeout(() => {
+        const area = document.querySelector('#modal-root textarea');
+        if (area) area.value = pairing;
+      }, 60);
+    }
+  } catch {
+    /* ignore */
+  }
+});
+
+boot();

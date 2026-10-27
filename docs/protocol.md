@@ -1,0 +1,160 @@
+# 协议
+
+所有接口在同一个端口（默认 17890）。`/api/*` 给本机界面，`/peer/*` 给其它设备。
+
+## 1. 鉴权
+
+| 范围 | 方式 |
+|---|---|
+| `/api/*` | `Authorization: Bearer <uiToken>`，token 在 `~/.n0ts/harness.json` |
+| `/peer/hello`、`/peer/pair` | 公开（pair 需一次性配对码） |
+| `/peer/*` 其它 | HMAC-SHA256 签名 |
+
+SSE 可以用 `?token=`（浏览器 EventSource 不能设 Header）。
+
+## 2. 签名
+
+请求头：
+
+```
+x-n0ts-device: <deviceId>
+x-n0ts-ts:     <毫秒时间戳>
+x-n0ts-nonce:  <随机串>
+x-n0ts-sig:    base64url(HMAC-SHA256(key, canonical))
+```
+
+canonical：
+
+```
+n0ts-peer-v1
+<deviceId>
+<ts>
+<nonce>
+<METHOD>
+<path?query>
+<sha256 hex of raw body>
+```
+
+校验：时间戳 ±120 秒；nonce 在 TTL 内不能重复；设备必须在名册里。
+
+## 3. 配对
+
+### `POST /peer/pair`（公开）
+
+请求：
+
+```json
+{
+  "code": "K7M2-9QXA",
+  "device": { "id": "dev_x", "name": "笔记本", "platform": "win32", "endpoint": "http://192.168.1.20:17890" },
+  "publicKey": "<X25519 SPKI DER, base64>"
+}
+```
+
+响应：
+
+```json
+{
+  "ok": true,
+  "harnessId": "hs_x",
+  "publicKey": "<A 的临时公钥>",
+  "iv": "<base64>",
+  "tag": "<base64>",
+  "payload": "<AES-256-GCM 密文，内含 harnessId/key/name/createdAt>"
+}
+```
+
+密钥派生：`HKDF-SHA256(ECDH(shared), salt=SHA256(code), info="n0ts-pair-v1", 32)`。
+
+### `GET /peer/hello`
+
+```json
+{ "ok": true, "harnessId": "hs_x", "deviceId": "dev_x", "name": "工作站", "version": "0.2.0", "time": "..." }
+```
+
+## 4. 同步
+
+### `POST /peer/sync`（签名）
+
+```json
+{ "since": 12, "ops": [ { "id": "op_x", "hlc": "...", "deviceId": "dev_a", "kind": "mem.set", "key": "harness/persona", "value": {} } ] }
+```
+
+响应：
+
+```json
+{ "ok": true, "version": "0.2.0", "ops": [...], "lastSeq": 18, "latestSeq": 20, "hasMore": false, "accepted": 3 }
+```
+
+- `since` 是「请求方已从本机日志拿到的 seq」；
+- `ops` 先 ingest（按 id 幂等），再返回 `since` 之后的增量；
+- 单次最多 300 条；`hasMore` 时继续。
+
+## 5. 远程任务
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/peer/tasks?limit=30` | 本机任务列表（含 deviceId/deviceName） |
+| POST | `/peer/tasks` | 创建任务，body 同 `/api/tasks` |
+| GET | `/peer/tasks/:id` | 任务详情（含输出、事件） |
+| POST | `/peer/tasks/:id/cancel` | 取消 |
+| POST | `/peer/tasks/:id/approve` | 批准 |
+
+`/peer/tasks` 返回的任务带 `remote` 语义由调用方标记；服务方只返回本机任务。
+
+## 6. 附件
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| POST | `/peer/blob` | 裸 body，返回 `{sha,size}` |
+| GET | `/peer/blob/:sha` | 下载 |
+
+sha256 内容寻址，天然去重与校验。
+
+## 7. 本机 API
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/api/health` | 健康检查（公开） |
+| GET | `/api/bootstrap` | 是否已初始化、Harness/设备/统计（公开） |
+| POST | `/api/login` | 校验 uiToken |
+| POST | `/api/harness/init` | 创建 Harness（未初始化时） |
+| POST | `/api/pair/join` | 加入 Harness（未初始化时） |
+| GET/PUT | `/api/harness` | 名字、人格 |
+| GET/PUT | `/api/config` | 策略、agent 模板 |
+| GET | `/api/devices` | 名册 + 在线状态 |
+| PATCH/DELETE | `/api/devices/:id` | 改地址/名字、移除 |
+| POST | `/api/pair/start` | 生成配对码/链接/payload |
+| GET/POST | `/api/tasks` | 聚合列表（本地+远端）、创建 |
+| GET | `/api/tasks/:id?deviceId=` | 详情（远端代理） |
+| POST | `/api/tasks/:id/{cancel,approve,reject}` | 操作（远端代理） |
+| GET/POST/DELETE | `/api/memory` | 记忆读写（`?key=` 精确、`?q=` 检索） |
+| GET/PUT/DELETE | `/api/skills` | 技能 |
+| GET/POST/PATCH/DELETE | `/api/schedules` | 定时任务 |
+| GET/PUT/DELETE | `/api/mcp` | MCP 配置 |
+| GET | `/api/mcp/export` | 导出 `mcpServers` |
+| GET | `/api/audit` | 审计 |
+| GET/POST | `/api/blobs` | 附件 |
+| GET | `/api/events` | UI SSE |
+
+SSE 事件：`hello`、`task.updated`、`task.output`、`device.updated`、`state.updated`、`schedule.updated`；每 20 秒 `: ping`。
+
+## 8. 错误码
+
+| code | HTTP | 含义 |
+|---|---|---|
+| `not_initialized` | 409 | 还没加入 Harness |
+| `already_initialized` | 400 | 已经加入，不能再 init/join |
+| `unauthorized` | 401 | UI 令牌错误 |
+| `pair_code_invalid` | 401 | 配对码错误/过期/已用 |
+| `peer_unsigned` / `peer_bad_signature` | 401 | 签名缺失或不匹配 |
+| `peer_replay` | 401 | nonce 重放 |
+| `peer_clock_skew` | 401 | 时间戳超窗 |
+| `peer_unknown_device` | 401 | 设备不在名册 |
+| `conflict` | 409 | 状态冲突（如批准已完成任务） |
+| `not_found` | 404 | 资源不存在 |
+| `rate_limited` | 429 | 配对请求过频 |
+
+## 9. 版本
+
+`0.2` 为当前协议。op 结构只增不改；新增 kind 需要双方都能忽略未知值。

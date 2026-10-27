@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#0e1014" />
+    <title>坚果助手</title>
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="/style.css" />
+  </head>
+  <body>
+    <div id="boot" class="boot">
+      <div class="boot-logo">🥜</div>
+      <p>正在启动坚果助手…</p>
+    </div>
+
+    <section id="onboarding" class="onboarding hidden">
+      <div class="onboarding-inner">
+        <div class="onboarding-head">
+          <div class="logo-lg">🥜</div>
+          <div>
+            <h1>坚果助手</h1>
+            <p class="muted">一个 Harness，所有电脑。先决定这台设备怎么开始。</p>
+          </div>
+        </div>
+        <div class="onboarding-grid">
+          <button class="choice" id="choose-create">
+            <span class="choice-icon">✦</span>
+            <strong>创建新 Harness</strong>
+            <span class="muted">第一次使用。设置助手的名字，之后可以配对其他电脑。</span>
+          </button>
+          <button class="choice" id="choose-join">
+            <span class="choice-icon">⇄</span>
+            <strong>加入已有 Harness</strong>
+            <span class="muted">已经有一台电脑在用了。粘贴那台电脑上的配对信息。</span>
+          </button>
+        </div>
+        <p class="muted small">配对之后，人格、配置、记忆、技能、定时任务在每台电脑上都是同一份。</p>
+      </div>
+    </section>
+
+    <div id="login" class="login hidden">
+      <form id="login-form" class="login-card" autocomplete="off">
+        <div class="login-logo">🥜</div>
+        <h1>坚果助手</h1>
+        <p class="muted">浏览器访问需要本机访问令牌</p>
+        <label>
+          <span>访问令牌</span>
+          <input id="token-input" type="password" placeholder="在 ~/.n0ts/harness.json 的 uiToken" required />
+        </label>
+        <button type="submit" class="primary">进入</button>
+        <p id="login-error" class="error"></p>
+      </form>
+    </div>
+
+    <div id="app" class="shell hidden">
+      <aside class="sidebar">
+        <div class="brand">
+          <span class="brand-logo">🥜</span>
+          <div class="brand-text">
+            <strong id="brand-name">坚果助手</strong>
+            <span id="brand-sub" class="muted small">N0tsBot</span>
+          </div>
+        </div>
+
+        <nav id="nav" class="nav-vertical">
+          <button data-route="assistant"><span>◈</span>助手</button>
+          <button data-route="devices"><span>⌘</span>设备</button>
+          <button data-route="memory"><span>◍</span>记忆</button>
+          <button data-route="automation"><span>⏱</span>自动化</button>
+          <button data-route="settings"><span>⚙</span>设置</button>
+        </nav>
+
+        <div class="sidebar-foot">
+          <div class="device-pill">
+            <span class="dot" id="self-dot"></span>
+            <div>
+              <div id="self-device">本机</div>
+              <div class="muted small" id="self-endpoint"></div>
+            </div>
+          </div>
+          <div class="conn" id="conn"><i></i><span>连接中</span></div>
+        </div>
+      </aside>
+
+      <main class="main">
+        <header class="main-head">
+          <div>
+            <h1 id="page-title">助手</h1>
+            <p class="muted small" id="page-sub"></p>
+          </div>
+          <div id="page-actions" class="row"></div>
+        </header>
+        <div id="view" class="view"></div>
+      </main>
+    </div>
+
+    <div id="modal-root" class="modal-root hidden"></div>
+    <div id="toast" class="toast"></div>
+
+    <script type="module" src="/app.js"></script>
+  </body>
+</html>

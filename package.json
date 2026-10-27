@@ -1,0 +1,96 @@
+{
+  "name": "n0tsbot",
+  "version": "0.2.0",
+  "description": "坚果助手 N0tsBot — 装在每台电脑上的个人助理：配对之后共享同一个 Harness，人格、配置、记忆自动同步。",
+  "type": "module",
+  "bin": {
+    "n0ts": "./bin/n0ts.js"
+  },
+  "main": "src/desktop/main.cjs",
+  "exports": {
+    ".": "./src/index.js",
+    "./harness": "./src/harness/server.js"
+  },
+  "files": [
+    "bin",
+    "src",
+    "assets",
+    "docs",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "start": "electron .",
+    "app": "electron .",
+    "dev": "electron . --dev",
+    "serve": "node bin/n0ts.js serve",
+    "test": "node --test \"test/*.test.js\"",
+    "test:watch": "node --test --watch \"test/*.test.js\"",
+    "doctor": "node bin/n0ts.js doctor",
+    "dist": "electron-builder",
+    "dist:dir": "electron-builder --dir"
+  },
+  "build": {
+    "appId": "com.n0ts.bot",
+    "productName": "N0tsBot",
+    "artifactName": "N0tsBot-${version}-${os}-${arch}.${ext}",
+    "files": [
+      "src/**/*",
+      "assets/**/*",
+      "package.json"
+    ],
+    "directories": {
+      "output": "release",
+      "buildResources": "assets"
+    },
+    "win": {
+      "target": [
+        "nsis",
+        "portable"
+      ],
+      "icon": "assets/icon.ico"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "shortcutName": "坚果助手"
+    },
+    "mac": {
+      "target": [
+        "dmg"
+      ],
+      "icon": "assets/icon.png",
+      "category": "public.app-category.productivity"
+    },
+    "linux": {
+      "target": [
+        "AppImage"
+      ],
+      "icon": "assets/icon.png",
+      "category": "Utility"
+    }
+  },
+  "keywords": [
+    "personal-assistant",
+    "agent",
+    "harness",
+    "multi-device",
+    "memory-sync",
+    "local-first",
+    "peer-to-peer",
+    "mcp",
+    "skills",
+    "cron",
+    "electron"
+  ],
+  "author": "N0ts",
+  "license": "MIT",
+  "engines": {
+    "node": ">=20.11"
+  },
+  "devDependencies": {
+    "electron": "^45.0.0"
+  }
+}

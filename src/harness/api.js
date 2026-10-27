@@ -1,0 +1,649 @@
+/**
+ * 本机 API（给桌面窗口 / 浏览器用）。
+ *
+ * 与 `/peer/*` 的分工：
+ *   /api/*   本机界面，令牌鉴权；
+ *   /peer/*  设备之间，HMAC 签名。
+ * 两边共用一个端口，但鉴权模型完全独立。
+ */
+import { createReadStream, existsSync, statSync } from 'node:fs';
+import { extname, join, normalize, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { VERSION } from '../core/config.js';
+import { badRequest, notFound, unauthorized } from '../core/errors.js';
+import { safeEqual } from '../core/ids.js';
+import { parseCron, nextRun } from '../core/cron.js';
+import { extractToken, initSse, readJsonBody, sendJson, writeSse } from './http.js';
+import { assertInitialized } from './core.js';
+
+const HANDLED = Symbol('handled');
+const WEB_DIR = resolve(fileURLToPath(new URL('../web', import.meta.url)));
+
+const MIME = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.ico': 'image/x-icon',
+  '.woff2': 'font/woff2',
+};
+
+/**
+ * @param {import('./core.js').HarnessCore} core
+ */
+export function createApi(core) {
+  const routes = [
+    ['GET', '/api/health', 'public', health],
+    ['GET', '/api/bootstrap', 'public', bootstrap],
+    ['POST', '/api/login', 'public', login],
+    ['POST', '/api/harness/init', 'init', initHarness],
+    ['POST', '/api/pair/join', 'init', joinHarnessHandler],
+
+    ['GET', '/api/harness', 'admin', getHarness],
+    ['PUT', '/api/harness', 'admin', updateHarness],
+
+    ['GET', '/api/config', 'admin', getConfig],
+    ['PUT', '/api/config', 'admin', updateConfig],
+
+    ['GET', '/api/devices', 'admin', listDevices],
+    ['PATCH', '/api/devices/:id', 'admin', updateDevice],
+    ['DELETE', '/api/devices/:id', 'admin', removeDevice],
+    ['POST', '/api/pair/start', 'admin', startPair],
+
+    ['GET', '/api/tasks', 'admin', listTasks],
+    ['POST', '/api/tasks', 'admin', createTask],
+    ['GET', '/api/tasks/:id', 'admin', getTask],
+    ['POST', '/api/tasks/:id/cancel', 'admin', cancelTask],
+    ['POST', '/api/tasks/:id/approve', 'admin', approveTask],
+    ['POST', '/api/tasks/:id/reject', 'admin', rejectTask],
+
+    ['GET', '/api/memory', 'admin', listMemory],
+    ['POST', '/api/memory', 'admin', writeMemory],
+    ['DELETE', '/api/memory', 'admin', deleteMemory],
+    ['GET', '/api/memory/prompt', 'admin', memoryPrompt],
+
+    ['GET', '/api/skills', 'admin', listSkills],
+    ['PUT', '/api/skills', 'admin', putSkill],
+    ['DELETE', '/api/skills', 'admin', deleteSkill],
+
+    ['GET', '/api/schedules', 'admin', listSchedules],
+    ['POST', '/api/schedules', 'admin', createSchedule],
+    ['PATCH', '/api/schedules/:id', 'admin', updateSchedule],
+    ['DELETE', '/api/schedules/:id', 'admin', deleteSchedule],
+    ['POST', '/api/schedules/:id/run', 'admin', runSchedule],
+
+    ['GET', '/api/mcp', 'admin', listMcp],
+    ['PUT', '/api/mcp', 'admin', putMcp],
+    ['DELETE', '/api/mcp', 'admin', deleteMcp],
+    ['GET', '/api/mcp/export', 'admin', exportMcp],
+
+    ['GET', '/api/audit', 'admin', listAudit],
+    ['GET', '/api/blobs/:sha', 'admin', getBlob],
+    ['POST', '/api/blobs', 'admin', putBlob],
+    ['GET', '/api/events', 'admin', events],
+  ];
+
+  async function handle(req, res, url, rawBody) {
+    if (!url.pathname.startsWith('/api/')) return false;
+
+    for (const [method, pattern, auth, handler] of routes) {
+      if (method !== req.method) continue;
+      const params = matchPath(pattern, url.pathname);
+      if (!params) continue;
+
+      try {
+        const token = extractToken(req, url);
+        if (auth === 'admin') {
+          assertInitialized(core);
+          if (!core.settings.uiToken || !safeEqual(token, core.settings.uiToken)) {
+            throw unauthorized('本机访问令牌无效');
+          }
+        }
+        if (auth === 'init' && core.initialized) {
+          throw badRequest('这台设备已经属于一个 Harness', 'already_initialized');
+        }
+
+        const body = shouldParseBody(req) && rawBody?.length ? parseJson(rawBody) : {};
+        const result = await handler({ req, res, url, params, body, core });
+        if (result === HANDLED) return true;
+        if (result && typeof result === 'object' && 'status' in result && 'body' in result) {
+          sendJson(res, result.status, result.body);
+        } else {
+          sendJson(res, 200, result ?? { ok: true });
+        }
+        return true;
+      } catch (err) {
+        if (!res.headersSent) {
+          sendJson(res, err.status || 500, {
+            ok: false,
+            error: { code: err.code || 'internal', message: err.message || '内部错误' },
+          });
+        }
+        if ((err.status || 500) >= 500) core.logger?.error?.('API 失败', { path: url.pathname, error: err.message });
+        return true;
+      }
+    }
+
+    sendJson(res, 404, { ok: false, error: { code: 'not_found', message: `未知接口 ${req.method} ${url.pathname}` } });
+    return true;
+  }
+
+  return { handle, WEB_DIR };
+}
+
+/* ------------------------------- 基础 ------------------------------- */
+
+function health({ core }) {
+  return {
+    ok: true,
+    name: 'N0tsBot',
+    version: VERSION,
+    initialized: core.initialized,
+    uptimeSec: Math.floor(process.uptime()),
+  };
+}
+
+function bootstrap({ core }) {
+  return { ok: true, ...core.snapshot() };
+}
+
+function login({ core, body }) {
+  const token = String(body?.token || '');
+  if (!core.initialized || !safeEqual(token, core.settings.uiToken)) throw unauthorized('访问令牌无效');
+  return { ok: true, version: VERSION };
+}
+
+async function initHarness({ core, body }) {
+  const snapshot = await core.initialize({
+    name: String(body?.name || '').trim() || '坚果',
+    deviceName: body?.deviceName,
+  });
+  return { ok: true, ...snapshot, uiToken: core.settings.uiToken };
+}
+
+async function joinHarnessHandler({ core, body }) {
+  const parsed = parsePairingInput(body?.pairing) || {};
+  const endpoint = String(body?.endpoint || parsed.endpoint || '').trim();
+  const code = String(body?.code || parsed.code || '').trim();
+  if (!endpoint || !code) throw badRequest('请粘贴配对信息，或同时填写地址与配对码');
+  const snapshot = await core.join({ endpoint, code, deviceName: body?.deviceName });
+  return { ok: true, ...snapshot, uiToken: core.settings.uiToken };
+}
+
+/* ------------------------------- Harness ------------------------------- */
+
+function getHarness({ core }) {
+  assertInitialized(core);
+  return {
+    ok: true,
+    harness: {
+      id: core.settings.harnessId,
+      createdAt: core.settings.createdAt,
+      profile: core.state.profile(),
+      persona: core.state.persona(),
+      endpoint: core.endpoint(),
+    },
+    device: { ...core.settings.device, endpoint: core.endpoint() },
+  };
+}
+
+async function updateHarness({ core, body }) {
+  assertInitialized(core);
+  if (body?.name !== undefined) {
+    const name = String(body.name).trim();
+    if (!name) throw badRequest('名字不能为空');
+    core.state.updateProfile({ name: name.slice(0, 40) });
+  }
+  if (body?.persona && typeof body.persona === 'object') {
+    const patch = {};
+    for (const key of ['name', 'tone', 'boundaries', 'systemPrompt']) {
+      if (body.persona[key] !== undefined) patch[key] = String(body.persona[key]).slice(0, 4000);
+    }
+    core.state.updatePersona(patch);
+  }
+  core.kick();
+  return { ok: true, harness: { profile: core.state.profile(), persona: core.state.persona() } };
+}
+
+function getConfig({ core }) {
+  assertInitialized(core);
+  return {
+    ok: true,
+    policy: core.state.policy(),
+    agent: core.state.agentConfig(),
+    executors: ['shell', 'agent', 'noop'],
+    sync: { intervalSec: core.peers?.syncConfig.intervalSec || 12 },
+    local: {
+      home: core.home,
+      endpoint: core.endpoint(),
+      deviceId: core.deviceId,
+      deviceName: core.settings.device.name,
+      platform: core.settings.device.platform,
+      workdir: core.settings.workdir,
+    },
+  };
+}
+
+function updateConfig({ core, body }) {
+  assertInitialized(core);
+  if (body?.policy && typeof body.policy === 'object') {
+    const patch = {};
+    if (body.policy.defaultMode !== undefined) {
+      if (!['full', 'allowlist', 'ask'].includes(body.policy.defaultMode)) throw badRequest('defaultMode 只能是 full / allowlist / ask');
+      patch.defaultMode = body.policy.defaultMode;
+    }
+    if (body.policy.onMiss !== undefined) patch.onMiss = ['ask', 'deny'].includes(body.policy.onMiss) ? body.policy.onMiss : 'ask';
+    if (body.policy.maxRuntimeSec !== undefined) patch.maxRuntimeSec = Math.max(5, Math.min(86_400, Number(body.policy.maxRuntimeSec) || 900));
+    if (Array.isArray(body.policy.allow)) patch.allow = body.policy.allow.map(String).slice(0, 100);
+    if (Array.isArray(body.policy.deny)) patch.deny = body.policy.deny.map(String).slice(0, 100);
+    core.state.updatePolicy(patch);
+  }
+  if (body?.agent && typeof body.agent === 'object') {
+    const current = core.state.agentConfig();
+    const patch = { ...current };
+    if (body.agent.defaultProfile) patch.defaultProfile = String(body.agent.defaultProfile).slice(0, 40);
+    if (body.agent.profiles && typeof body.agent.profiles === 'object') {
+      const profiles = { ...current.profiles };
+      for (const [name, template] of Object.entries(body.agent.profiles).slice(0, 20)) {
+        if (!/^[A-Za-z0-9._-]{1,40}$/.test(name)) continue;
+        if (Array.isArray(template) && template.length) profiles[name] = template.map(String).slice(0, 10);
+      }
+      patch.profiles = profiles;
+    }
+    core.state.set('config/agent', patch);
+  }
+  core.kick();
+  return { ok: true, policy: core.state.policy(), agent: core.state.agentConfig() };
+}
+
+/* ------------------------------- 设备 ------------------------------- */
+
+function listDevices({ core }) {
+  assertInitialized(core);
+  return { ok: true, devices: core.peers.peers() };
+}
+
+function updateDevice({ core, params, body }) {
+  assertInitialized(core);
+  const device = core.state.device(params.id);
+  if (!device) throw notFound('设备不存在');
+  const patch = { ...device };
+  if (body?.name !== undefined) patch.name = String(body.name).slice(0, 64) || device.name;
+  if (body?.endpoint !== undefined) {
+    const endpoint = String(body.endpoint || '').trim();
+    if (endpoint && !/^https?:\/\//i.test(endpoint)) throw badRequest('地址需要以 http:// 或 https:// 开头');
+    patch.endpoint = endpoint.replace(/\/+$/, '');
+  }
+  core.state.upsertDevice(patch);
+  core.kick();
+  core.peers?.syncAll();
+  return { ok: true, device: core.state.device(params.id) };
+}
+
+function removeDevice({ core, params }) {
+  assertInitialized(core);
+  if (params.id === core.deviceId) throw badRequest('不能移除当前设备');
+  if (!core.state.device(params.id)) throw notFound('设备不存在');
+  core.state.removeDevice(params.id);
+  core.kick();
+  return { ok: true };
+}
+
+function startPair({ core }) {
+  assertInitialized(core);
+  const pair = core.codeStore.create();
+  const endpoint = core.endpoint();
+  const link = `n0ts://pair?endpoint=${encodeURIComponent(endpoint)}&code=${encodeURIComponent(pair.code)}`;
+  return {
+    ok: true,
+    ...pair,
+    endpoint,
+    harnessId: core.settings.harnessId,
+    harnessName: core.state.profile().name,
+    link,
+    payload: Buffer.from(JSON.stringify({ endpoint, code: pair.code }), 'utf8').toString('base64url'),
+  };
+}
+
+/* ------------------------------- 任务 ------------------------------- */
+
+async function listTasks({ core, url }) {
+  assertInitialized(core);
+  const limit = Math.min(Math.max(Number(url.searchParams.get('limit')) || 30, 1), 100);
+  const local = core.tasks.list({ limit, status: url.searchParams.get('status') || undefined });
+  const remote = await core.peers.aggregateTasks({ limit });
+  const tasks = [
+    ...local.map((task) => ({ ...task, deviceId: core.deviceId, deviceName: core.settings.device.name, remote: false })),
+    ...remote,
+  ]
+    .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))
+    .slice(0, limit);
+  return { ok: true, tasks, stats: core.tasks.stats(), devices: core.peers.peers() };
+}
+
+async function createTask({ core, body }) {
+  assertInitialized(core);
+  const deviceId = String(body?.deviceId || '').trim();
+  if (!deviceId || deviceId === core.deviceId) {
+    const task = core.tasks.create(body, 'local');
+    return { ok: task.status !== 'rejected', task: { ...task, deviceName: core.settings.device.name, remote: false } };
+  }
+  const peer = core.peers.findPeer(deviceId);
+  if (!peer) throw notFound('目标设备不存在');
+  const response = await core.peers.createRemoteTask(peer, {
+    executor: body?.executor,
+    command: body?.command,
+    prompt: body?.prompt,
+    cwd: body?.cwd,
+    timeoutSec: body?.timeoutSec,
+    skill: body?.skill,
+    title: body?.title,
+  });
+  return { ok: response?.task?.status !== 'rejected', task: { ...response.task, remote: true } };
+}
+
+async function getTask({ core, params, url }) {
+  assertInitialized(core);
+  const deviceId = url.searchParams.get('deviceId');
+  if (deviceId && deviceId !== core.deviceId) {
+    const peer = core.peers.findPeer(deviceId);
+    if (!peer) throw notFound('目标设备不存在');
+    const response = await core.peers.getRemoteTask(peer, params.id);
+    return { ok: true, task: response.task };
+  }
+  return { ok: true, task: { ...core.tasks.publicView(core.tasks.get(params.id), 200), deviceName: core.settings.device.name, remote: false } };
+}
+
+async function cancelTask({ core, params, url }) {
+  assertInitialized(core);
+  const deviceId = url.searchParams.get('deviceId');
+  if (deviceId && deviceId !== core.deviceId) {
+    const peer = core.peers.findPeer(deviceId);
+    if (!peer) throw notFound('目标设备不存在');
+    const response = await core.peers.cancelRemoteTask(peer, params.id);
+    return { ok: true, task: response.task };
+  }
+  return { ok: true, task: core.tasks.cancel(params.id, 'local') };
+}
+
+async function approveTask({ core, params, url }) {
+  assertInitialized(core);
+  const deviceId = url.searchParams.get('deviceId');
+  if (deviceId && deviceId !== core.deviceId) {
+    const peer = core.peers.findPeer(deviceId);
+    if (!peer) throw notFound('目标设备不存在');
+    const response = await core.peers.approveRemoteTask(peer, params.id);
+    return { ok: true, task: response.task };
+  }
+  return { ok: true, task: core.tasks.approve(params.id, 'local') };
+}
+
+async function rejectTask({ core, params, body }) {
+  assertInitialized(core);
+  return { ok: true, task: core.tasks.reject(params.id, 'local', body?.reason) };
+}
+
+/* ------------------------------- 记忆 ------------------------------- */
+
+function listMemory({ core, url }) {
+  assertInitialized(core);
+  const key = url.searchParams.get('key');
+  if (key) return { ok: true, entry: core.memory.get(key), stats: core.memory.stats() };
+  const q = url.searchParams.get('q');
+  const limit = Number(url.searchParams.get('limit')) || 50;
+  const items = q
+    ? core.memory.search(q, limit)
+    : core.memory.list({
+        prefix: url.searchParams.get('prefix') || undefined,
+        tag: url.searchParams.get('tag') || undefined,
+        limit,
+      });
+  return { ok: true, items, stats: core.memory.stats() };
+}
+
+function writeMemory({ core, body }) {
+  assertInitialized(core);
+  const op = core.memory.write({ key: body?.key, value: body?.value, kind: body?.kind || 'mem.set', tags: body?.tags });
+  core.audit.append({ actor: 'local', action: 'memory.write', target: body?.key, detail: { seq: op.seq } });
+  core.kick();
+  return { ok: true, op: { seq: op.seq, key: op.key, hlc: op.hlc }, entry: core.memory.get(body?.key) };
+}
+
+function deleteMemory({ core, url }) {
+  assertInitialized(core);
+  const key = url.searchParams.get('key');
+  if (!key) throw badRequest('缺少 key');
+  const op = core.memory.remove(key);
+  core.audit.append({ actor: 'local', action: 'memory.delete', target: key });
+  core.kick();
+  return { ok: true, op: { seq: op.seq, key: op.key } };
+}
+
+function memoryPrompt({ core }) {
+  assertInitialized(core);
+  return { ok: true, prompt: core.memory.prompt(4000), persona: core.state.personaPrompt() };
+}
+
+/* ------------------------------- 技能 ------------------------------- */
+
+function listSkills({ core }) {
+  assertInitialized(core);
+  return { ok: true, skills: core.state.skills() };
+}
+
+function putSkill({ core, body }) {
+  assertInitialized(core);
+  const skill = core.state.upsertSkill(body || {});
+  core.audit.append({ actor: 'local', action: 'skill.write', target: skill.name });
+  core.kick();
+  return { ok: true, skill };
+}
+
+function deleteSkill({ core, url }) {
+  assertInitialized(core);
+  const name = url.searchParams.get('name');
+  if (!name) throw badRequest('缺少 name');
+  core.state.removeSkill(name);
+  core.kick();
+  return { ok: true };
+}
+
+/* ------------------------------- 定时 ------------------------------- */
+
+function listSchedules({ core }) {
+  assertInitialized(core);
+  return { ok: true, schedules: core.scheduler.list() };
+}
+
+function createSchedule({ core, body }) {
+  assertInitialized(core);
+  const schedule = core.scheduler.create(body || {}, 'local');
+  core.kick();
+  return { ok: true, schedule: { ...schedule, human: core.scheduler.list().find((item) => item.id === schedule.id)?.human } };
+}
+
+function updateSchedule({ core, params, body }) {
+  assertInitialized(core);
+  const schedule = core.scheduler.update(params.id, body || {}, 'local');
+  core.kick();
+  return { ok: true, schedule };
+}
+
+function deleteSchedule({ core, params }) {
+  assertInitialized(core);
+  core.scheduler.remove(params.id, 'local');
+  core.kick();
+  return { ok: true };
+}
+
+function runSchedule({ core, params }) {
+  assertInitialized(core);
+  const task = core.scheduler.runNow(params.id, 'local');
+  return { ok: true, task };
+}
+
+/* -------------------------------- MCP -------------------------------- */
+
+function listMcp({ core }) {
+  assertInitialized(core);
+  return { ok: true, servers: core.state.mcpServers() };
+}
+
+function putMcp({ core, body }) {
+  assertInitialized(core);
+  const server = core.state.upsertMcp(body || {});
+  core.audit.append({ actor: 'local', action: 'mcp.write', target: server.name });
+  core.kick();
+  return { ok: true, server };
+}
+
+function deleteMcp({ core, url }) {
+  assertInitialized(core);
+  const name = url.searchParams.get('name');
+  if (!name) throw badRequest('缺少 name');
+  core.state.removeMcp(name);
+  core.kick();
+  return { ok: true };
+}
+
+function exportMcp({ core }) {
+  assertInitialized(core);
+  return { ok: true, ...core.state.mcpClientConfig() };
+}
+
+/* ------------------------------- 审计/附件 ------------------------------- */
+
+function listAudit({ core, url }) {
+  assertInitialized(core);
+  return { ok: true, entries: core.audit.tail(Number(url.searchParams.get('limit')) || 100) };
+}
+
+function getBlob({ core, params, res }) {
+  assertInitialized(core);
+  const buffer = core.blobs.read(params.sha);
+  res.writeHead(200, {
+    'content-type': 'application/octet-stream',
+    'content-length': buffer.length,
+    'cache-control': 'public, max-age=31536000, immutable',
+  });
+  res.end(buffer);
+  return HANDLED;
+}
+
+async function putBlob({ core, req }) {
+  assertInitialized(core);
+  const { readBody } = await import('./http.js');
+  const raw = await readBody(req, core.blobs.maxBytes + 1024);
+  const result = await core.blobs.put(raw);
+  return { ok: true, ...result };
+}
+
+/* -------------------------------- SSE -------------------------------- */
+
+function events({ core, req, res }) {
+  assertInitialized(core);
+  initSse(res);
+  writeSse(res, 'hello', { version: VERSION, time: new Date().toISOString() });
+
+  const forward = (event) => (payload) => writeSse(res, event, payload);
+  const subscriptions = [
+    ['task.updated', forward('task.updated')],
+    ['task.output', forward('task.output')],
+    ['device.updated', forward('device.updated')],
+    ['state.updated', forward('state.updated')],
+    ['schedule.updated', forward('schedule.updated')],
+  ];
+  for (const [event, handler] of subscriptions) core.events.on(event, handler);
+
+  const heartbeat = setInterval(() => {
+    try {
+      res.write(`: ping ${Date.now()}\n\n`);
+    } catch {
+      /* ignore */
+    }
+  }, 20_000);
+  heartbeat.unref?.();
+
+  const cleanup = () => {
+    clearInterval(heartbeat);
+    for (const [event, handler] of subscriptions) core.events.off(event, handler);
+  };
+  req.on('close', cleanup);
+  res.on('close', cleanup);
+  return HANDLED;
+}
+
+/* ------------------------------- 静态文件 ------------------------------- */
+
+export function serveStatic(req, res, pathname) {
+  let relative = normalize(decodeURIComponent(pathname)).replace(/^([/\\])+/, '');
+  if (!relative || relative === '.') relative = 'index.html';
+  const file = resolve(join(WEB_DIR, relative));
+  if (!file.startsWith(WEB_DIR)) {
+    sendJson(res, 403, { ok: false, error: { code: 'forbidden', message: '非法路径' } });
+    return true;
+  }
+  if (!existsSync(file) || !statSync(file).isFile()) {
+    sendJson(res, 404, { ok: false, error: { code: 'not_found', message: '文件不存在' } });
+    return true;
+  }
+  res.writeHead(200, {
+    'content-type': MIME[extname(file).toLowerCase()] || 'application/octet-stream',
+    'content-length': statSync(file).size,
+    'cache-control': file.endsWith('index.html') ? 'no-store' : 'public, max-age=3600',
+    'content-security-policy':
+      "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'",
+  });
+  createReadStream(file).pipe(res);
+  return true;
+}
+
+/* -------------------------------- 工具 -------------------------------- */
+
+function matchPath(pattern, pathname) {
+  const a = pattern.split('/').filter(Boolean);
+  const b = pathname.split('/').filter(Boolean);
+  if (a.length !== b.length) return null;
+  const params = {};
+  for (let i = 0; i < a.length; i++) {
+    if (a[i].startsWith(':')) params[a[i].slice(1)] = decodeURIComponent(b[i]);
+    else if (a[i] !== b[i]) return null;
+  }
+  return params;
+}
+
+function shouldParseBody(req) {
+  return ['POST', 'PUT', 'PATCH'].includes(req.method);
+}
+
+function parseJson(raw) {
+  try {
+    return JSON.parse(raw.toString('utf8'));
+  } catch {
+    throw badRequest('请求体不是合法 JSON');
+  }
+}
+
+/** 支持三种粘贴格式：n0ts:// 链接、base64 配对串、或纯 JSON。 */
+export function parsePairingInput(input) {
+  const text = String(input || '').trim();
+  if (!text) return null;
+  try {
+    if (text.startsWith('n0ts://')) {
+      const url = new URL(text);
+      return { endpoint: url.searchParams.get('endpoint') || '', code: url.searchParams.get('code') || '' };
+    }
+    if (text.startsWith('{')) {
+      const parsed = JSON.parse(text);
+      return { endpoint: parsed.endpoint, code: parsed.code };
+    }
+    const parsed = JSON.parse(Buffer.from(text, 'base64url').toString('utf8'));
+    return { endpoint: parsed.endpoint, code: parsed.code };
+  } catch {
+    return null;
+  }
+}
+
+export { nextRun, parseCron };

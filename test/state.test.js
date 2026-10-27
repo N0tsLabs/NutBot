@@ -1,0 +1,97 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { MemoryService } from '../src/memory/service.js';
+import { HarnessState } from '../src/harness/state.js';
+import { createLocalSettings } from '../src/core/config.js';
+import { createLogger } from '../src/core/logger.js';
+
+const silent = createLogger('test', { level: 'silent' });
+
+function makeState() {
+  const home = mkdtempSync(join(tmpdir(), 'n0ts-state-'));
+  const settings = createLocalSettings({ deviceName: '测试机' });
+  const paths = { oplog: join(home, 'ops.jsonl'), snapshot: join(home, 'snap.json') };
+  const memory = new MemoryService({ paths, deviceId: settings.device.id, logger: silent }).open();
+  const state = new HarnessState({ memory, settings, logger: silent });
+  return { home, settings, memory, state };
+}
+
+test('ensure 写入默认人格/策略/agent 配置与自身设备', (t) => {
+  const { home, settings, state } = makeState();
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+
+  assert.equal(state.profile().name, '坚果');
+  state.ensure();
+  assert.equal(state.persona().name, '坚果');
+  assert.equal(state.policy().defaultMode, 'allowlist');
+  assert.ok(state.agentConfig().profiles.claude);
+  assert.equal(state.device(settings.device.id).name, '测试机');
+});
+
+test('人格与配置是共享 key，可局部更新', (t) => {
+  const { home, state } = makeState();
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  state.ensure();
+
+  state.updatePersona({ tone: '直接' });
+  assert.equal(state.persona().tone, '直接');
+  assert.equal(state.persona().name, '坚果', '未修改的字段保留');
+
+  state.updatePolicy({ defaultMode: 'ask' });
+  assert.equal(state.policy().defaultMode, 'ask');
+  assert.ok(state.policy().allow.length > 0, '默认白名单仍在');
+
+  state.updateProfile({ name: '小坚果' });
+  assert.equal(state.profile().name, '小坚果');
+});
+
+test('设备名册按本机优先排序，重复 upsert 不产生重复项', (t) => {
+  const { home, settings, state } = makeState();
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  state.ensure();
+
+  state.upsertDevice({ id: 'dev_other', name: '另一台', platform: 'linux', endpoint: 'http://10.0.0.2:17890' });
+  state.upsertDevice({ id: 'dev_other', name: '另一台（改名）' });
+  const devices = state.devices();
+  assert.equal(devices.length, 2);
+  assert.equal(devices[0].id, settings.device.id);
+  assert.equal(devices[1].name, '另一台（改名）');
+  assert.equal(devices[1].endpoint, 'http://10.0.0.2:17890', '未提供的字段保留');
+});
+
+test('技能 / 定时 / MCP 的增删改', (t) => {
+  const { home, state } = makeState();
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  state.ensure();
+
+  state.upsertSkill({ name: 'release-check', description: '检查发布', body: '看看 changelog' });
+  assert.equal(state.skills().length, 1);
+  assert.equal(state.skill('release-check').body, '看看 changelog');
+  state.removeSkill('release-check');
+  assert.equal(state.skills().length, 0);
+
+  state.upsertSchedule({ id: 'sch_1', name: '每日构建', cron: '0 9 * * *', executor: 'shell', command: 'echo hi' });
+  assert.equal(state.schedules().length, 1);
+  state.removeSchedule('sch_1');
+  assert.equal(state.schedules().length, 0);
+
+  state.upsertMcp({ name: 'fs', transport: 'stdio', command: 'npx', args: ['-y', 'server'] });
+  assert.equal(state.mcpServers().length, 1);
+  assert.deepEqual(state.mcpClientConfig().mcpServers.fs.command, 'npx');
+  state.removeMcp('fs');
+  assert.equal(state.mcpServers().length, 0);
+});
+
+test('personaPrompt 组合人格与边界', (t) => {
+  const { home, state } = makeState();
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  state.ensure();
+  state.updatePersona({ tone: '简短', boundaries: '不乱改文件' });
+  const prompt = state.personaPrompt();
+  assert.match(prompt, /坚果/);
+  assert.match(prompt, /简短/);
+  assert.match(prompt, /不乱改文件/);
+});

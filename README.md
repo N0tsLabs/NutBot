@@ -1,0 +1,184 @@
+# 坚果助手 · N0tsBot
+
+> 装在每台电脑上的个人助理。配对一次，它们就共用一个 Harness —— 人格、配置、记忆、技能、定时任务全部同步。
+> 换一台电脑打开，还是同一个助手。
+
+![助手](docs/screenshots/assistant.png)
+
+## 它解决什么问题
+
+大多数 AI 助手是「一台机器上的一个会话」。你换台电脑，它就不认识你了；你让它去另一台电脑拿个文件，它做不到。
+
+N0tsBot 换了个模型：
+
+- **一个 Harness，多台设备。** Harness 是这个助手的「人格 + 记忆 + 配置」，不是某台机器上的进程。
+- **每台设备都是完整的。** 都能本地执行、本地读写、离线工作；联网后按 HLC 自动合并。
+- **没有中心服务器。** 设备之间直连（局域网 / Tailscale），配对只交换一次加密凭据。
+
+## 安装与配对
+
+### 1. 安装
+
+```bash
+git clone <this-repo> N0tsBot && cd N0tsBot
+npm install          # 只装 Electron，运行时零依赖
+npm start            # 打开桌面应用
+```
+
+打包安装包：
+
+```bash
+npm run dist         # electron-builder：Windows NSIS/便携版、macOS dmg、Linux AppImage
+```
+
+产物在 `release/`。
+
+### 2. 创建 Harness
+
+第一次打开会让你选择：
+
+- **创建新 Harness**：给助手起个名字（默认「坚果」），这台设备成为第一台。
+- **加入已有 Harness**：粘贴另一台电脑上的配对信息。
+
+### 3. 配对第二台电脑
+
+在第一台的「设备 → 配对一台新电脑」里生成配对信息，复制到第二台，选「加入已有 Harness」粘贴即可。
+
+配对是**端到端加密**的：新设备生成临时 X25519 密钥，两台设备用一次性配对码派生 AES-256-GCM 密钥，Harness 共享密钥只在密文里传输。之后所有同步请求都用 HMAC-SHA256 签名 + 时间戳/nonce 防重放。
+
+> 两台电脑需要网络互通：同一局域网，或都加入同一个 Tailscale/WireGuard 网络。
+
+### 4. 用起来
+
+- 在任意一台电脑的输入框里写一句话，选目标设备，回车。
+- 命令命中白名单直接执行；其它转「待批准」，在手机上也能批。
+- 在设置里改人格/语气/边界，几秒内所有设备一致。
+
+```bash
+# 也可以无界面运行（NAS / 服务器）
+n0ts serve --port 17890
+
+# 命令行
+n0ts task "git status" --wait
+n0ts task "echo hi" --device <另一台设备 id>
+n0ts devices
+n0ts doctor
+```
+
+## 同步的到底是什么
+
+全部共享状态都在**同一条 append-only 操作日志**里：
+
+| 命名空间 | 内容 | 合并 |
+|---|---|---|
+| `harness/profile` | Harness 名字、创建时间 | LWW |
+| `harness/persona` | 语气、边界、附加要求 | LWW（按字段整体） |
+| `config/policy` | 白名单、黑名单、审批模式 | LWW |
+| `config/agent` | agent 命令模板 | LWW |
+| `device/<id>` | 设备名册（名称、地址、平台） | LWW |
+| `skill/<name>` | 技能正文 | LWW |
+| `schedule/<id>` | 定时任务 | LWW |
+| `mcp/<name>` | MCP 配置 | LWW |
+| `profile/* fact/* journal/*` | 长期记忆 | LWW / append 列表 |
+
+- 每条操作带 **HLC**（物理毫秒 + 逻辑计数 + 设备 ID），物理时钟回拨也不会乱序。
+- 标量 key 用 last-write-wins；列表 key 按 HLC 排序、按 op id 去重 —— 两台设备离线各写各的日记，合并后两条都在。
+- 日志带哈希链，启动时校验；`n0ts doctor` 可查。
+
+**任务不复制。** 任务只在执行它的设备上存在，别的设备通过 `/peer/tasks` 代理创建、只读聚合展示。这样永远不会出现「两边任务状态不一致」。
+
+## 架构
+
+```
+┌──────────────────── 设备 A（Electron） ────────────────────┐
+│ 窗口（渲染进程）                                            │
+│    │ http://127.0.0.1:<port>  (UI API + SSE)                │
+│ 主进程（窗口/托盘/通知）                                     │
+│    └─ utilityProcess：Harness 内核                          │
+│         memory(op log) · state · tasks · scheduler          │
+│         /peer/*  ←→ 设备 B / C（HMAC 签名）                 │
+└────────────────────────────────────────────────────────────┘
+```
+
+- 内核跑在独立进程里：界面卡死/关闭不影响同步与定时任务。
+- 内核默认监听 `0.0.0.0:<port>`，端口被占用自动顺延。
+- 没有主从：任何设备都能改人格、建任务、配对第三台。
+
+细节：[docs/architecture.md](docs/architecture.md)；协议：[docs/protocol.md](docs/protocol.md)；安全：[docs/security.md](docs/security.md)。
+
+## 执行模型
+
+| 执行器 | 做什么 | 场景 |
+|---|---|---|
+| `shell` | 在目标设备执行一条命令 | 构建、备份、拉代码 |
+| `agent` | 调用该设备上的 agent CLI（Claude Code / Codex / DSH…） | 「重构这个模块」「总结文档」 |
+| `noop` | 回显，验证链路 | 新设备冒烟测试 |
+
+agent 用命令模板接入，加新 CLI 不用改代码：
+
+```json
+"agent": {
+  "defaultProfile": "claude",
+  "profiles": {
+    "claude": ["claude", "-p", "{prompt}"],
+    "codex": ["codex", "exec", "{prompt}"],
+    "my-cli": ["/usr/local/bin/my-agent", "--task", "{prompt}", "--cwd", "{cwd}"]
+  }
+}
+```
+
+执行时会把「人格 + 同步记忆 + 技能」拼进提示词，所以同一句话在哪台设备跑，助手的表现一致。
+
+## 安全默认值
+
+- 策略默认 `allowlist`：白名单直接跑，未命中转人工批准，危险模式硬拦截；
+- 配对码一次性、10 分钟过期、按 IP 限流；
+- 共享密钥只存在 `~/.n0ts/harness.json`，配对时加密传输；
+- 每次执行写审计（谁、哪台设备、什么命令、结果），令牌字段自动脱敏；
+- 设备只信签名请求，UI API 用本机令牌。
+
+**它不是防定向攻击的边界。** 公网部署请走 Tailscale/WireGuard；设备用低权限账号运行。细节见 [docs/security.md](docs/security.md)。
+
+## 界面
+
+![设备](docs/screenshots/devices.png)
+
+![设置](docs/screenshots/settings.png)
+
+## 项目结构
+
+```
+src/
+├── desktop/        Electron 主进程、preload、内核服务进程
+├── harness/        内核：state / tasks / peers / pairing / peer-server / scheduler
+│   └── executors/  shell / agent / noop
+├── memory/         op log、物化视图、内容寻址附件
+├── core/           HLC、cron、策略、配置、日志
+└── web/            零框架控制台
+test/               51 个测试（含双设备配对/同步/跨设备任务）
+docs/               架构、协议、安全、路线图、可行性
+```
+
+## 开发
+
+```bash
+npm test                     # 全部测试
+node --test test/sync.test.js # 双设备端到端
+npm run dev                  # Electron + DevTools
+n0ts doctor                  # 自检（身份/记忆链/在线设备）
+```
+
+> 如果 `npm start` 一闪而过：环境里可能设置了 `ELECTRON_RUN_AS_NODE=1`（某些终端/CI 会设），
+> 先 `unset ELECTRON_RUN_AS_NODE`（PowerShell：`Remove-Item Env:ELECTRON_RUN_AS_NODE`）。
+
+## 与其它项目的关系
+
+- [OpenClaw](https://clawdocs.org/architecture/overview)：单机体验极强，但「一台主机一个 Gateway」，没有跨主机统一记忆与调度。
+- [Happy](https://happy.engineering/docs/how-it-works/)：手机控 Claude Code + 自托管 relay，验证了「手机 + 自托管」的需求，但没有多机编排与长期记忆。
+- Mem0 / Letta / Supermemory：记忆层，可未来作为检索后端接入。
+
+完整分析见 [docs/feasibility.md](docs/feasibility.md)。
+
+## License
+
+MIT © N0ts

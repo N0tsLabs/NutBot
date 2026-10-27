@@ -1,0 +1,126 @@
+# 架构
+
+## 1. 目标与约束
+
+1. **一个助手，多台设备。** 人格、配置、记忆、技能、定时任务只有一份逻辑状态，在所有设备上收敛。
+2. **无中心服务器。** 用户装完软件、配一次对就能用；不要求公网 IP、不要求常开主机。
+3. **离线可用。** 任何设备断网后仍能读写记忆、执行本机任务，恢复后自动合并。
+4. **可审计。** 每一次执行、每一次配置变更都能回答「谁、在哪台设备、做了什么」。
+
+## 2. 进程模型
+
+```
+Electron 主进程 ── 窗口 / 托盘 / 通知 / 自动启动 / 深链
+      │ utilityProcess.fork
+      ▼
+Harness 内核（纯 Node）
+  HTTP server :17890
+    /api/*   本地 UI（令牌）      /peer/*  设备之间（HMAC 签名）
+  memory(op log) · state · tasks · scheduler · peers · blobs
+```
+
+内核独立于窗口：关窗只隐藏，同步与定时任务继续；内核崩溃主进程可重启它，不影响托盘。
+
+为什么不用「中心 Hub + 瘦客户端」：那会让没装 Hub 的机器变成哑终端，且 Hub 一挂全部停摆。这里每台设备都是完整副本，代价是同步与冲突处理要自己做对。
+
+## 3. 状态模型
+
+所有共享状态是一条 **append-only op log**：
+
+```json
+{ "seq": 42, "id": "op_x", "hlc": "000001793092191286:000000:dev_a",
+  "deviceId": "dev_a", "kind": "mem.set", "key": "harness/persona",
+  "value": {...}, "prev": "<hash>", "hash": "<hash>" }
+```
+
+`seq`/`prev`/`hash` 由本机日志维护；`id`/`hlc`/`kind`/`key`/`value` 是跨设备内容。
+
+物化视图 `MemoryStore` 按 HLC 折叠：
+
+| 操作 | 规则 |
+|---|---|
+| `mem.set` | 比当前条目 hlc 新则整体替换 |
+| `mem.del` | 同上，墓碑 |
+| `mem.append` | 只有更晚的 set/del 能让它失效；append 之间按 hlc 排序、按 id 去重 |
+
+命名空间见 README。任务、审计、附件是**本机状态**，不进入同步日志。
+
+## 4. 同步
+
+每台设备对每个 peer 维护两个游标：
+
+- `cursor[peer]`：已经从对方拉到第几条（对方日志的 seq）；
+- `pushed[peer]`：已经把本机第几条推给对方。
+
+每 12 秒（或本地写入后 700ms）执行：
+
+```
+POST /peer/sync  { since: cursor[peer], ops: 本机 pushed[peer] 之后的增量 }
+→ 对方 ingest（按 op id 幂等、按 HLC 合并）
+→ 返回 { ops: 对方 since 之后的增量, lastSeq, hasMore }
+→ 本机 ingest，推进两个游标；hasMore 时继续
+```
+
+**至少一次 + 幂等**：重复推送只会被 op id 去重。**没有主节点**：任何两台之间的同步都是对等的。
+
+加入新设备时：配对 → 用共享密钥向对方 `POST /peer/sync {since:0}` 拉到没有更多 → 再写入自己的设备条目。拉取失败则不落盘，避免生成一个空人格覆盖原来的。
+
+## 5. 配对
+
+```
+A: 生成一次性码（8 位，10 分钟）        B: 输入码 + A 的地址
+                                        B → A  POST /peer/pair {code, device, ephPub}
+A: 校验码（一次性）→ 生成临时 X25519
+A: shared = ECDH(A_eph_priv, B_eph_pub)
+A: key = HKDF(shared, salt=sha256(code))
+A: 加密 {harnessId, 共享密钥, 名称} → AES-256-GCM
+A → B  {ephPub, iv, tag, payload}
+B: 同样派生 key → 解密 → 落盘 → 拉取全量状态
+```
+
+配对码只用于派生密钥与授权一次握手；共享密钥不经过明文。配对成功后，A 把 B 写入名册，B 从 op log 里看到 A。
+
+## 6. 任务模型
+
+```
+queued ──► running ──► succeeded | failed | timeout
+awaiting_approval ──approve──► queued
+queued/running/awaiting ──cancel──► canceled
+策略拒绝 ──► rejected
+```
+
+- 任务只在执行设备上创建与流转；发起方通过 `POST /peer/tasks` 代理，列表用 `/peer/tasks` 聚合展示。
+- 取消会 kill 整个进程树（Windows `taskkill /T /F`，POSIX 进程组）。
+- 超时由运行器杀进程并标记 `timedOut`，任务服务兜底。
+- 定时任务只由 `schedule.deviceId` 指向的设备触发，避免多设备重复执行。
+
+## 7. 关键决策
+
+**ADR-1 用 op log 而不是同步文件。** 两台离线设备改同一个 key，整库覆盖必然丢；op log 可合并、可回放、可校验。
+
+**ADR-2 用 HLC 而不是墙钟。** NTP 回拨、休眠、跨时区都会让时间戳乱序；HLC 同时保证因果序和可读时间。
+
+**ADR-3 任务不复制。** 复制状态机是分布式系统里最容易出 bug 的地方；任务天然属于「执行它的那台机器」，只读聚合足够满足「看到所有设备在做什么」。
+
+**ADR-4 内核独立进程。** Chromium 主线程不适合跑长任务；拆分后界面崩溃不影响任务，内核崩溃可以重启。
+
+**ADR-5 零运行时依赖。** 除 Electron 外不引第三方库：HTTP、SSE、crypto、cron 都手写。安装包小、供应链风险低。
+
+## 8. 失败模式
+
+| 失败 | 影响 | 恢复 |
+|---|---|---|
+| 设备离线 | 该设备不参与同步 | 恢复后从游标继续，无重复 |
+| 两台同时改同一字段 | 一方覆盖 | HLC 决定胜者；`harness/persona` 建议整段编辑 |
+| 配对中断 | 不落盘 | 重新生成配对码 |
+| 共享密钥泄漏 | 等同于设备被加入 Harness | 轮换密钥需要重新配对（v0.3 做密钥轮换） |
+| 日志损坏 | 启动告警 | 丢弃末行；哈希链可定位 |
+| 内核崩溃 | 窗口可重连 | 主进程重启 utilityProcess |
+| 端口被占用 | 自动顺延 | 名册里的地址会随同步更新 |
+
+## 9. 非目标
+
+- 不做多用户 / 团队权限；
+- 不做公网中继（用 Tailscale 代替）；
+- 不做任务 DAG / 工作流引擎；
+- 不做向量检索（记忆规模还不需要）。
