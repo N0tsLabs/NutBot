@@ -27,6 +27,19 @@ N0tsBot 换了个模型：
 
 服务器部署完整步骤：[docs/server.md](docs/server.md)（systemd / Docker / HTTPS 反代 / 运维）。
 
+## 模型
+
+内置 [models.dev](https://models.dev) 的完整供应商目录（232 家、近 9000 个模型，构建时打包，运行时自动刷新）：
+
+- 搜索供应商或模型 → 点进去粘贴 API Key → 测试连接 → 保存为默认；
+- 支持 DeepSeek / OpenAI / Anthropic / Google / OpenRouter / Groq / Moonshot / Ollama…；
+- 也可以完全自定义：接口地址 + Key + 模型 ID，协议选 OpenAI 兼容 / Anthropic / Gemini；
+- 页面上有个「试一句」，保存后直接验证 Key 和人格提示是否生效。
+
+![模型](docs/screenshots/models.png)
+
+配置随 Harness 同步，所以一台电脑配好，其它设备不用重复填。Key 在 API 里只返回掩码。
+
 ## 安装与配对
 
 第一次打开会先让你回答四个问题：助手叫什么、你怎么称呼自己、它的性格（四选一）、

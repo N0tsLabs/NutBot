@@ -71,13 +71,17 @@ sig = base64url(HMAC-SHA256(harnessKey, canonical))
 
 ```
 ~/.n0ts/harness.json     共享密钥、设备 ID、uiToken   ← 最敏感
-~/.n0ts/data/memory.ops.jsonl   全部共享状态（人格/记忆/名册）
+~/.n0ts/data/memory.ops.jsonl   全部共享状态（人格/记忆/名册/模型 Key）
 ~/.n0ts/data/tasks.jsonl        本机任务历史
 ~/.n0ts/data/audit.jsonl        本机审计
 ~/.n0ts/data/blobs/             附件
 ```
 
 这些文件是明文。需要更强保护时：把 `~/.n0ts` 放进加密卷（BitLocker/FileVault/LUKS），或用系统账号权限隔离。
+
+> **模型 API Key 也在共享状态里**（`config/models`），这样多设备只需配置一次。
+> 代价是：任何能拿到 `harness.json` 或同步数据的人都能看到 Key。
+> 如果介意，把 Key 限制额度、按设备分别配置，或不要在多设备间共享这个 Harness。
 
 ## 7. 已知缺口（不要假装有）
 

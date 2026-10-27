@@ -15,6 +15,7 @@ import { safeEqual } from '../core/ids.js';
 import { parseCron, nextRun } from '../core/cron.js';
 import { extractToken, initSse, readJsonBody, sendJson, writeSse } from './http.js';
 import { assertInitialized } from './core.js';
+import { chatCompletion, loadCatalog, maskProvider, mergeProviders, providerKind, testProvider } from './models.js';
 
 const HANDLED = Symbol('handled');
 const WEB_DIR = resolve(fileURLToPath(new URL('../web', import.meta.url)));
@@ -81,6 +82,12 @@ export function createApi(core) {
     ['GET', '/api/mcp/export', 'admin', exportMcp],
 
     ['GET', '/api/audit', 'admin', listAudit],
+    ['GET', '/api/models', 'admin', listModels],
+    ['GET', '/api/models/catalog', 'admin', modelCatalog],
+    ['PUT', '/api/models', 'admin', saveModelProvider],
+    ['DELETE', '/api/models', 'admin', removeModelProvider],
+    ['POST', '/api/models/test', 'admin', testModel],
+    ['POST', '/api/models/chat', 'admin', modelChat],
     ['GET', '/api/blobs/:sha', 'admin', getBlob],
     ['POST', '/api/blobs', 'admin', putBlob],
     ['GET', '/api/events', 'admin', events],
@@ -577,6 +584,237 @@ function deleteMcp({ core, url }) {
 function exportMcp({ core }) {
   assertInitialized(core);
   return { ok: true, ...core.state.mcpClientConfig() };
+}
+
+/* ------------------------------- 模型 ------------------------------- */
+
+const POPULAR_PROVIDERS = [
+  'deepseek',
+  'openai',
+  'anthropic',
+  'google',
+  'openrouter',
+  'groq',
+  'mistral',
+  'xai',
+  'moonshotai',
+  'zhipuai',
+  'alibaba',
+  'siliconflow',
+  'ollama',
+];
+
+async function catalogFor(core) {
+  return loadCatalog({ cacheFile: core.paths.catalog, logger: core.logger });
+}
+
+function providerSummary(provider, config) {
+  const conf = config.providers[provider.id] || {};
+  return {
+    id: provider.id,
+    name: provider.name,
+    kind: providerKind(provider),
+    custom: Boolean(provider.custom),
+    baseURL: conf.baseURL || provider.api || '',
+    hasKey: Boolean(conf.apiKey),
+    keyHint: conf.apiKey ? `••••${String(conf.apiKey).slice(-4)}` : '',
+    modelCount: (provider.models || []).length,
+    configured: Boolean(conf.apiKey),
+  };
+}
+
+async function listModels({ core }) {
+  assertInitialized(core);
+  const { catalog, source } = await catalogFor(core);
+  const config = core.state.models();
+  const merged = mergeProviders(catalog, config);
+  const providers = merged.map((provider) => providerSummary(provider, config));
+  const rank = (provider) => (provider.configured ? 0 : POPULAR_PROVIDERS.includes(provider.id) ? 1 : 2);
+  providers.sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name));
+  const defaultProvider = config.default?.provider ? providers.find((item) => item.id === config.default.provider) : null;
+  return {
+    ok: true,
+    source,
+    updatedAt: catalog.updatedAt,
+    default: config.default,
+    defaultProvider: defaultProvider || null,
+    providers,
+  };
+}
+
+async function modelCatalog({ core, url }) {
+  assertInitialized(core);
+  const { catalog, source } = await catalogFor(core);
+  const config = core.state.models();
+  const query = String(url.searchParams.get('q') || '').trim().toLowerCase();
+  const merged = mergeProviders(catalog, config);
+
+  let providers = merged;
+  if (query) {
+    providers = merged.filter(
+      (provider) =>
+        provider.id.toLowerCase().includes(query) ||
+        provider.name.toLowerCase().includes(query) ||
+        (provider.models || []).some(
+          (model) => model.id.toLowerCase().includes(query) || model.name.toLowerCase().includes(query),
+        ),
+    );
+  } else {
+    const popular = POPULAR_PROVIDERS.map((id) => merged.find((provider) => provider.id === id)).filter(Boolean);
+    const rest = merged.filter((provider) => !POPULAR_PROVIDERS.includes(provider.id));
+    providers = [...popular, ...rest];
+  }
+
+  const limit = Number(url.searchParams.get('limit')) || (query ? 40 : 60);
+  return {
+    ok: true,
+    source,
+    updatedAt: catalog.updatedAt,
+    total: providers.length,
+    providers: providers.slice(0, limit).map((provider) => {
+      const conf = config.providers[provider.id] || {};
+      const models = (provider.models || [])
+        .filter(
+          (model) =>
+            !query || model.id.toLowerCase().includes(query) || model.name.toLowerCase().includes(query) || provider.name.toLowerCase().includes(query),
+        )
+        .slice(0, query ? 120 : 80)
+        .map((model) => ({
+          id: model.id,
+          name: model.name,
+          reasoning: Boolean(model.reasoning),
+          toolCall: Boolean(model.toolCall),
+          context: model.context || 0,
+          costIn: model.costIn,
+          costOut: model.costOut,
+        }));
+      return {
+        ...providerSummary(provider, config),
+        baseURL: conf.baseURL || provider.api || '',
+        doc: provider.doc || '',
+        models,
+      };
+    }),
+  };
+}
+
+async function saveModelProvider({ core, body }) {
+  assertInitialized(core);
+  const input = body?.provider || {};
+  const id = String(input.id || '').trim();
+  if (!/^[A-Za-z0-9._:-]{1,64}$/.test(id)) throw badRequest('供应商 ID 只能包含字母、数字、. _ : -');
+
+  const config = core.state.models();
+  const providers = { ...config.providers };
+  const existing = providers[id] || {};
+  const isCustom = Boolean(input.custom ?? existing.custom ?? id.startsWith('custom_'));
+  const baseURL = input.baseURL !== undefined ? String(input.baseURL).trim().replace(/\/+$/, '') : existing.baseURL || '';
+  if (isCustom && !baseURL) throw badRequest('自定义供应商需要填写接口地址');
+
+  const next = {
+    ...existing,
+    name: String(input.name || existing.name || id).slice(0, 80),
+    baseURL,
+    kind: input.kind || existing.kind || 'openai',
+    custom: isCustom,
+    updatedAt: new Date().toISOString(),
+  };
+  if (input.apiKey !== undefined) {
+    const key = String(input.apiKey).trim();
+    if (key) next.apiKey = key.slice(0, 400);
+    else delete next.apiKey;
+  }
+  if (Array.isArray(input.models) && input.models.length) {
+    next.models = input.models
+      .map((model) => ({ id: String(model.id || '').slice(0, 120), name: String(model.name || model.id || '').slice(0, 160) }))
+      .filter((model) => model.id)
+      .slice(0, 200);
+  }
+  providers[id] = next;
+
+  let def = config.default;
+  const requestedModel = String(body?.makeDefault?.model || body?.model || '').trim();
+  if (body?.makeDefault || !def) {
+    if (!requestedModel) throw badRequest('请选择一个默认模型');
+    def = { provider: id, model: requestedModel };
+  }
+
+  core.state.setModels({ ...config, providers, default: def });
+  core.kick();
+  return { ok: true, default: def, provider: maskProvider(next) };
+}
+
+function removeModelProvider({ core, url }) {
+  assertInitialized(core);
+  const id = url.searchParams.get('provider');
+  if (!id) throw badRequest('缺少 provider');
+  const config = core.state.models();
+  if (!config.providers[id]) throw notFound('该供应商还没有配置');
+  const providers = { ...config.providers };
+  delete providers[id];
+  const def = config.default?.provider === id ? null : config.default;
+  core.state.setModels({ ...config, providers, default: def });
+  core.kick();
+  return { ok: true };
+}
+
+async function resolveProviderConfig(core, providerId) {
+  const { catalog } = await catalogFor(core);
+  const config = core.state.models();
+  const provider = mergeProviders(catalog, config).find((item) => item.id === providerId);
+  if (!provider) throw notFound('供应商不存在');
+  const conf = config.providers[providerId] || {};
+  return { provider, conf, config };
+}
+
+async function testModel({ core, body }) {
+  assertInitialized(core);
+  const providerId = String(body?.providerId || '').trim();
+  if (!providerId) throw badRequest('缺少 providerId');
+  const { provider, conf } = await resolveProviderConfig(core, providerId);
+  const apiKey = String(body?.apiKey || conf.apiKey || '').trim();
+  if (!apiKey) throw badRequest('请先填写 API Key');
+  const model =
+    String(body?.model || '').trim() ||
+    (core.state.models().default?.provider === providerId ? core.state.models().default.model : '') ||
+    provider.models?.[0]?.id;
+  const result = await testProvider({
+    provider,
+    apiKey,
+    baseURL: conf.baseURL,
+    model,
+  });
+  core.audit.append({ actor: 'local', action: 'model.test', target: providerId, ok: true, detail: { model, latencyMs: result.latencyMs } });
+  return { ok: true, ...result };
+}
+
+async function modelChat({ core, body }) {
+  assertInitialized(core);
+  const config = core.state.models();
+  const providerId = String(body?.providerId || config.default?.provider || '').trim();
+  if (!providerId) throw badRequest('还没有配置模型供应商');
+  const { provider, conf } = await resolveProviderConfig(core, providerId);
+  if (!conf.apiKey) throw badRequest('该供应商还没有 API Key');
+  const model = String(body?.model || (config.default?.provider === providerId ? config.default.model : '') || '').trim();
+  if (!model) throw badRequest('请选择模型');
+
+  const messages = Array.isArray(body?.messages) && body.messages.length
+    ? body.messages.map((message) => ({ role: String(message.role || 'user'), content: String(message.content || '') })).slice(-20)
+    : [{ role: 'user', content: String(body?.prompt || '').slice(0, 8000) }];
+  if (!messages[0]?.content) throw badRequest('请输入内容');
+
+  const result = await chatCompletion({
+    provider,
+    apiKey: conf.apiKey,
+    baseURL: conf.baseURL,
+    model,
+    messages,
+    system: typeof body?.system === 'string' ? body.system : core.state.personaPrompt(),
+    temperature: body?.temperature !== undefined ? Number(body.temperature) : undefined,
+    maxTokens: body?.maxTokens ? Number(body.maxTokens) : 800,
+  });
+  core.audit.append({ actor: 'local', action: 'model.chat', target: `${providerId}/${model}`, detail: { chars: (result.text || '').length } });
+  return { ok: true, ...result };
 }
 
 /* ------------------------------- 审计/附件 ------------------------------- */

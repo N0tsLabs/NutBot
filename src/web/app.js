@@ -15,6 +15,7 @@ const ROUTES = [
   ['assistant', '助手'],
   ['devices', '设备'],
   ['memory', '记忆'],
+  ['models', '模型'],
   ['automation', '自动化'],
   ['settings', '设置'],
 ];
@@ -23,6 +24,7 @@ const PAGE_META = {
   assistant: ['助手', '一句话交给它，在任意一台设备上执行'],
   devices: ['设备', '配对后的电脑共享同一个 Harness'],
   memory: ['记忆', '随 Harness 同步的长期记忆'],
+  models: ['模型', '选择供应商、填入 Key，或完全自定义'],
   automation: ['自动化', '定时任务、技能与 MCP 配置'],
   settings: ['设置', '人格、执行策略与 agent 模板'],
 };
@@ -36,6 +38,7 @@ const state = {
   skills: [],
   tasksLoading: false,
   memoryQuery: '',
+  modelQuery: '',
   automationTab: 'schedules',
   openTask: null,
   es: null,
@@ -512,6 +515,102 @@ const views = {
     );
   },
 
+  async models() {
+    const data = await api('/api/models');
+    const catalog = await api(`/api/models/catalog?q=${encodeURIComponent(state.modelQuery || '')}`);
+    const defaultLabel = data.default
+      ? `${data.defaultProvider?.name || data.default.provider} / ${data.default.model}`
+      : '还没有选择模型';
+
+    const search = debounce(() => render({ silent: true }), 280);
+    const list = catalog.providers.slice(0, 40);
+
+    return h(
+      'div',
+      {},
+      h(
+        'div',
+        { class: 'card', style: 'display:flex;align-items:center;gap:14px;flex-wrap:wrap' },
+        h('div', { style: 'flex:1' },
+          h('div', { class: 'muted small' }, '默认模型'),
+          h('div', { style: 'font-size:16px;font-weight:600;margin-top:4px' }, defaultLabel),
+        ),
+        h('button', { class: 'sm', onclick: () => testDefaultModel(data) }, '测试连接'),
+        h('button', { class: 'sm ghost', onclick: () => openProviderPicker() }, '更换模型'),
+      ),
+
+      h(
+        'div',
+        { class: 'card', style: 'margin-top:14px;display:grid;gap:10px' },
+        h('div', { class: 'muted small' }, '试一句（用默认模型，走服务器/本机网络）'),
+        h('textarea', { id: 'model-prompt', rows: '3', placeholder: '你好，介绍一下你自己' }),
+        h('div', { class: 'row' },
+          h('button', {
+            class: 'primary',
+            onclick: async () => {
+              const prompt = $('#model-prompt').value.trim();
+              if (!prompt) return toast('先写点什么', true);
+              const box = $('#model-reply');
+              box.textContent = '思考中…';
+              try {
+                const result = await api('/api/models/chat', { method: 'POST', body: { prompt } });
+                box.textContent = result.text || '(空回复)';
+              } catch (err) {
+                box.textContent = `调用失败：${err.message}`;
+              }
+            },
+          }, '发送'),
+          h('span', { class: 'muted small' }, data.default ? '使用默认模型与人格提示' : '先配置一个模型'),
+        ),
+        h('pre', { id: 'model-reply', class: 'log', style: 'min-height:60px;margin:0' }, ''),
+      ),
+
+      h(
+        'div',
+        { class: 'section-title' },
+        h('h2', {}, '供应商'),
+        h('span', { class: 'spacer' }),
+        h('button', { class: 'sm ghost', onclick: openCustomProvider }, '＋ 自定义供应商'),
+      ),
+      h(
+        'div',
+        { class: 'toolbar' },
+        h('input', {
+          id: 'models-search',
+          placeholder: '搜索供应商或模型，例如 deepseek / gpt / claude',
+          value: state.modelQuery,
+          oninput: (event) => {
+            state.modelQuery = event.target.value;
+            search();
+          },
+        }),
+        h('span', { class: 'muted small' }, `${catalog.total ?? list.length} 个供应商 · 目录 ${catalog.updatedAt ? catalog.updatedAt.slice(0, 10) : ''}`),
+      ),
+      h(
+        'div',
+        { class: 'card pad-none' },
+        list.length
+          ? list.map((provider) =>
+              h(
+                'div',
+                { class: 'provider-row', onclick: () => openProviderDialog(provider.id) },
+                h('div', { style: 'min-width:0' },
+                  h('div', { style: 'font-weight:600' }, provider.name),
+                  h('div', { class: 'muted small' }, `${provider.modelCount} 个模型${provider.custom ? ' · 自定义' : ''}`),
+                ),
+                h('div', { class: 'provider-meta' },
+                  provider.configured ? h('span', { class: 'badge succeeded' }, '已配置') : null,
+                  provider.hasKey ? h('span', { class: 'chip' }, provider.keyHint) : null,
+                  h('span', { class: 'muted' }, '›'),
+                ),
+              ),
+            )
+          : h('div', { class: 'empty' }, '没有匹配的供应商'),
+      ),
+      h('p', { class: 'muted small', style: 'margin-top:12px' }, '供应商目录来自 models.dev，构建时内置一份，运行时自动刷新。API Key 只保存在你的 Harness 里，不会发到第三方。'),
+    );
+  },
+
   async automation() {
     const [schedules, mcp] = await Promise.all([api('/api/schedules'), api('/api/mcp')]);
     const tab = state.automationTab;
@@ -906,6 +1005,176 @@ function appendOutput(text) {
 }
 
 /* -------------------------------- 各种表单 -------------------------------- */
+
+function openProviderPicker() {
+  state.modelQuery = '';
+  render().then(() => setTimeout(() => $('#models-search')?.focus(), 60));
+}
+
+async function testDefaultModel(data) {
+  if (!data.default) return toast('先选择一个模型', true);
+  toast('正在测试…');
+  try {
+    const result = await api('/api/models/test', {
+      method: 'POST',
+      body: { providerId: data.default.provider, model: data.default.model },
+    });
+    toast(`连接正常 · ${result.latencyMs}ms`);
+  } catch (err) {
+    toast(err.message, true);
+  }
+}
+
+async function openProviderDialog(providerId) {
+  let provider;
+  let summary;
+  try {
+    const [catalog, list] = await Promise.all([
+      api(`/api/models/catalog?q=${encodeURIComponent(providerId)}&limit=5`),
+      api('/api/models'),
+    ]);
+    provider = catalog.providers.find((item) => item.id === providerId);
+    summary = list.providers.find((item) => item.id === providerId);
+    if (!provider) throw new Error('供应商不存在');
+  } catch (err) {
+    return toast(err.message, true);
+  }
+
+  const conf = summary || {};
+  const key = h('input', {
+    type: 'password',
+    placeholder: conf.hasKey ? `已保存 ${conf.keyHint}，留空则不修改` : '粘贴 API Key',
+  });
+  const base = h('input', { value: provider.baseURL || provider.api || '' });
+  const models = provider.models || [];
+  const selected = (await api('/api/models')).default;
+  const modelSelect = h(
+    'select',
+    { size: Math.min(8, Math.max(3, models.length)) },
+    models.map((model) =>
+      h('option', {
+        value: model.id,
+        selected: selected?.provider === providerId ? selected.model === model.id : models[0]?.id === model.id,
+      }, `${model.name} · ${model.id}`),
+    ),
+  );
+  const status = h('span', { class: 'muted small' }, '');
+
+  const test = async () => {
+    status.textContent = '测试中…';
+    try {
+      const result = await api('/api/models/test', {
+        method: 'POST',
+        body: { providerId, apiKey: key.value || undefined, model: modelSelect.value },
+      });
+      status.textContent = `连接正常 · ${result.latencyMs}ms`;
+      status.style.color = 'var(--green)';
+    } catch (err) {
+      status.textContent = err.message;
+      status.style.color = 'var(--red)';
+    }
+  };
+
+  const save = async () => {
+    if (!key.value.trim() && !conf.hasKey) return toast('请先填写 API Key', true);
+    try {
+      await api('/api/models', {
+        method: 'PUT',
+        body: {
+          provider: {
+            id: providerId,
+            name: provider.name,
+            baseURL: base.value.trim(),
+            custom: Boolean(provider.custom),
+            ...(key.value.trim() ? { apiKey: key.value.trim() } : {}),
+            ...(provider.custom && models.length ? { models } : {}),
+          },
+          makeDefault: { model: modelSelect.value },
+        },
+      });
+      closeModal();
+      toast('已保存并设为默认模型');
+      render({ silent: true });
+    } catch (err) {
+      toast(err.message, true);
+    }
+  };
+
+  openModal(h('div', {},
+    h('div', { class: 'modal-head' },
+      h('div', { style: 'flex:1' }, h('h3', {}, provider.name), h('div', { class: 'muted small' }, provider.id)),
+      conf.configured ? h('span', { class: 'badge succeeded' }, '已配置') : null,
+    ),
+    h('div', { class: 'modal-body' },
+      h('div', { class: 'field' }, h('span', {}, 'API Key'), key),
+      h('div', { class: 'field' }, h('span', {}, '接口地址'), base),
+      h('div', { class: 'field' }, h('span', {}, '模型（可多选一）'), h('div', { class: 'model-picker' }, modelSelect)),
+      h('div', { class: 'row' }, h('button', { class: 'sm', onclick: test }, '测试连接'), status),
+      provider.doc ? h('div', { class: 'hint-box' }, '文档：', h('a', { href: provider.doc, target: '_blank', rel: 'noreferrer' }, provider.doc)) : null,
+    ),
+    h('div', { class: 'modal-foot' },
+      h('button', { class: 'ghost', onclick: closeModal }, '取消'),
+      h('button', { class: 'primary', onclick: save }, '保存并设为默认'),
+    ),
+  ));
+}
+
+function openCustomProvider() {
+  const name = h('input', { placeholder: '比如：公司网关 / 本地 Ollama' });
+  const base = h('input', { placeholder: 'https://api.example.com/v1' });
+  const key = h('input', { type: 'password', placeholder: 'API Key（本地服务可留空）' });
+  const modelId = h('input', { placeholder: '模型 ID，例如 llama3.1' });
+  const kind = h('select', {}, [
+    ['openai', 'OpenAI 兼容（大多数）'],
+    ['anthropic', 'Anthropic 原生'],
+    ['google', 'Google Gemini'],
+  ].map(([value, label]) => h('option', { value }, label)));
+
+  const submit = async () => {
+    if (!name.value.trim()) return toast('给供应商起个名字', true);
+    if (!base.value.trim()) return toast('填写接口地址', true);
+    if (!modelId.value.trim()) return toast('填写模型 ID', true);
+    try {
+      await api('/api/models', {
+        method: 'PUT',
+        body: {
+          provider: {
+            id: `custom_${Date.now().toString(36)}`,
+            name: name.value.trim(),
+            baseURL: base.value.trim(),
+            kind: kind.value,
+            custom: true,
+            ...(key.value.trim() ? { apiKey: key.value.trim() } : {}),
+            models: [{ id: modelId.value.trim(), name: modelId.value.trim() }],
+          },
+          makeDefault: { model: modelId.value.trim() },
+        },
+      });
+      closeModal();
+      toast('自定义供应商已保存');
+      render({ silent: true });
+    } catch (err) {
+      toast(err.message, true);
+    }
+  };
+
+  openModal(h('div', {},
+    h('div', { class: 'modal-head' }, h('h3', {}, '自定义供应商')),
+    h('div', { class: 'modal-body' },
+      h('div', { class: 'field' }, h('span', {}, '名称'), name),
+      h('div', { class: 'field' }, h('span', {}, '接口地址'), base),
+      h('div', { class: 'field' }, h('span', {}, 'API Key'), key),
+      h('div', { class: 'field' }, h('span', {}, '模型 ID'), modelId),
+      h('div', { class: 'field' }, h('span', {}, '协议'), kind),
+      h('div', { class: 'hint-box' }, 'OpenAI 兼容：地址填到 /v1 或根路径均可，程序会自动尝试 /chat/completions。本地 Ollama 用 http://127.0.0.1:11434/v1。'),
+    ),
+    h('div', { class: 'modal-foot' },
+      h('button', { class: 'ghost', onclick: closeModal }, '取消'),
+      h('button', { class: 'primary', onclick: submit }, '保存'),
+    ),
+  ));
+  name.focus();
+}
 
 function openPair() {
   const codeBox = h('div', { class: 'mono', style: 'font-size:24px;letter-spacing:0.16em;padding:8px 0' }, '生成中…');

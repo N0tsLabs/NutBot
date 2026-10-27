@@ -123,6 +123,27 @@ export class HarnessState {
     return next;
   }
 
+  /* ------------------------------- 模型 ------------------------------- */
+
+  models() {
+    const stored = this.get('config/models', {}) || {};
+    return {
+      default: stored.default || null,
+      providers: stored.providers || {},
+      updatedAt: stored.updatedAt || null,
+    };
+  }
+
+  setModels(next) {
+    const value = {
+      default: next.default || null,
+      providers: next.providers || {},
+      updatedAt: new Date().toISOString(),
+    };
+    this.set('config/models', value);
+    return value;
+  }
+
   /* ------------------------------- 配置 ------------------------------- */
 
   policy() {
@@ -312,8 +333,10 @@ export class HarnessState {
   personaPrompt() {
     const persona = this.persona();
     const profile = this.profile();
+    const identity = this.identity();
+    const userName = identity.userName ? `用户是「${identity.userName}」` : '用户还没有告诉你该怎么称呼他';
     const lines = [
-      `你是「${profile.name || persona.name}」，用户的跨设备个人助理。`,
+      `你是「${profile.name || persona.name}」，用户的跨设备个人助理。${userName}。`,
       `语气：${persona.tone}`,
       `边界：${persona.boundaries}`,
     ];

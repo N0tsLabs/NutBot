@@ -47,6 +47,7 @@ export function n0tsPaths(home = resolveHomeDir()) {
     tasks: join(dataDir, 'tasks.jsonl'),
     audit: join(dataDir, 'audit.jsonl'),
     links: join(dataDir, 'links.json'),
+    catalog: join(dataDir, 'catalog.json'),
     blobsDir: join(dataDir, 'blobs'),
     logsDir: join(home, 'logs'),
   };
