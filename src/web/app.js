@@ -241,8 +241,9 @@ async function refreshSkills() {
 
 function renderChrome() {
   const harness = state.bootstrap?.harness;
-  $('#brand-name').textContent = harness?.name || '坚果助手';
-  $('#brand-sub').textContent = 'N0tsBot';
+  // 产品名固定「坚果助手」；助手自己的名字（人格）放在副标题里，避免混淆。
+  $('#brand-name').textContent = '坚果助手';
+  $('#brand-sub').textContent = harness?.name ? `${harness.name} · N0tsBot` : 'N0tsBot';
   $('#self-device').textContent = state.bootstrap?.device?.name || '本机';
   $('#self-endpoint').textContent = state.bootstrap?.endpoint || '';
   const [title, subtitle] = PAGE_META[state.route] || PAGE_META.assistant;

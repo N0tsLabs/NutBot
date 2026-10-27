@@ -21,6 +21,8 @@ let logger = console;
 let quitting = false;
 let pairLink = null;
 
+// 中文产品名统一为「坚果助手」；N0tsBot 只保留在包名、仓库、appId 等英文标识里。
+app.setName('坚果助手');
 app.disableHardwareAcceleration();
 
 const gotLock = app.requestSingleInstanceLock();

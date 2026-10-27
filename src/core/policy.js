@@ -3,7 +3,7 @@
  *
  * 这是整个系统里最该「保守」的地方：一个能 SSH 到所有电脑的 LLM，
  * 等于把你的全部数字资产交给了一段概率模型。策略分三层：
- *   1. 执行器白名单（只允许 shell / agent / nutbot 等已知类型）；
+ *   1. 执行器白名单（只允许 shell / agent / noop 等已知类型）；
  *   2. 黑名单硬拦截（不可绕过的危险模式，如 rm -rf /）；
  *   3. 默认动作（full 直接跑 / allowlist 命中即跑 / ask 等待人工批准）。
  *
@@ -33,7 +33,7 @@ export function compilePolicy(policy = {}) {
   return {
     defaultMode: policy.defaultMode || 'allowlist',
     onMiss: policy.onMiss || 'ask',
-    allowedExecutors: new Set(policy.allowedExecutors || ['shell', 'agent', 'nutbot', 'noop']),
+    allowedExecutors: new Set(policy.allowedExecutors || ['shell', 'agent', 'noop']),
     allow: compilePatterns(policy.allow, 'allow'),
     deny: compilePatterns(policy.deny, 'deny'),
   };

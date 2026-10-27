@@ -28,7 +28,7 @@ test('危险命令即使命中白名单也拒绝', () => {
 });
 
 test('未启用的执行器一律拒绝', () => {
-  const result = evaluatePolicy(base, { executor: 'nutbot', command: 'hello' });
+  const result = evaluatePolicy(base, { executor: 'browser', command: 'hello' });
   assert.equal(result.decision, 'deny');
   assert.match(result.reason, /执行器/);
 });

@@ -33,8 +33,8 @@
   },
   "build": {
     "appId": "com.n0ts.bot",
-    "productName": "N0tsBot",
-    "artifactName": "N0tsBot-${version}-${os}-${arch}.${ext}",
+    "productName": "坚果助手",
+    "artifactName": "坚果助手-${version}-${os}-${arch}.${ext}",
     "files": [
       "src/**/*",
       "assets/**/*",
@@ -95,5 +95,14 @@
   "devDependencies": {
     "electron": "^45.0.0",
     "electron-builder": "^26.18.0"
+  },
+  "productName": "坚果助手",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/N0tsLabs/N0tsBot.git"
+  },
+  "homepage": "https://github.com/N0tsLabs/N0tsBot#readme",
+  "bugs": {
+    "url": "https://github.com/N0tsLabs/N0tsBot/issues"
   }
 }

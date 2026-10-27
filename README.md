@@ -48,7 +48,8 @@ N0tsBot 换了个模型：
 ### 1. 安装
 
 ```bash
-git clone <this-repo> N0tsBot && cd N0tsBot
+git clone https://github.com/N0tsLabs/N0tsBot.git
+cd N0tsBot
 npm install          # 只装 Electron，运行时零依赖
 npm start            # 打开桌面应用
 ```

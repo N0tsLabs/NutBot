@@ -146,7 +146,8 @@ export function createApi(core) {
 function health({ core }) {
   return {
     ok: true,
-    name: 'N0tsBot',
+    name: '坚果助手',
+    englishName: 'N0tsBot',
     version: VERSION,
     initialized: core.initialized,
     uptimeSec: Math.floor(process.uptime()),
