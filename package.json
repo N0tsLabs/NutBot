@@ -71,7 +71,8 @@
       ],
       "icon": "assets/icon.png",
       "category": "Utility"
-    }
+    },
+    "asar": false
   },
   "keywords": [
     "personal-assistant",
@@ -92,6 +93,7 @@
     "node": ">=20.11"
   },
   "devDependencies": {
-    "electron": "^45.0.0"
+    "electron": "^45.0.0",
+    "electron-builder": "^26.18.0"
   }
 }
