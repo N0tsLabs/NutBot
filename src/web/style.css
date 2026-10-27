@@ -173,6 +173,7 @@ input, select, textarea {
   background: #0a0c11; border: 1px solid var(--line);
   border-radius: 9px; padding: 8px 11px; width: 100%; outline: none;
 }
+input[type="checkbox"] { width: 16px; height: 16px; padding: 0; accent-color: var(--accent); flex: none; }
 input:focus, select:focus, textarea:focus { border-color: #46536a; }
 textarea { resize: vertical; min-height: 76px; line-height: 1.55; }
 select { appearance: none; padding-right: 28px; }

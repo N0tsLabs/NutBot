@@ -95,3 +95,33 @@ test('personaPrompt 组合人格与边界', (t) => {
   assert.match(prompt, /简短/);
   assert.match(prompt, /不乱改文件/);
 });
+
+test('身份：默认空昵称，可更新且随 Harness 同步', (t) => {
+  const { home, state } = makeState();
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  state.ensure();
+  assert.equal(state.identity().userName, '');
+  state.updateIdentity({ userName: 'N0ts' });
+  assert.equal(state.identity().userName, 'N0ts');
+  assert.ok(state.identity().timezone, '默认带时区');
+});
+
+test('主动交互：默认开启，可关闭并保留调度参数', (t) => {
+  const { home, state } = makeState();
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  state.ensure();
+
+  const defaults = state.proactive();
+  assert.equal(defaults.enabled, true, '默认开启');
+  assert.equal(defaults.maxPerDay, 4);
+
+  state.updateProactive({ enabled: false });
+  assert.equal(state.proactive().enabled, false);
+
+  state.updateProactive({ enabled: true, quietHours: { start: '22:00', end: '07:30' }, minIntervalMin: 30 });
+  const next = state.proactive();
+  assert.equal(next.enabled, true);
+  assert.equal(next.quietHours.start, '22:00');
+  assert.equal(next.quietHours.end, '07:30');
+  assert.equal(next.minIntervalMin, 30);
+});

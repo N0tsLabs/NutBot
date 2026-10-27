@@ -16,7 +16,7 @@
  *   mcp/<name>           { name, transport, command, args, url, ... }
  *   profile/* fact/* journal/*   长期记忆（见 memory/store.js）
  */
-import { defaultAgentConfig, defaultPersona, defaultPolicy } from './defaults.js';
+import { defaultAgentConfig, defaultIdentity, defaultPersona, defaultPolicy, defaultProactive } from './defaults.js';
 import { badRequest, notFound } from '../core/errors.js';
 
 const RESERVED = ['harness/', 'config/', 'device/', 'skill/', 'schedule/', 'mcp/'];
@@ -75,6 +75,51 @@ export class HarnessState {
   updatePersona(patch) {
     const next = { ...this.persona(), ...patch };
     this.set('harness/persona', next);
+    return next;
+  }
+
+  /* ------------------------------- 身份 ------------------------------- */
+
+  identity() {
+    return { ...defaultIdentity(), ...(this.get('identity/profile', {}) || {}) };
+  }
+
+  updateIdentity(patch) {
+    const next = { ...this.identity() };
+    if (patch.userName !== undefined) next.userName = String(patch.userName).slice(0, 40);
+    if (patch.assistantName !== undefined) next.assistantName = String(patch.assistantName).slice(0, 40);
+    if (patch.aliases !== undefined && Array.isArray(patch.aliases)) {
+      next.aliases = patch.aliases.map((item) => String(item).slice(0, 40)).slice(0, 10);
+    }
+    if (patch.timezone) next.timezone = String(patch.timezone).slice(0, 64);
+    if (patch.locale) next.locale = String(patch.locale).slice(0, 20);
+    this.set('identity/profile', next);
+    return next;
+  }
+
+  /* ------------------------------ 主动交互 ------------------------------ */
+
+  proactive() {
+    const stored = this.get('proactive/config', {}) || {};
+    const defaults = defaultProactive();
+    return { ...defaults, ...stored, quietHours: { ...defaults.quietHours, ...(stored.quietHours || {}) } };
+  }
+
+  updateProactive(patch) {
+    const next = { ...this.proactive() };
+    if (patch.enabled !== undefined) next.enabled = Boolean(patch.enabled);
+    if (patch.minIntervalMin !== undefined) {
+      next.minIntervalMin = Math.max(15, Math.min(24 * 60, Number(patch.minIntervalMin) || 90));
+    }
+    if (patch.maxPerDay !== undefined) next.maxPerDay = Math.max(1, Math.min(24, Number(patch.maxPerDay) || 4));
+    if (patch.quietHours && typeof patch.quietHours === 'object') {
+      next.quietHours = {
+        start: normalizeClock(patch.quietHours.start, next.quietHours.start),
+        end: normalizeClock(patch.quietHours.end, next.quietHours.end),
+      };
+    }
+    next.updatedAt = new Date().toISOString();
+    this.set('proactive/config', next);
     return next;
   }
 
@@ -295,6 +340,14 @@ export class HarnessState {
       this.set('config/agent', defaultAgentConfig());
       changed += 1;
     }
+    if (!this.get('identity/profile')) {
+      this.set('identity/profile', defaultIdentity());
+      changed += 1;
+    }
+    if (!this.get('proactive/config')) {
+      this.set('proactive/config', defaultProactive());
+      changed += 1;
+    }
 
     const self = this.device(this.deviceId);
     const endpoint = this.settings.endpoint || '';
@@ -331,4 +384,13 @@ function sanitizeMap(input) {
     out[key] = String(value).slice(0, 4096);
   }
   return out;
+}
+
+function normalizeClock(value, fallback) {
+  const match = /^(\d{1,2}):(\d{2})$/.exec(String(value || ''));
+  if (!match) return fallback;
+  const hour = Number(match[1]);
+  const minute = Number(match[2]);
+  if (hour > 23 || minute > 59) return fallback;
+  return `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`;
 }

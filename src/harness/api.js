@@ -160,6 +160,9 @@ async function initHarness({ core, body }) {
   const snapshot = await core.initialize({
     name: String(body?.name || '').trim() || '坚果',
     deviceName: body?.deviceName,
+    userName: body?.userName ? String(body.userName).slice(0, 40) : '',
+    persona: body?.persona,
+    proactive: body?.proactive,
   });
   return { ok: true, ...snapshot, uiToken: core.settings.uiToken };
 }
@@ -195,6 +198,8 @@ function getHarness({ core }) {
       persona: core.state.persona(),
       endpoint: core.endpoint(),
     },
+    identity: core.state.identity(),
+    proactive: core.state.proactive(),
     device: { ...core.settings.device, endpoint: core.endpoint() },
   };
 }
@@ -213,8 +218,22 @@ async function updateHarness({ core, body }) {
     }
     core.state.updatePersona(patch);
   }
+  if (body?.identity && typeof body.identity === 'object') {
+    core.state.updateIdentity({
+      userName: body.identity.userName,
+      timezone: body.identity.timezone,
+    });
+  }
+  if (body?.proactive && typeof body.proactive === 'object') {
+    core.state.updateProactive(body.proactive);
+  }
   core.kick();
-  return { ok: true, harness: { profile: core.state.profile(), persona: core.state.persona() } };
+  return {
+    ok: true,
+    harness: { profile: core.state.profile(), persona: core.state.persona() },
+    identity: core.state.identity(),
+    proactive: core.state.proactive(),
+  };
 }
 
 function getConfig({ core }) {
@@ -223,6 +242,8 @@ function getConfig({ core }) {
     ok: true,
     policy: core.state.policy(),
     agent: core.state.agentConfig(),
+    identity: core.state.identity(),
+    proactive: core.state.proactive(),
     executors: ['shell', 'agent', 'noop'],
     sync: { intervalSec: core.peers?.syncConfig.intervalSec || 12 },
     local: {

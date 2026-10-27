@@ -84,7 +84,7 @@ export class HarnessCore {
 
   /**
    * 创建新 Harness。
-   * @param {{ name?: string, deviceName?: string, mode?: 'peer'|'server', password?: string, publicUrl?: string }} [options]
+   * @param {{ name?: string, deviceName?: string, mode?: 'peer'|'server', password?: string, publicUrl?: string, userName?: string, persona?: any, proactive?: any }} [options]
    */
   async initialize(options = {}) {
     if (this.initialized) throw conflict('这台设备已经属于一个 Harness');
@@ -106,6 +106,20 @@ export class HarnessCore {
     this.settings = settings;
     this.port = settings.network.port;
     await this.activate({ fresh: true, save: true, name: options.name });
+
+    // 首次引导的答案：助手名字、你的昵称、性格、主动交互开关。
+    if (options.userName) this.state.updateIdentity({ userName: options.userName });
+    if (options.persona && typeof options.persona === 'object') {
+      const patch = {};
+      for (const key of ['tone', 'boundaries', 'systemPrompt']) {
+        if (options.persona[key] !== undefined) patch[key] = String(options.persona[key]).slice(0, 4000);
+      }
+      if (Object.keys(patch).length) this.state.updatePersona(patch);
+    }
+    if (options.proactive && typeof options.proactive === 'object') {
+      this.state.updateProactive(options.proactive);
+    }
+    this.kick();
     return this.snapshot();
   }
 
@@ -456,6 +470,8 @@ export class HarnessCore {
         createdAt: profile.createdAt,
         persona: this.state.persona(),
       },
+      identity: this.state.identity(),
+      proactive: this.state.proactive(),
       device: { ...this.settings.device, endpoint: this.endpoint() },
       server: this.settings.serverUrl
         ? { url: this.settings.serverUrl, name: this.settings.serverName, id: this.settings.serverId, connected: Boolean(this.serverLink?.connected) }

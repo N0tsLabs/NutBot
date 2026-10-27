@@ -75,3 +75,51 @@ export function defaultExecutionConfig() {
     shellTimeoutSec: 900,
   };
 }
+
+/** 用户身份：怎么称呼你、你的时区。和人格一样属于“这个 Harness 是谁”。 */
+export function defaultIdentity() {
+  return {
+    userName: '',
+    aliases: [],
+    timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
+    locale: 'zh-CN',
+  };
+}
+
+/**
+ * 主动交互配置。
+ * 默认开启，但永远可以被用户一键关掉——这是“不被骚扰”的底线。
+ */
+export function defaultProactive() {
+  return {
+    enabled: true,
+    quietHours: { start: '23:00', end: '08:00' },
+    minIntervalMin: 90,
+    maxPerDay: 4,
+    updatedAt: null,
+  };
+}
+
+/** 首次引导里的性格模板。 */
+export const PERSONA_PRESETS = {
+  concise: {
+    label: '简洁直接',
+    tone: '简洁、直接，先给结论再给理由',
+    boundaries: '不替用户做不可逆的决定；不确定时先问；执行有副作用的操作前说明影响',
+  },
+  warm: {
+    label: '温和陪伴',
+    tone: '温和、耐心，像熟悉的朋友一样说话',
+    boundaries: '先理解再建议；不评判；不强行安慰',
+  },
+  professional: {
+    label: '专业严谨',
+    tone: '专业、严谨，给依据、边界和下一步',
+    boundaries: '区分事实与推测；不确定就明确说不确定',
+  },
+  witty: {
+    label: '幽默一点',
+    tone: '轻松、有幽默感，但不过度',
+    boundaries: '玩笑适可而止；正事不含糊',
+  },
+};

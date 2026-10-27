@@ -29,6 +29,9 @@ N0tsBot 换了个模型：
 
 ## 安装与配对
 
+第一次打开会先让你回答四个问题：助手叫什么、你怎么称呼自己、它的性格（四选一）、
+是否允许它主动找你（默认开启）。这些答案随 Harness 同步，所以第二台电脑加入后看到的是同一个助手。
+
 ### 1. 安装
 
 ```bash
@@ -106,6 +109,8 @@ n0ts doctor
 |---|---|---|
 | `harness/profile` | Harness 名字、创建时间 | LWW |
 | `harness/persona` | 语气、边界、附加要求 | LWW（按字段整体） |
+| `identity/profile` | 你的昵称、时区 | LWW |
+| `proactive/config` | 主动交互开关、静默时段、频率上限 | LWW |
 | `config/policy` | 白名单、黑名单、审批模式 | LWW |
 | `config/agent` | agent 命令模板 | LWW |
 | `device/<id>` | 设备名册（名称、地址、平台） | LWW |
@@ -113,6 +118,8 @@ n0ts doctor
 | `schedule/<id>` | 定时任务 | LWW |
 | `mcp/<name>` | MCP 配置 | LWW |
 | `profile/* fact/* journal/*` | 长期记忆 | LWW / append 列表 |
+
+长期记忆与主动交互的完整设计（分层、抽取、整理、主动唤醒）见 [docs/memory.md](docs/memory.md)。
 
 - 每条操作带 **HLC**（物理毫秒 + 逻辑计数 + 设备 ID），物理时钟回拨也不会乱序。
 - 标量 key 用 last-write-wins；列表 key 按 HLC 排序、按 op id 去重 —— 两台设备离线各写各的日记，合并后两条都在。

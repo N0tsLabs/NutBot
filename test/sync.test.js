@@ -59,15 +59,24 @@ test('两台设备配对后共享一个 Harness：人格/配置/记忆同步，�
   A = await startHarness({ home: homeA, port: 0, host: '127.0.0.1', logger: silent });
   const baseA = `http://127.0.0.1:${A.port}`;
 
-  // 1. 第一台设备创建 Harness
+  // 1. 第一台设备创建 Harness（首次引导：名字、昵称、性格、主动交互）
   const created = await call(baseA, '/api/harness/init', {
     method: 'POST',
-    body: { name: '坚果', deviceName: '工作站' },
+    body: {
+      name: '坚果',
+      deviceName: '工作站',
+      userName: '测试用户',
+      persona: { tone: '简洁直接', boundaries: '不替我做大决定' },
+      proactive: { enabled: false },
+    },
   });
   const tokenA = created.uiToken;
   assert.equal(created.initialized, true);
   assert.equal(created.harness.name, '坚果');
   assert.equal(created.device.name, '工作站');
+  assert.equal(created.identity.userName, '测试用户');
+  assert.equal(created.proactive.enabled, false);
+  assert.equal(created.harness.persona.tone, '简洁直接');
 
   // 2. 生成配对信息
   const pair = await call(baseA, '/api/pair/start', { method: 'POST', token: tokenA });

@@ -602,8 +602,12 @@ const views = {
   async settings() {
     const [harness, config] = await Promise.all([api('/api/harness'), api('/api/config')]);
     const persona = harness.harness.persona;
+    const identity = harness.identity || {};
+    const proactive = harness.proactive || {};
     const name = h('input', { id: 'set-name', value: harness.harness.profile.name });
     const personaName = h('input', { id: 'set-persona-name', value: persona.name });
+    const userName = h('input', { id: 'set-user-name', value: identity.userName || '', placeholder: '它该怎么称呼你' });
+    const proactiveEnabled = h('input', { type: 'checkbox', checked: proactive.enabled !== false });
     const tone = h('input', { id: 'set-tone', value: persona.tone });
     const boundaries = h('textarea', { id: 'set-boundaries' }, persona.boundaries);
     const systemPrompt = h('textarea', { id: 'set-system', placeholder: '追加到 agent 提示词的自定义内容（可选）' }, persona.systemPrompt);
@@ -616,6 +620,8 @@ const views = {
           body: {
             name: name.value,
             persona: { name: personaName.value, tone: tone.value, boundaries: boundaries.value, systemPrompt: systemPrompt.value },
+            identity: { userName: userName.value },
+            proactive: { enabled: proactiveEnabled.checked },
           },
         });
         toast('已保存，正在同步到其它设备');
@@ -681,6 +687,15 @@ const views = {
         h('div', { class: 'grid', style: 'grid-template-columns:1fr 1fr' },
           h('div', { class: 'field' }, h('span', {}, 'Harness 名称'), name),
           h('div', { class: 'field' }, h('span', {}, '助手自称'), personaName),
+        ),
+        h('div', { class: 'grid', style: 'grid-template-columns:1fr 1fr' },
+          h('div', { class: 'field' }, h('span', {}, '你的昵称'), userName),
+          h('div', { class: 'field' }, h('span', {}, '主动交互'),
+            h('label', { class: 'row small', style: 'height:38px;gap:8px' },
+              proactiveEnabled,
+              h('span', {}, proactiveEnabled.checked ? '开启（可随时关闭）' : '已关闭'),
+            ),
+          ),
         ),
         h('div', { class: 'field' }, h('span', {}, '语气'), tone),
         h('div', { class: 'field' }, h('span', {}, '边界'), boundaries),
@@ -946,27 +961,98 @@ function openJoin() {
   ));
 }
 
+const PERSONA_PRESETS = {
+  concise: {
+    label: '简洁直接',
+    tone: '简洁、直接，先给结论再给理由',
+    boundaries: '不替用户做不可逆的决定；不确定时先问；执行有副作用的操作前说明影响',
+  },
+  warm: {
+    label: '温和陪伴',
+    tone: '温和、耐心，像熟悉的朋友一样说话',
+    boundaries: '先理解再建议；不评判；不强行安慰',
+  },
+  professional: {
+    label: '专业严谨',
+    tone: '专业、严谨，给依据、边界和下一步',
+    boundaries: '区分事实与推测；不确定就明确说不确定',
+  },
+  witty: {
+    label: '幽默一点',
+    tone: '轻松、有幽默感，但不过度',
+    boundaries: '玩笑适可而止；正事不含糊',
+  },
+};
+
 function openCreateHarness() {
-  const name = h('input', { value: '坚果', placeholder: '助手的名字' });
+  const name = h('input', { value: '坚果', placeholder: '比如：坚果、小助手、Jarvis' });
+  const userName = h('input', { placeholder: '我该怎么称呼你？' });
   const deviceName = h('input', { placeholder: '这台电脑的名字（可选）' });
+  const proactive = h('input', { type: 'checkbox', checked: true });
+  let preset = 'concise';
+
+  const cards = Object.entries(PERSONA_PRESETS).map(([key, value]) =>
+    h(
+      'button',
+      {
+        type: 'button',
+        class: `radio-card${key === preset ? ' active' : ''}`,
+        onclick: () => {
+          preset = key;
+          for (const card of cards) card.classList.toggle('active', card.dataset.preset === key);
+        },
+        dataset: { preset: key },
+      },
+      h('strong', {}, value.label),
+      h('span', {}, value.tone),
+    ),
+  );
+
   const submit = async () => {
+    if (!name.value.trim()) return toast('给助手起个名字', true);
+    const chosen = PERSONA_PRESETS[preset];
     try {
-      const result = await apiPublic('/api/harness/init', { method: 'POST', body: { name: name.value, deviceName: deviceName.value } });
+      const result = await apiPublic('/api/harness/init', {
+        method: 'POST',
+        body: {
+          name: name.value.trim(),
+          userName: userName.value.trim(),
+          deviceName: deviceName.value.trim(),
+          persona: { tone: chosen.tone, boundaries: chosen.boundaries },
+          proactive: { enabled: proactive.checked },
+        },
+      });
       storeToken(result.uiToken);
-      toast('已创建');
+      toast('已创建，开始使用');
       await boot();
     } catch (err) {
       toast(err.message, true);
     }
   };
+
   openModal(h('div', {},
-    h('div', { class: 'modal-head' }, h('h3', {}, '创建新 Harness')),
+    h('div', { class: 'modal-head' }, h('h3', {}, '先认识一下')),
     h('div', { class: 'modal-body' },
-      h('div', { class: 'field' }, h('span', {}, '助手叫什么'), name),
-      h('div', { class: 'field' }, h('span', {}, '这台电脑的名字'), deviceName),
-      h('div', { class: 'hint-box' }, '创建后，在「设备」里生成配对信息，就能把其它电脑接入同一个 Harness。'),
+      h('p', { class: 'muted', style: 'margin:0' }, '这些设置会随 Harness 同步：以后在任何一台电脑打开，都是同一个助手。'),
+      h('div', { class: 'grid', style: 'grid-template-columns:1fr 1fr' },
+        h('div', { class: 'field' }, h('span', {}, '助手叫什么'), name),
+        h('div', { class: 'field' }, h('span', {}, '你的昵称'), userName),
+      ),
+      h('div', { class: 'field' },
+        h('span', {}, '它的性格'),
+        h('div', { class: 'radio-cards' }, cards),
+      ),
+      h('label', { class: 'row small', style: 'gap:8px' },
+        proactive,
+        h('span', {}, '允许它主动找我（默认开启，可随时在设置里关闭）'),
+      ),
+      h('div', { class: 'hint-box' }, '主动消息会遵守静默时段（23:00–08:00），并有每日上限，避免变成骚扰。'),
+      h('div', { class: 'field' }, h('span', {}, '这台电脑的名字（可选）'), deviceName),
     ),
-    h('div', { class: 'modal-foot' }, h('button', { class: 'ghost', onclick: closeModal }, '取消'), h('button', { class: 'primary', onclick: submit }, '创建')),
+    h('div', { class: 'modal-foot' },
+      h('button', { class: 'ghost', onclick: closeModal }, '取消'),
+      h('button', { class: 'primary', onclick: submit }, '创建并开始'),
+    ),
   ));
   name.focus();
 }
