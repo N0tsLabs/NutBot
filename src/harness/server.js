@@ -70,6 +70,9 @@ export async function startHarness(options = {}) {
         status: 400,
       });
     }
+
+    // 即使还没创建 Harness，也先开启局域网发现，加入时才能看到附近设备。
+    core.startDiscovery();
   } catch (err) {
     // 监听已经建立：初始化失败时必须释放端口，否则进程会挂着一个空服务器不退出。
     await new Promise((resolve) => server.close(resolve));

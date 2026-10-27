@@ -55,7 +55,15 @@ sig = base64url(HMAC-SHA256(harnessKey, canonical))
 
 `full` 模式会跳过审批，只建议在隔离虚拟机里用。
 
-## 5. 部署建议
+## 5. 局域网发现
+
+设备每 5 秒向局域网组播/广播一条很小的元信息：设备名、平台、Harness ID、地址、端口、版本。
+**不包含任何密钥**，只用于「加入时选择附近设备」。
+
+它意味着同一局域网的人能看到你的设备名和地址。介意的话设置环境变量 `N0TS_DISCOVERY=0` 关闭，
+改为手动填写地址。
+
+## 6. 部署建议
 
 **推荐：Tailscale / WireGuard 组网。** 设备之间只在加密隧道内通信，不暴露任何端口到公网。
 
@@ -67,7 +75,7 @@ sig = base64url(HMAC-SHA256(harnessKey, canonical))
 - 设备用独立低权限账号运行；
 - 定期 `n0ts devices` 检查陌生设备、`n0ts doctor` 检查记忆链。
 
-## 6. 数据存放
+## 7. 数据存放
 
 ```
 ~/.n0ts/harness.json     共享密钥、设备 ID、uiToken   ← 最敏感
@@ -83,7 +91,7 @@ sig = base64url(HMAC-SHA256(harnessKey, canonical))
 > 代价是：任何能拿到 `harness.json` 或同步数据的人都能看到 Key。
 > 如果介意，把 Key 限制额度、按设备分别配置，或不要在多设备间共享这个 Harness。
 
-## 7. 已知缺口（不要假装有）
+## 8. 已知缺口（不要假装有）
 
 | 缺口 | 影响 | 计划 |
 |---|---|---|
@@ -94,7 +102,7 @@ sig = base64url(HMAC-SHA256(harnessKey, canonical))
 | 设备认证的细粒度 | 所有设备权限相同 | v0.4 角色 |
 | 提示注入 | 无法识别「被诱导的合法命令」 | 高风险操作永远人工批准 |
 
-## 8. 红线
+## 9. 红线
 
 - 只在**你拥有或明确授权**的设备上安装；
 - 不要把 `harness.json` 提交到 Git、发到群里、贴进 Issue；

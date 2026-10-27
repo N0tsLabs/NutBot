@@ -50,6 +50,7 @@ export function createApi(core) {
     ['PUT', '/api/config', 'admin', updateConfig],
 
     ['GET', '/api/devices', 'admin', listDevices],
+    ['GET', '/api/discovery', 'admin', listNearby],
     ['PATCH', '/api/devices/:id', 'admin', updateDevice],
     ['DELETE', '/api/devices/:id', 'admin', removeDevice],
     ['POST', '/api/pair/start', 'admin', startPair],
@@ -313,6 +314,11 @@ async function listDevices({ core }) {
     self: device.id === core.deviceId,
   }));
   return { ok: true, devices };
+}
+
+function listNearby({ core }) {
+  assertInitialized(core);
+  return { ok: true, devices: core.discovery?.peers() || [] };
 }
 
 function updateDevice({ core, params, body }) {
@@ -857,6 +863,7 @@ function events({ core, req, res }) {
     ['task.updated', forward('task.updated')],
     ['task.output', forward('task.output')],
     ['device.updated', forward('device.updated')],
+    ['discovery.updated', forward('discovery.updated')],
     ['state.updated', forward('state.updated')],
     ['schedule.updated', forward('schedule.updated')],
   ];

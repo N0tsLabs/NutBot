@@ -21,6 +21,7 @@ import { HarnessState } from './state.js';
 import { NonceCache, PairCodeStore, joinHarness, peerRequest } from './pairing.js';
 import { LinkServer } from './link-server.js';
 import { ServerLink } from './link-client.js';
+import { DiscoveryService } from './discovery.js';
 import { generateServerCredentials, joinWithPassword, deriveJoinKey } from './join.js';
 import { BlobStore } from '../memory/blobs.js';
 import { MemoryService } from '../memory/service.js';
@@ -31,10 +32,12 @@ import {
   ensureDirs,
   loadLocalSettings,
   localEndpoint,
+  platformInfo,
   primaryAddress,
   saveLocalSettings,
 } from '../core/config.js';
 import { badRequest, conflict, N0tsError } from '../core/errors.js';
+import { randomId } from '../core/ids.js';
 import { createLogger } from '../core/logger.js';
 
 export class HarnessCore {
@@ -62,6 +65,7 @@ export class HarnessCore {
     this.audit = null;
     this.linkServer = null;
     this.serverLink = null;
+    this.discovery = null;
     this.activated = false;
   }
 
@@ -80,6 +84,30 @@ export class HarnessCore {
   async boot() {
     if (this.initialized) await this.activate();
     return this;
+  }
+
+  /**
+   * 未初始化时也能被局域网发现（用于「加入已有 Harness」的附近设备列表）。
+   * 初始化后 activate 会换成本机真实身份。
+   */
+  startDiscovery() {
+    if (this.discovery) return;
+    if (process.env.N0TS_DISCOVERY === '0') return;
+    const info = platformInfo();
+    const settings =
+      this.settings ||
+      {
+        harnessId: '',
+        device: { id: randomId('dev', 10), name: info.hostname || '这台电脑', platform: info.platform },
+        network: { port: this.port },
+        mode: 'peer',
+      };
+    this.discovery = new DiscoveryService({
+      settings,
+      logger: this.logger.child('discovery'),
+      onUpdate: () => this.events.emit('discovery.updated', { at: Date.now() }),
+    });
+    this.discovery.start();
   }
 
   /**
@@ -322,6 +350,15 @@ export class HarnessCore {
     if (mode !== 'client') this.scheduler.start();
     if (mode === 'client') this.serverLink.start();
 
+    // 局域网自动发现：两台设备打开后能互相看到，加入时不用手输 IP。
+    this.discovery?.stop();
+    this.discovery = new DiscoveryService({
+      settings,
+      logger: this.logger.child('discovery'),
+      onUpdate: () => this.events.emit('discovery.updated', { at: Date.now() }),
+    });
+    this.discovery.start();
+
     this.activated = true;
     this.logger.info('Harness 已就绪', {
       harness: settings.harnessId,
@@ -455,6 +492,7 @@ export class HarnessCore {
         home: this.home,
         endpoint: this.endpoint(),
         deviceName: this.settings?.device?.name || '',
+        nearby: this.discovery?.peers() || [],
       };
     }
     const profile = this.state.profile();
@@ -477,6 +515,7 @@ export class HarnessCore {
         ? { url: this.settings.serverUrl, name: this.settings.serverName, id: this.settings.serverId, connected: Boolean(this.serverLink?.connected) }
         : null,
       devices: this.peers?.peers() || [],
+      nearby: this.discovery?.peers() || [],
       counts: { tasks: this.tasks?.stats() || null, memory: this.memory?.stats() || null },
       schedules: this.scheduler?.list().length || 0,
     };
@@ -488,6 +527,7 @@ export class HarnessCore {
   }
 
   async close() {
+    this.discovery?.stop();
     this.serverLink?.stop();
     this.linkServer?.close();
     this.peers?.stop();

@@ -215,6 +215,10 @@ td.mono { font-family: var(--mono); font-size: 12px; }
 .provider-meta { margin-left: auto; display: flex; align-items: center; gap: 8px; }
 .model-picker select { background: #0a0c11; }
 .model-picker select option { padding: 6px 8px; }
+
+.nearby-list { display: grid; gap: 8px; }
+.nearby-item { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: #0d1016; }
+.nearby-item > div:first-child { flex: 1; min-width: 0; }
 .code-inline { font-family: var(--mono); background: #0a0c11; border: 1px solid var(--line-soft); border-radius: 6px; padding: 2px 6px; font-size: 12px; }
 .kv { display: grid; grid-template-columns: 92px 1fr; gap: 6px 12px; font-size: 13px; }
 .kv dt { color: var(--text-faint); }

@@ -895,17 +895,21 @@ function taskTable(tasks) {
 /* --------------------------------- 弹窗 --------------------------------- */
 
 function openModal(content, options = {}) {
+  closeModal();
   const root = $('#modal-root');
   root.classList.remove('hidden');
   root.replaceChildren(h('div', { class: 'modal', onclick: (event) => event.stopPropagation() }, content));
   root.onclick = () => (options.dismissable === false ? null : closeModal());
   state.modal = options;
+  state.modalCleanup = options.onClose || null;
   return root;
 }
 
 function closeModal() {
   const root = $('#modal-root');
   if (root.classList.contains('hidden')) return;
+  state.modalCleanup?.();
+  state.modalCleanup = null;
   state.openTask = null;
   clearInterval(state.openTaskPoller);
   root.classList.add('hidden');
@@ -1208,11 +1212,59 @@ function openPair() {
 }
 
 function openJoin() {
-  const pairing = h('textarea', { rows: '3', placeholder: '粘贴另一台电脑上的配对信息' });
+  const endpoint = h('input', { id: 'join-endpoint', placeholder: 'http://192.168.1.5:17890' });
+  const code = h('input', { id: 'join-code', placeholder: '另一台电脑上显示的配对码' });
   const deviceName = h('input', { placeholder: '这台电脑的名字（可选）' });
+  const pairing = h('textarea', { rows: '2', placeholder: '（可选）也可以直接粘贴完整的配对信息' });
+  const nearby = h('div', { class: 'nearby-list' }, h('div', { class: 'muted small' }, '正在搜索同一局域网的设备…'));
+
+  const refresh = async () => {
+    try {
+      const data = await apiPublic('/api/bootstrap');
+      const list = (data.nearby || []).filter((device) => device.mode !== 'client');
+      if (!list.length) {
+        nearby.replaceChildren(
+          h('div', { class: 'muted small' }, '没有发现设备。确认另一台已打开、在同一局域网，并允许了 Windows 防火墙。'),
+        );
+        return;
+      }
+      nearby.replaceChildren(
+        ...list.map((device) =>
+          h('div', { class: 'nearby-item' },
+            h('div', { style: 'flex:1;min-width:0' },
+              h('strong', {}, device.name),
+              h('div', { class: 'muted small' }, `${device.platform} · ${device.endpoint}`),
+            ),
+            h('button', {
+              class: 'sm',
+              onclick: () => {
+                endpoint.value = device.endpoint;
+                code.focus();
+                toast(`已选择 ${device.name}，请输入它显示的配对码`);
+              },
+            }, '选择'),
+          ),
+        ),
+      );
+    } catch (err) {
+      nearby.replaceChildren(h('div', { class: 'muted small' }, `搜索失败：${err.message}`));
+    }
+  };
+  const timer = setInterval(refresh, 4000);
+  refresh();
+
   const submit = async () => {
     try {
-      const result = await apiPublic('/api/pair/join', { method: 'POST', body: { pairing: pairing.value, deviceName: deviceName.value } });
+      const result = await apiPublic('/api/pair/join', {
+        method: 'POST',
+        body: {
+          pairing: pairing.value.trim(),
+          endpoint: endpoint.value.trim(),
+          code: code.value.trim(),
+          deviceName: deviceName.value,
+        },
+      });
+      clearInterval(timer);
       storeToken(result.uiToken);
       toast('已加入');
       await boot();
@@ -1220,15 +1272,24 @@ function openJoin() {
       toast(err.message, true);
     }
   };
+
   openModal(h('div', {},
     h('div', { class: 'modal-head' }, h('h3', {}, '加入已有 Harness')),
     h('div', { class: 'modal-body' },
-      h('div', { class: 'field' }, h('span', {}, '配对信息'), pairing),
+      h('div', { class: 'field' },
+        h('span', {}, '附近的设备（同一局域网，自动发现）'),
+        nearby,
+      ),
+      h('div', { class: 'grid', style: 'grid-template-columns:1fr 1fr' },
+        h('div', { class: 'field' }, h('span', {}, '设备地址'), endpoint),
+        h('div', { class: 'field' }, h('span', {}, '配对码'), code),
+      ),
       h('div', { class: 'field' }, h('span', {}, '设备名'), deviceName),
-      h('div', { class: 'hint-box' }, '加入后会拉取人格、配置、记忆、技能和定时任务。原设备需要在线。'),
+      h('div', { class: 'field' }, h('span', {}, '已有配对信息（可选）'), pairing),
+      h('div', { class: 'hint-box' }, '加入后会拉取人格、配置、记忆、技能和定时任务。配对码在另一台电脑的「设备 → 配对一台新电脑」里生成。'),
     ),
     h('div', { class: 'modal-foot' }, h('button', { class: 'ghost', onclick: closeModal }, '取消'), h('button', { class: 'primary', onclick: submit }, '加入')),
-  ));
+  ), { onClose: () => clearInterval(timer) });
 }
 
 const PERSONA_PRESETS = {
