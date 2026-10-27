@@ -117,14 +117,25 @@ const commands = {
     if (!values.password && process.env.N0TS_SERVER_PASSWORD) values.password = process.env.N0TS_SERVER_PASSWORD;
     if (!values['public-url'] && process.env.N0TS_PUBLIC_URL) values['public-url'] = process.env.N0TS_PUBLIC_URL;
     if (process.env.N0TS_RESET_PASSWORD === '1') values['reset-password'] = true;
+
+    const home = values.home ? resolveHomeDir({ N0TS_HOME: values.home }) : resolveHomeDir();
+    const existing = loadLocalSettings({ home }).settings;
+
+    // 首次启动必须给密码；已经初始化过就可以直接启动（PM2/系统服务不需要存密码）。
     if (!values.password) {
-      throw new N0tsError('服务器模式必须设置密码：n0ts server --password <你的密码>（或环境变量 N0TS_SERVER_PASSWORD；换密码加 --reset-password）', {
-        code: 'missing_password',
-      });
+      if (!existing) {
+        throw new N0tsError('首次启动必须设置密码：n0ts server --password <你的密码>', { code: 'missing_password' });
+      }
+      if (existing.mode !== 'server') {
+        throw new N0tsError('这个数据目录已经是局域网直连模式，不能当服务器启动', { code: 'mode_conflict' });
+      }
+      if (!existing.joinSalt) {
+        throw new N0tsError('服务器还没有密码：n0ts server --password <你的密码>', { code: 'missing_password' });
+      }
     }
 
     const run = await startHarness({
-      home: values.home ? resolveHomeDir({ N0TS_HOME: values.home }) : undefined,
+      home,
       port: values.port ? Number(values.port) : undefined,
       host: values.host || '0.0.0.0',
       password: values.password,
@@ -143,10 +154,10 @@ const commands = {
     console.log(`  ${c.dim('数据目录：')}${run.core.home}`);
     console.log(`\n  在其它电脑上打开坚果助手 →「连接服务器」：`);
     console.log(`    地址：${c.bold(run.url)}`);
-    console.log(`    密码：${c.dim('（你刚才设置的那个）')}\n`);
-    if (!values['public-url']) {
-      console.log(`  ${c.yellow('提示')}：公网部署请用 --public-url https://你的域名 设置对外地址，`);
-      console.log(`  并在前面挂一层 TLS 反向代理（或使用 Tailscale）。\n`);
+    console.log(`    密码：${c.dim('（首次启动时设置的那个）')}\n`);
+    if (!run.core.settings.publicUrl) {
+      console.log(`  ${c.yellow('提示')}：建议加 --public-url http://你的公网IP:17890（或 https 域名），`);
+      console.log(`  否则客户端拿到的是局域网地址，跨网可能连不上。\n`);
     }
 
     const shutdown = async () => {

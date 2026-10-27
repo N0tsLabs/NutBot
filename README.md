@@ -58,17 +58,24 @@ npm run dist         # electron-builder：Windows NSIS/便携版、macOS dmg、L
 
 ### 3'. 或者：用服务器（推荐多设备）
 
-在服务器上：
+服务器上只要一个 Node 进程，**不需要 Docker、不需要 HTTPS、不需要域名**：
 
 ```bash
+# 第一次：设置密码
 node bin/n0ts.js server --password '至少16位的密码' \
-  --port 17890 --public-url https://bot.example.com
+  --public-url http://1.2.3.4:17890 --host 0.0.0.0 --port 17890
+
+# 之后（PM2 常驻；不再需要密码）
+pm2 start bin/n0ts.js --name n0ts -- server --host 0.0.0.0 --port 17890 \
+  --public-url http://1.2.3.4:17890
+pm2 save
 ```
 
-在每台电脑上打开应用 →「连接服务器」→ 填地址和密码。之后所有设备共用一个 Harness；
+在每台电脑上打开应用 →「连接服务器」→ 填 `http://1.2.3.4:17890` 和密码。
 任务经服务器中继到目标设备，设备在 NAT 后也能收到。
 
-systemd / Docker / Caddy / Nginx 配置都在 [deploy/](deploy/)，步骤见 [docs/server.md](docs/server.md)。
+> 直接 HTTP + IP 完全可用。若服务器暴露在不可信公网，建议套 Tailscale（免费、无需证书）
+> 或一层 TLS 反代——见 [docs/server.md](docs/server.md)。systemd/Docker 也在 [deploy/](deploy/)。
 
 配对是**端到端加密**的：新设备生成临时 X25519 密钥，两台设备用一次性配对码派生 AES-256-GCM 密钥，Harness 共享密钥只在密文里传输。之后所有同步请求都用 HMAC-SHA256 签名 + 时间戳/nonce 防重放。
 

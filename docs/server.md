@@ -1,211 +1,196 @@
-# 在服务器上部署坚果助手
+# 在服务器上跑坚果助手（纯 Node，不要 Docker / 不要 HTTPS 也可以）
 
-一句话：服务器上跑一个 `n0ts server --password ...`，其它电脑装客户端，填「地址 + 密码」即可加入同一个 Harness。
-
----
-
-## 1. 它是怎么工作的
-
-```
-      ┌──────────── 你的服务器（公网/常开）────────────┐
-      │  n0ts server                                  │
-      │    · 保存 Harness 状态（人格/记忆/配置/名册）    │
-      │    · 设备通道（SSE），给设备下发任务             │
-      │    · 任务中继：A 要 B 干活，服务器转发            │
-      └───────▲──────────────────────────▲────────────┘
-              │ 出站长连接（填地址+密码）  │
-      ┌───────┴────────┐        ┌────────┴─────────┐
-      │ 家里的台式机     │        │ 公司笔记本        │
-      │ 本地执行任务     │        │ 本地执行任务      │
-      └────────────────┘        └──────────────────┘
-```
-
-- **设备主动连服务器**，所以家里/公司/4G 网络都能接入，不需要公网 IP。
-- 任务仍然在设备本地执行；服务器只负责排队、转发、汇总。
-- 状态（人格/记忆/配置）通过 op log 双向同步：客户端推 + 拉，服务器只响应，不需要反向访问设备。
-- 密码只用于「加入握手」，不会明文保存或传输；之后每个请求都有签名/令牌。
+服务器就是一个 Node 进程：`n0ts server`。没有安装步骤、没有构建步骤、没有运行时依赖，
+只要 **Node ≥ 20.11**，把代码目录拷过去就能跑。
 
 ---
 
-## 2. 准备
-
-| 项目 | 要求 |
-|---|---|
-| 服务器 | Linux（systemd 或 Docker）、1 核 512MB 足够 |
-| Node | ≥ 20.11（Docker 镜像里已带） |
-| 端口 | 17890（可改）；公网需放行或走反代 |
-| 证书 | 公网强烈建议 HTTPS（Caddy 自动签发） |
-| 密码 | **至少 16 位**，它等价于整个集群的入场券 |
-
-> 没有公网 IP？用 Tailscale/WireGuard 组网，客户端填内网地址即可，不必暴露公网。
-
----
-
-## 3. 方式 A：直接跑（systemd）
+## 1. 最简：直接 `node` 启动（HTTP + IP）
 
 ```bash
-# 1) 放代码（运行时零依赖，不需要 npm install）
-sudo useradd --system --home /var/lib/n0ts --shell /usr/sbin/nologin n0ts
-sudo mkdir -p /opt/n0ts /var/lib/n0ts
-sudo cp -r ./* /opt/n0ts/
-sudo chown -R n0ts:n0ts /opt/n0ts /var/lib/n0ts
+cd /path/to/N0tsBot
 
-# 2) 首次设置密码（会初始化 Harness）
-sudo -u n0ts N0TS_HOME=/var/lib/n0ts \
-  node /opt/n0ts/bin/n0ts.js server \
+# 第一次：设置密码并初始化（数据默认在 ~/.n0ts）
+node bin/n0ts.js server \
   --password '至少16位的长密码' \
-  --public-url 'https://bot.example.com' \
-  --port 17890
-# 看到「服务器已启动」后 Ctrl+C
+  --public-url http://1.2.3.4:17890 \
+  --host 0.0.0.0 --port 17890
+# 看到「服务器已启动」后 Ctrl+C（或先直接跑着）
 
-# 3) 安装服务
-sudo cp /opt/n0ts/deploy/n0ts.service /etc/systemd/system/
+# 之后：不需要再带密码
+node bin/n0ts.js server --host 0.0.0.0 --port 17890
+```
+
+然后在每台电脑的坚果助手里选「连接服务器」，填：
+
+```
+地址：http://1.2.3.4:17890
+密码：你第一次设置的那个
+```
+
+**不需要 HTTPS、不需要域名、不需要反向代理。** 客户端是主动出站连服务器的，
+家里/公司/4G 网络都能用，服务器不需要反向访问设备。
+
+建议把数据目录放到固定位置，升级/迁移不丢状态：
+
+```bash
+N0TS_HOME=/var/lib/n0ts node bin/n0ts.js server --host 0.0.0.0 --port 17890
+```
+
+---
+
+## 2. PM2 常驻（推荐给你）
+
+首次初始化同上（带 `--password` 跑一次）。之后：
+
+```bash
+# 方式一：一行命令
+pm2 start bin/n0ts.js --name n0ts -- server \
+  --host 0.0.0.0 --port 17890 --public-url http://1.2.3.4:17890
+
+# 方式二：用仓库里的配置（改一下 cwd / public-url / N0TS_HOME）
+pm2 start deploy/ecosystem.config.cjs
+
+pm2 save
+pm2 startup          # 按提示复制那一行到 shell 执行
+pm2 logs n0ts
+pm2 restart n0ts
+```
+
+> `deploy/ecosystem.config.cjs` 里不需要写密码。密码只在首次初始化时用一次，
+> 服务器只保存 scrypt 派生值，之后重启不再需要。
+
+`--public-url` 是这个集群对外的地址，会写进设备名册，客户端用它回连。
+如果用域名/端口转发，写 `http://your.domain:17890` 即可。
+
+---
+
+## 3. 不要 HTTPS 可以吗？
+
+**可以。** 功能上完全没问题，配对、同步、任务中继都走普通 HTTP。
+
+代价要说清楚：HTTP 下，网络路径上的中间人**能读到**：
+
+- 人格、记忆、配置的同步内容；
+- 任务命令与输出；
+- `/link/stream` 的 bearer 令牌（拿到就能冒充那台设备接入通道）。
+
+它**不能**直接拿到密码（密码从不明文传输），也**不能**伪造同步请求
+（每次 `/peer/*` 都有 HMAC 签名 + nonce 防重放）。但「可读」对个人助理来说
+已经足够敏感——记忆里可能有地址、账号、工作内容。
+
+所以按场景选：
+
+| 场景 | 建议 |
+|---|---|
+| 家里/公司局域网 | 直接 HTTP + IP，没问题 |
+| 公网但只用 Tailscale/WireGuard | 直接 HTTP + 组网 IP，流量已经在加密隧道里 |
+| 公网裸奔（任何人可访问） | 至少换端口 + 强密码；更稳的是套一层 Caddy/Nginx TLS |
+
+**最省事的折中**：装 Tailscale（免费），服务器和客户端都加入同一个 tailnet，
+客户端填 `http://100.x.x.x:17890`。不用证书、不改代码，公网也不怕被读。
+
+以后想加 HTTPS 再加也行，客户端只改一下地址：
+
+- Caddy：`deploy/Caddyfile`（自动证书）
+- Nginx：`deploy/nginx.conf`（注意 `proxy_buffering off` 和长连接超时）
+
+---
+
+## 4. systemd（可选）
+
+如果不想用 PM2：
+
+```bash
+sudo cp deploy/n0ts.service /etc/systemd/system/
 sudo systemctl daemon-reload
 sudo systemctl enable --now n0ts
 journalctl -u n0ts -f
 ```
 
-首次启动会：
+首次设置密码：
 
-- 在 `/var/lib/n0ts/harness.json` 生成 Harness 身份与共享密钥；
-- 用 scrypt 保存密码派生的校验值（**不存明文**）；
-- 监听 `0.0.0.0:17890`，等待客户端加入。
-
-`--public-url` 会写进设备名册，客户端用它回连；没填时用服务器的局域网 IP。
+```bash
+sudo -u n0ts N0TS_HOME=/var/lib/n0ts \
+  node /opt/n0ts/bin/n0ts.js server \
+  --password '你的密码' --public-url http://1.2.3.4:17890 \
+  --host 0.0.0.0 --port 17890
+```
 
 ---
 
-## 4. 方式 B：Docker Compose
+## 5. Docker（可选，暂时可以忽略）
 
 ```bash
 cd deploy
-cat > .env <<'EOF'
-N0TS_SERVER_PASSWORD=至少16位的长密码
-N0TS_PUBLIC_URL=https://bot.example.com
-EOF
-
+printf 'N0TS_SERVER_PASSWORD=%s\nN0TS_PUBLIC_URL=%s\n' '你的密码' 'http://1.2.3.4:17890' > .env
 docker compose up -d --build
-docker compose logs -f
-```
-
-数据在 `n0ts-data` 卷里（容器内 `/data`）。升级：`docker compose up -d --build`。
-
-改密码：
-
-```bash
-N0TS_RESET_PASSWORD=1 N0TS_SERVER_PASSWORD='新密码' docker compose up -d
 ```
 
 ---
 
-## 5. 反向代理（公网必备）
-
-**Caddy**（推荐，自动 HTTPS）：
-
-```
-bot.example.com {
-    reverse_proxy 127.0.0.1:17890 {
-        flush_interval -1
-    }
-}
-```
-
-**Nginx**：见 `deploy/nginx.conf`。关键三行：
-
-```nginx
-proxy_buffering off;        # SSE 实时输出
-proxy_read_timeout 3600s;   # /link/stream 是长连接
-client_max_body_size 64m;   # 附件
-```
-
-配好反代后，让服务器只监听本机：
+## 6. 验证
 
 ```bash
-n0ts server --host 127.0.0.1 --port 17890 --public-url https://bot.example.com --password ...
+# 服务器本机
+curl http://127.0.0.1:17890/api/health
+node bin/n0ts.js devices --home /var/lib/n0ts
+
+# 客户端
+n0ts join --server http://1.2.3.4:17890 --password '你的密码' --device 工作笔记本
+n0ts doctor
+n0ts task "echo hello" --wait
 ```
+
+网页控制台：`http://1.2.3.4:17890/`，用 `$N0TS_HOME/harness.json` 里的 `uiToken` 登录。
 
 ---
 
-## 6. 客户端加入
-
-**桌面应用**：打开 → 选「连接服务器」→ 填地址和密码 → 完成。
-之后人格、配置、记忆、技能、定时任务都会从服务器拉下来。
-
-**命令行**：
-
-```bash
-n0ts join --server https://bot.example.com --password '你的密码' --device 工作笔记本
-n0ts serve --port 17890        # 无界面常驻（或用桌面应用）
-```
-
-**为什么要填地址**：服务器地址就是集群入口，客户端不关心自己有没有公网 IP。
-
----
-
-## 7. 验证
-
-在服务器上：
-
-```bash
-n0ts devices --home /var/lib/n0ts
-# 状态  名称      平台    地址
-# ◆     服务器    linux   https://bot.example.com
-# ●     笔记本     win32   http://192.168.1.8:17890
-```
-
-在客户端上：
-
-```bash
-n0ts doctor                       # 身份 / 记忆链 / 服务器连通
-n0ts task "echo hello" --wait     # 本机执行
-n0ts task "echo hi" --device <另一台设备id> --wait   # 经服务器中继
-```
-
-服务器页面：`http://服务器:17890/`（用 `harness.json` 里的 `uiToken` 登录）。
-
----
-
-## 8. 日常运维
+## 7. 运维
 
 | 操作 | 命令 |
 |---|---|
-| 看日志 | `journalctl -u n0ts -f` / `docker compose logs -f` |
-| 备份 | 复制整个 `N0TS_HOME`（默认 `~/.n0ts`，systemd 下 `/var/lib/n0ts`） |
-| 升级 | 覆盖代码 → `systemctl restart n0ts` |
-| 改密码 | `n0ts server --password '新密码' --reset-password`（旧设备需重新加入） |
-| 移除设备 | 网页「设备」里移除，或 `DELETE /api/devices/:id`；通道令牌会被吊销 |
-| 查记忆链 | `n0ts doctor`（哈希链不匹配会报） |
-| 迁移服务器 | 停服 → 拷 `N0TS_HOME` 到新机 → 用同样端口/域名启动 |
+| 日志（PM2） | `pm2 logs n0ts` |
+| 日志（systemd） | `journalctl -u n0ts -f` |
+| 备份 | 复制整个 `N0TS_HOME`（含共享密钥，等同集群钥匙） |
+| 升级 | 覆盖代码 → `pm2 restart n0ts` / `systemctl restart n0ts` |
+| 改密码 | `n0ts server --password '新密码' --reset-password`（跑一次即可） |
+| 移除设备 | 网页「设备」里移除，通道令牌立即吊销 |
+| 迁移 | 停服 → 拷 `N0TS_HOME` → 新机同端口启动 |
 
-**备份里包含共享密钥**，等同于集群钥匙，请按密码同等对待。
-
----
-
-## 9. 安全清单
-
-- [ ] 密码 ≥ 16 位，不用生日/域名/重复密码；
-- [ ] 公网必须 HTTPS（Caddy/Nginx），否则中间人可以冒充服务器；
-- [ ] 服务器进程用独立低权限用户；
-- [ ] 只开放 17890（或 443），不要暴露其它端口；
-- [ ] 定期 `n0ts devices` 检查陌生设备；
-- [ ] 移除设备后如果怀疑令牌泄漏，用 `--reset-password` 换密码并重连所有设备；
-- [ ] 不要把 `harness.json` 提交到 Git、贴到聊天里。
+`--reset-password` 只影响之后新加入的设备；已经加入的设备用各自令牌，仍可连接。
+要彻底收回权限，先移除设备再重置密码。
 
 ---
 
-## 10. 常见问题
+## 8. 安全清单（HTTP 版）
 
-**客户端提示「密码不正确」**
-密码区分大小写；确认服务器是用这个密码初始化的。忘了密码可以 `--reset-password` 重设（已加入的设备需要重新加入）。
+- [ ] 密码 ≥ 16 位，别用域名/生日/复用密码；
+- [ ] 端口别用 80/443 之外的常见默认（17890 已经够偏）；
+- [ ] 公网裸奔时至少限制来源 IP（云防火墙安全组）；
+- [ ] 定期 `n0ts devices` 看有没有陌生设备；
+- [ ] 不要把 `harness.json` 提交到 Git 或发到聊天里；
+- [ ] 有条件就上 Tailscale 或 TLS，成本很低。
 
-**能加入但显示离线**
-客户端进程需要保持运行（桌面应用常驻托盘 / `n0ts serve`）。检查服务器日志有没有 `/link/stream` 连接。
+---
 
-**任务输出不动**
-反代没关缓冲。确认 `proxy_buffering off` / Caddy `flush_interval -1`，并把读超时调到 1 小时。
+## 9. 常见问题
 
-**服务器重启后客户端要重新加入吗**
-不需要。客户端会自动重连；令牌与 Harness 密钥都在本地。
+**服务器重启后客户端要重新加入吗？**
+不用。客户端自动重连，令牌和 Harness 密钥都在本地。
 
-**两台电脑在同一个局域网，还要经过服务器吗**
-服务器模式统一走服务器；局域网直连模式（配对码）仍然可用，适合不想要中心服务器的场景。
+**为什么第一次要带密码，后面不用？**
+密码只用于生成 scrypt 派生值；首次运行后已存进 `harness.json`，重启不再需要。
+
+**忘了密码怎么办？**
+`n0ts server --password '新密码' --reset-password` 跑一次；新设备用新密码，
+老设备仍用原令牌。忘记密码不影响已加入设备继续工作。
+
+**客户端提示密码不正确？**
+确认大小写；确认服务器是用这个密码初始化的。密码不会因为重启而改变。
+
+**任务输出卡住不动？**
+用了 Nginx 的话检查 `proxy_buffering off`；直接 HTTP/IP 不会有这个问题。
+
+**能不能只跑服务器、不装桌面应用？**
+可以。服务器就是 `n0ts server`；客户端机器上装桌面应用或用 `n0ts serve`。

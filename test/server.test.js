@@ -38,6 +38,42 @@ async function call(base, path, options = {}) {
   return { status: response.status, data };
 }
 
+test('服务器重启不需要再次提供密码', { timeout: 60_000 }, async (t) => {
+  const previousAdvertise = process.env.N0TS_ADVERTISE_HOST;
+  process.env.N0TS_ADVERTISE_HOST = '127.0.0.1';
+  const home = mkdtempSync(join(tmpdir(), 'n0ts-restart-'));
+  let first = null;
+  let second = null;
+
+  t.after(async () => {
+    await second?.close();
+    await first?.close();
+    rmSync(home, { recursive: true, force: true });
+    if (previousAdvertise === undefined) delete process.env.N0TS_ADVERTISE_HOST;
+    else process.env.N0TS_ADVERTISE_HOST = previousAdvertise;
+  });
+
+  first = await startHarness({
+    home,
+    port: 0,
+    host: '127.0.0.1',
+    logger: silent,
+    password: PASSWORD,
+    init: { mode: 'server', password: PASSWORD, name: '坚果', deviceName: '服务器' },
+  });
+  assert.equal(first.core.mode, 'server');
+  await first.close();
+  first = null;
+
+  // 不带密码重启：应该沿用已保存的 joinKey
+  second = await startHarness({ home, port: 0, host: '127.0.0.1', logger: silent });
+  assert.equal(second.core.mode, 'server');
+  assert.ok(second.core.settings.joinSalt);
+
+  const info = await call(`http://127.0.0.1:${second.port}`, '/join/info');
+  assert.equal(info.data.joinEnabled, true);
+});
+
 test('服务器模式：密码加入、在线状态、双向同步、跨设备任务', { timeout: 90_000 }, async (t) => {
   const previousAdvertise = process.env.N0TS_ADVERTISE_HOST;
   process.env.N0TS_ADVERTISE_HOST = '127.0.0.1';
