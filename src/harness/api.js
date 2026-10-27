@@ -592,7 +592,8 @@ export function serveStatic(req, res, pathname) {
   res.writeHead(200, {
     'content-type': MIME[extname(file).toLowerCase()] || 'application/octet-stream',
     'content-length': statSync(file).size,
-    'cache-control': file.endsWith('index.html') ? 'no-store' : 'public, max-age=3600',
+    // 本地应用：宁可每次重新加载，也不要升级后还跑着缓存的旧前端。
+    'cache-control': 'no-store',
     'content-security-policy':
       "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'",
   });
