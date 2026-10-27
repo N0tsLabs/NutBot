@@ -27,6 +27,8 @@ export class PeerServer {
     this.blobs = options.blobs;
     this.codeStore = options.codeStore;
     this.nonces = options.nonces;
+    this.linkServer = options.linkServer || null;
+    this.localFetch = options.localFetch || null;
     this.logger = options.logger || createLogger('peer');
     /** @type {Map<string, { count: number, resetAt: number }>} */
     this.pairAttempts = new Map();
@@ -99,6 +101,31 @@ export class PeerServer {
         hasMore: Boolean(slice.hasMore),
         accepted: ingested.accepted,
       });
+      return true;
+    }
+
+    if (path === '/peer/cluster' && req.method === 'GET') {
+      if (this.linkServer) {
+        sendJson(res, 200, this.linkServer.cluster());
+      } else {
+        sendJson(res, 200, { ok: true, devices: this.state.devices() });
+      }
+      return true;
+    }
+
+    if (path === '/peer/rpc' && req.method === 'POST') {
+      const body = parseJson(rawBody);
+      if (!body?.path) throw badRequest('缺少 path');
+      // 服务器模式：支持 target 路由；局域网直连：只在本机执行。
+      if (this.linkServer) {
+        if (!body.target) throw badRequest('缺少 target');
+        const result = await this.linkServer.rpc(body.target, body.method || 'GET', body.path, body.body);
+        sendJson(res, 200, result);
+        return true;
+      }
+      if (!this.localFetch) throw notFound('当前设备不支持中继');
+      const result = await this.localFetch(body.path, body.method || 'GET', body.body);
+      sendJson(res, 200, result);
       return true;
     }
 

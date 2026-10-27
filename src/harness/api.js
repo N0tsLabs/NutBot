@@ -40,6 +40,7 @@ export function createApi(core) {
     ['POST', '/api/login', 'public', login],
     ['POST', '/api/harness/init', 'init', initHarness],
     ['POST', '/api/pair/join', 'init', joinHarnessHandler],
+    ['POST', '/api/server/join', 'init', joinServerHandler],
 
     ['GET', '/api/harness', 'admin', getHarness],
     ['PUT', '/api/harness', 'admin', updateHarness],
@@ -172,6 +173,15 @@ async function joinHarnessHandler({ core, body }) {
   return { ok: true, ...snapshot, uiToken: core.settings.uiToken };
 }
 
+async function joinServerHandler({ core, body }) {
+  const serverUrl = String(body?.serverUrl || '').trim();
+  const password = String(body?.password || '');
+  if (!serverUrl) throw badRequest('请填写服务器地址');
+  if (!password) throw badRequest('请填写密码');
+  const snapshot = await core.joinServer({ serverUrl, password, deviceName: body?.deviceName });
+  return { ok: true, ...snapshot, uiToken: core.settings.uiToken };
+}
+
 /* ------------------------------- Harness ------------------------------- */
 
 function getHarness({ core }) {
@@ -217,11 +227,17 @@ function getConfig({ core }) {
     sync: { intervalSec: core.peers?.syncConfig.intervalSec || 12 },
     local: {
       home: core.home,
+      mode: core.mode,
       endpoint: core.endpoint(),
       deviceId: core.deviceId,
       deviceName: core.settings.device.name,
       platform: core.settings.device.platform,
       workdir: core.settings.workdir,
+      server: core.settings.serverUrl
+        ? { url: core.settings.serverUrl, name: core.settings.serverName }
+        : core.mode === 'server'
+          ? { role: 'server', port: core.port, passwordSet: Boolean(core.settings.joinSalt) }
+          : null,
     },
   };
 }
@@ -260,9 +276,14 @@ function updateConfig({ core, body }) {
 
 /* ------------------------------- 设备 ------------------------------- */
 
-function listDevices({ core }) {
+async function listDevices({ core }) {
   assertInitialized(core);
-  return { ok: true, devices: core.peers.peers() };
+  const cluster = await core.cluster();
+  const devices = (cluster.devices || []).map((device) => ({
+    ...device,
+    self: device.id === core.deviceId,
+  }));
+  return { ok: true, devices };
 }
 
 function updateDevice({ core, params, body }) {
@@ -287,12 +308,15 @@ function removeDevice({ core, params }) {
   if (params.id === core.deviceId) throw badRequest('不能移除当前设备');
   if (!core.state.device(params.id)) throw notFound('设备不存在');
   core.state.removeDevice(params.id);
+  // 服务器模式下同时吊销通道令牌，设备会立刻掉线并需要重新加入。
+  core.linkServer?.revoke(params.id);
   core.kick();
   return { ok: true };
 }
 
 function startPair({ core }) {
   assertInitialized(core);
+  if (core.mode === 'client') throw badRequest('客户端模式下由服务器负责配对');
   const pair = core.codeStore.create();
   const endpoint = core.endpoint();
   const link = `n0ts://pair?endpoint=${encodeURIComponent(endpoint)}&code=${encodeURIComponent(pair.code)}`;
@@ -312,15 +336,41 @@ function startPair({ core }) {
 async function listTasks({ core, url }) {
   assertInitialized(core);
   const limit = Math.min(Math.max(Number(url.searchParams.get('limit')) || 30, 1), 100);
+  const query = url.searchParams.get('status') ? `&status=${url.searchParams.get('status')}` : '';
+  // 服务器广播时会带 local=1：只要本机任务，避免「客户端 → 服务器 → 客户端」的递归。
+  const localOnly = url.searchParams.get('local') === '1';
+
+  // 客户端：向服务器要整个集群的任务（服务器会并行问每台在线设备）。
+  if (core.mode === 'client' && !localOnly) {
+    try {
+      const result = await core.rpc('*', 'GET', `/api/tasks?limit=${limit}${query}`);
+      return { ok: true, tasks: result.tasks || [], stats: core.tasks.stats(), devices: result.devices || [] };
+    } catch (err) {
+      core.logger?.warn?.('从服务器拉取任务失败，展示本地记录', { error: err.message });
+    }
+  }
+
   const local = core.tasks.list({ limit, status: url.searchParams.get('status') || undefined });
+  const localTasks = local.map((task) => ({ ...task, deviceId: core.deviceId, deviceName: core.settings.device.name, remote: false }));
+  if (core.mode === 'client' || core.mode === 'server' || localOnly) {
+    return { ok: true, tasks: localTasks, stats: core.tasks.stats(), devices: core.peers.peers() };
+  }
+
   const remote = await core.peers.aggregateTasks({ limit });
-  const tasks = [
-    ...local.map((task) => ({ ...task, deviceId: core.deviceId, deviceName: core.settings.device.name, remote: false })),
-    ...remote,
-  ]
+  const tasks = [...localTasks, ...remote]
     .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))
     .slice(0, limit);
   return { ok: true, tasks, stats: core.tasks.stats(), devices: core.peers.peers() };
+}
+
+/** 跨设备调用：局域网直连走签名 peer 请求；服务器模式走中继。 */
+async function remoteCall(core, deviceId, method, path, body) {
+  if (core.mode === 'peer') {
+    const peer = core.peers.findPeer(deviceId);
+    if (!peer) throw notFound('目标设备不存在');
+    return core.peers.call(peer, '/peer/rpc', { method: 'POST', body: { path, method, body } });
+  }
+  return core.rpc(deviceId, method, path, body);
 }
 
 async function createTask({ core, body }) {
@@ -330,9 +380,7 @@ async function createTask({ core, body }) {
     const task = core.tasks.create(body, 'local');
     return { ok: task.status !== 'rejected', task: { ...task, deviceName: core.settings.device.name, remote: false } };
   }
-  const peer = core.peers.findPeer(deviceId);
-  if (!peer) throw notFound('目标设备不存在');
-  const response = await core.peers.createRemoteTask(peer, {
+  const response = await remoteCall(core, deviceId, 'POST', '/api/tasks', {
     executor: body?.executor,
     command: body?.command,
     prompt: body?.prompt,
@@ -348,21 +396,20 @@ async function getTask({ core, params, url }) {
   assertInitialized(core);
   const deviceId = url.searchParams.get('deviceId');
   if (deviceId && deviceId !== core.deviceId) {
-    const peer = core.peers.findPeer(deviceId);
-    if (!peer) throw notFound('目标设备不存在');
-    const response = await core.peers.getRemoteTask(peer, params.id);
+    const response = await remoteCall(core, deviceId, 'GET', `/api/tasks/${encodeURIComponent(params.id)}`);
     return { ok: true, task: response.task };
   }
-  return { ok: true, task: { ...core.tasks.publicView(core.tasks.get(params.id), 200), deviceName: core.settings.device.name, remote: false } };
+  return {
+    ok: true,
+    task: { ...core.tasks.publicView(core.tasks.get(params.id), 200), deviceName: core.settings.device.name, remote: false },
+  };
 }
 
 async function cancelTask({ core, params, url }) {
   assertInitialized(core);
   const deviceId = url.searchParams.get('deviceId');
   if (deviceId && deviceId !== core.deviceId) {
-    const peer = core.peers.findPeer(deviceId);
-    if (!peer) throw notFound('目标设备不存在');
-    const response = await core.peers.cancelRemoteTask(peer, params.id);
+    const response = await remoteCall(core, deviceId, 'POST', `/api/tasks/${encodeURIComponent(params.id)}/cancel`);
     return { ok: true, task: response.task };
   }
   return { ok: true, task: core.tasks.cancel(params.id, 'local') };
@@ -372,9 +419,7 @@ async function approveTask({ core, params, url }) {
   assertInitialized(core);
   const deviceId = url.searchParams.get('deviceId');
   if (deviceId && deviceId !== core.deviceId) {
-    const peer = core.peers.findPeer(deviceId);
-    if (!peer) throw notFound('目标设备不存在');
-    const response = await core.peers.approveRemoteTask(peer, params.id);
+    const response = await remoteCall(core, deviceId, 'POST', `/api/tasks/${encodeURIComponent(params.id)}/approve`);
     return { ok: true, task: response.task };
   }
   return { ok: true, task: core.tasks.approve(params.id, 'local') };

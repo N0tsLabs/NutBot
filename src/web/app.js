@@ -419,7 +419,7 @@ const views = {
           h(
             'div',
             { class: 'card' },
-            h('div', { class: 'row' }, h('span', { class: `dot ${device.self ? 'self' : device.online ? 'on' : 'off'}` }), h('strong', {}, device.name), device.self ? h('span', { class: 'chip' }, '本机') : null),
+            h('div', { class: 'row' }, h('span', { class: `dot ${device.self ? 'self' : device.online ? 'on' : 'off'}` }), h('strong', {}, device.name), device.self ? h('span', { class: 'chip' }, '本机') : null, device.role === 'server' ? h('span', { class: 'chip' }, '服务器') : null),
             h(
               'div',
               { class: 'muted small', style: 'margin-top:8px;display:grid;gap:2px' },
@@ -724,7 +724,11 @@ const views = {
           'dl',
           { class: 'kv' },
           h('dt', {}, '设备'), h('dd', {}, `${config.local.deviceName} · ${config.local.platform}`),
+          h('dt', {}, '模式'), h('dd', {}, config.local.mode === 'server' ? '服务器' : config.local.mode === 'client' ? '客户端（已连接服务器）' : '局域网直连'),
           h('dt', {}, '本机地址'), h('dd', { class: 'mono' }, config.local.endpoint),
+          ...(config.local.server
+            ? [h('dt', {}, '服务器'), h('dd', { class: 'mono' }, config.local.server.url || `端口 ${config.local.server.port}`)]
+            : []),
           h('dt', {}, '数据目录'), h('dd', { class: 'mono' }, config.local.home),
           h('dt', {}, '同步间隔'), h('dd', {}, `${config.sync.intervalSec} 秒`),
           h('dt', {}, '版本'), h('dd', {}, `v${state.bootstrap.version}`),
@@ -732,7 +736,9 @@ const views = {
         h('div', { class: 'row', style: 'margin-top:14px' },
           desktop ? h('label', { class: 'row small' }, autoLaunch, '开机自动启动') : null,
           h('button', { class: 'sm ghost', onclick: () => desktop?.openPath(config.local.home) }, '打开数据目录'),
-          h('button', { class: 'sm ghost', onclick: () => openPair() }, '生成配对信息'),
+          config.local.mode !== 'client'
+            ? h('button', { class: 'sm ghost', onclick: () => openPair() }, '生成配对信息')
+            : h('span', { class: 'muted small' }, '客户端模式下由服务器统一配对/加入'),
         ),
       ),
       h('div', { class: 'hint-box' }, 'harness.json 里的共享密钥是这个 Harness 的钥匙，不要提交到 Git、不要发给别人。'),
@@ -1169,8 +1175,39 @@ $('#login-form').addEventListener('submit', async (event) => {
   }
 });
 
+function openServerJoin() {
+  const serverUrl = h('input', { value: '', placeholder: 'http://1.2.3.4:17890 或 https://bot.example.com' });
+  const password = h('input', { type: 'password', placeholder: '服务器密码' });
+  const deviceName = h('input', { placeholder: '这台电脑的名字（可选）' });
+  const submit = async () => {
+    try {
+      const result = await apiPublic('/api/server/join', {
+        method: 'POST',
+        body: { serverUrl: serverUrl.value.trim(), password: password.value, deviceName: deviceName.value },
+      });
+      storeToken(result.uiToken);
+      toast('已连接服务器');
+      await boot();
+    } catch (err) {
+      toast(err.message, true);
+    }
+  };
+  openModal(h('div', {},
+    h('div', { class: 'modal-head' }, h('h3', {}, '连接服务器')),
+    h('div', { class: 'modal-body' },
+      h('div', { class: 'field' }, h('span', {}, '服务器地址'), serverUrl),
+      h('div', { class: 'field' }, h('span', {}, '密码'), password),
+      h('div', { class: 'field' }, h('span', {}, '这台电脑的名字'), deviceName),
+      h('div', { class: 'hint-box' }, '服务器需要先运行 `n0ts server --password ...`。密码只用于加入握手，不会明文上传；之后用服务器签发的设备令牌通信。'),
+    ),
+    h('div', { class: 'modal-foot' }, h('button', { class: 'ghost', onclick: closeModal }, '取消'), h('button', { class: 'primary', onclick: submit }, '连接')),
+  ));
+  serverUrl.focus();
+}
+
 $('#choose-create').addEventListener('click', openCreateHarness);
 $('#choose-join').addEventListener('click', openJoin);
+$('#choose-server').addEventListener('click', openServerJoin);
 
 window.addEventListener('hashchange', () => {
   const route = location.hash.slice(1) || 'assistant';

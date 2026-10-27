@@ -1,0 +1,20 @@
+services:
+  n0ts:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    image: n0tsbot:latest
+    container_name: n0ts
+    restart: unless-stopped
+    ports:
+      - "17890:17890"
+    volumes:
+      - n0ts-data:/data
+    environment:
+      # 必须设置；修改密码时同时加 --reset-password（见 docs/server.md）
+      N0TS_SERVER_PASSWORD: ${N0TS_SERVER_PASSWORD:?set N0TS_SERVER_PASSWORD in .env}
+      N0TS_PUBLIC_URL: ${N0TS_PUBLIC_URL:-}
+      N0TS_LOG_LEVEL: info
+
+volumes:
+  n0ts-data:

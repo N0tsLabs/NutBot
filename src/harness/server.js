@@ -17,7 +17,7 @@ const PEER_BODY_LIMIT = 32 * 1024 * 1024;
 const API_BODY_LIMIT = 8 * 1024 * 1024;
 
 /**
- * @param {{ home?: string, port?: number, host?: string, logger?: any }} [options]
+ * @param {{ home?: string, port?: number, host?: string, logger?: any, init?: any, password?: string, resetPassword?: boolean }} [options]
  */
 export async function startHarness(options = {}) {
   const logger = options.logger || createLogger('app');
@@ -51,7 +51,30 @@ export async function startHarness(options = {}) {
   const { port } = await listenWithFallback(server, host, desiredPort);
   core.updatePort(port);
 
-  await core.boot();
+  try {
+    if (!core.initialized && options.init) {
+      await core.initialize(options.init);
+    } else {
+      await core.boot();
+    }
+
+    if (core.initialized && options.password) {
+      core.setServerPassword(options.password, { reset: Boolean(options.resetPassword) });
+    }
+    if (core.initialized && options.init?.publicUrl) {
+      core.setPublicUrl(options.init.publicUrl);
+    }
+    if (core.initialized && core.mode === 'server' && !core.settings.joinSalt) {
+      throw new N0tsError('服务器模式还没有密码，请用 --password 设置（或 --reset-password 重置）', {
+        code: 'server_password_unset',
+        status: 400,
+      });
+    }
+  } catch (err) {
+    // 监听已经建立：初始化失败时必须释放端口，否则进程会挂着一个空服务器不退出。
+    await new Promise((resolve) => server.close(resolve));
+    throw err;
+  }
 
   const url = core.endpoint(port);
   logger.info(`坚果助手已启动  ${url}`, { home: core.home, device: core.settings?.device?.name || '未初始化' });
@@ -76,15 +99,37 @@ export async function startHarness(options = {}) {
 async function handleRequest(req, res, url, core, api) {
   const isPeer = url.pathname.startsWith('/peer/');
   const isApi = url.pathname.startsWith('/api/');
+  const isJoin = url.pathname.startsWith('/join/');
+  const isLink = url.pathname.startsWith('/link/');
 
-  if (!isPeer && !isApi) {
+  if (!isPeer && !isApi && !isJoin && !isLink) {
     if (req.method === 'GET' || req.method === 'HEAD') return serveStatic(req, res, url.pathname);
     sendJson(res, 405, { ok: false, error: { code: 'method_not_allowed', message: '不支持的请求方法' } });
     return true;
   }
 
   const hasBody = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method);
-  const raw = hasBody ? await readBody(req, isPeer ? PEER_BODY_LIMIT : API_BODY_LIMIT) : Buffer.alloc(0);
+  const raw = hasBody ? await readBody(req, isPeer || isLink ? PEER_BODY_LIMIT : API_BODY_LIMIT) : Buffer.alloc(0);
+
+  if (isJoin || isLink) {
+    if (!core.activated || !core.linkServer) {
+      sendJson(res, 404, { ok: false, error: { code: 'not_found', message: '这台设备不是服务器' } });
+      return true;
+    }
+    try {
+      if (isJoin) return core.linkServer.handleJoin(req, res, url, raw);
+      const token = extractBearer(req);
+      return core.linkServer.handleLink(req, res, url, raw, token);
+    } catch (err) {
+      if (!res.headersSent) {
+        sendJson(res, err.status || 500, {
+          ok: false,
+          error: { code: err.code || 'internal', message: err.message || '内部错误' },
+        });
+      }
+      return true;
+    }
+  }
 
   if (isPeer) {
     if (!core.activated || !core.peerServer) {
@@ -95,6 +140,12 @@ async function handleRequest(req, res, url, core, api) {
   }
 
   return api.handle(req, res, url, raw);
+}
+
+function extractBearer(req) {
+  const header = req.headers.authorization;
+  if (header?.toLowerCase().startsWith('bearer ')) return header.slice(7).trim();
+  return '';
 }
 
 function listenWithFallback(server, host, preferred) {

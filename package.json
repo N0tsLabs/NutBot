@@ -17,7 +17,8 @@
     "assets",
     "docs",
     "README.md",
-    "LICENSE"
+    "LICENSE",
+    "deploy"
   ],
   "scripts": {
     "start": "electron .",

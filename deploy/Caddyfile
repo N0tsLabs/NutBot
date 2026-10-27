@@ -1,0 +1,20 @@
+# Caddy 反代示例：自动 HTTPS，适合公网部署。
+#
+# 1) 把域名解析到服务器
+# 2) 把本文件内容加入 /etc/caddy/Caddyfile
+# 3) sudo systemctl reload caddy
+#
+# 注意 flush_interval -1：SSE 长连接必须关闭缓冲，否则任务输出会「攒着不动」。
+# 服务器本身只监听 127.0.0.1:17890：
+#   n0ts server --host 127.0.0.1 --port 17890 --public-url https://bot.example.com
+
+bot.example.com {
+	encode zstd gzip
+	reverse_proxy 127.0.0.1:17890 {
+		flush_interval -1
+	}
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options nosniff
+	}
+}

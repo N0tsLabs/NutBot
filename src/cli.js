@@ -103,6 +103,61 @@ const commands = {
     await new Promise(() => {});
   },
 
+  async server(args) {
+    const { values } = parse(args, {
+      home: { type: 'string' },
+      port: { type: 'string' },
+      host: { type: 'string' },
+      password: { type: 'string' },
+      'reset-password': { type: 'boolean' },
+      'public-url': { type: 'string' },
+      name: { type: 'string' },
+      device: { type: 'string' },
+    });
+    if (!values.password && process.env.N0TS_SERVER_PASSWORD) values.password = process.env.N0TS_SERVER_PASSWORD;
+    if (!values['public-url'] && process.env.N0TS_PUBLIC_URL) values['public-url'] = process.env.N0TS_PUBLIC_URL;
+    if (process.env.N0TS_RESET_PASSWORD === '1') values['reset-password'] = true;
+    if (!values.password) {
+      throw new N0tsError('服务器模式必须设置密码：n0ts server --password <你的密码>（或环境变量 N0TS_SERVER_PASSWORD；换密码加 --reset-password）', {
+        code: 'missing_password',
+      });
+    }
+
+    const run = await startHarness({
+      home: values.home ? resolveHomeDir({ N0TS_HOME: values.home }) : undefined,
+      port: values.port ? Number(values.port) : undefined,
+      host: values.host || '0.0.0.0',
+      password: values.password,
+      resetPassword: Boolean(values['reset-password']),
+      init: {
+        mode: 'server',
+        password: values.password,
+        name: values.name || '坚果',
+        deviceName: values.device || '服务器',
+        publicUrl: values['public-url'] || '',
+      },
+    });
+
+    console.log(`\n  ${c.green('●')} 服务器已启动  ${c.cyan(run.url)}`);
+    console.log(`  ${c.dim('Harness：')}${run.core.state.profile().name}  ${c.dim(run.core.settings.harnessId)}`);
+    console.log(`  ${c.dim('数据目录：')}${run.core.home}`);
+    console.log(`\n  在其它电脑上打开坚果助手 →「连接服务器」：`);
+    console.log(`    地址：${c.bold(run.url)}`);
+    console.log(`    密码：${c.dim('（你刚才设置的那个）')}\n`);
+    if (!values['public-url']) {
+      console.log(`  ${c.yellow('提示')}：公网部署请用 --public-url https://你的域名 设置对外地址，`);
+      console.log(`  并在前面挂一层 TLS 反向代理（或使用 Tailscale）。\n`);
+    }
+
+    const shutdown = async () => {
+      await run.close();
+      process.exit(0);
+    };
+    process.once('SIGINT', shutdown);
+    process.once('SIGTERM', shutdown);
+    await new Promise(() => {});
+  },
+
   async app(args) {
     const { values } = parse(args, { home: { type: 'string' }, dev: { type: 'boolean' } });
     const electron = electronBinary();
@@ -130,16 +185,31 @@ const commands = {
       pairing: { type: 'string' },
       endpoint: { type: 'string' },
       code: { type: 'string' },
+      server: { type: 'string' },
+      password: { type: 'string' },
       device: { type: 'string' },
     });
-    const parsed = parsePairing(values.pairing);
-    const endpoint = values.endpoint || parsed?.endpoint;
-    const code = values.code || parsed?.code;
-    if (!endpoint || !code) throw new N0tsError('用法：n0ts join --pairing "<配对信息>" 或 --endpoint http://ip:17890 --code XXXX-XXXX');
-
     const home = resolveHomeDir(values.home ? { N0TS_HOME: values.home } : process.env);
     const core = new HarnessCore({ home, logger: createLogger('join', { level: 'warn' }) });
     if (core.initialized) throw new N0tsError('这台设备已经属于一个 Harness');
+
+    if (values.server || values.password) {
+      if (!values.server || !values.password) throw new N0tsError('连接服务器需要同时提供 --server 和 --password');
+      const snapshot = await core.joinServer({ serverUrl: values.server, password: values.password, deviceName: values.device });
+      await core.close();
+      console.log(`\n  ${c.green('✓')} 已加入服务器「${snapshot.server?.name || snapshot.harness.name}」`);
+      console.log(`  ${c.dim('服务器：')}${snapshot.server?.url}`);
+      console.log(`  ${c.dim('本机：')}${snapshot.device.name}   ${c.dim('模式：')}client\n`);
+      return;
+    }
+
+    const parsed = parsePairing(values.pairing);
+    const endpoint = values.endpoint || parsed?.endpoint;
+    const code = values.code || parsed?.code;
+    if (!endpoint || !code) {
+      throw new N0tsError('用法：n0ts join --server http://ip:17890 --password <密码>，或 --pairing "<配对信息>"');
+    }
+
     const snapshot = await core.join({ endpoint, code, deviceName: values.device });
     await core.close();
     console.log(`\n  ${c.green('✓')} 已加入 Harness「${snapshot.harness.name}」`);
@@ -167,9 +237,9 @@ const commands = {
     if (!devices.length) return console.log(`\n  ${c.dim('还没有设备')}\n`);
     console.log('');
     table(
-      devices.map((device) => ({ ...device, status: device.self ? '本机' : device.online ? '在线' : '离线' })),
+      devices.map((device) => ({ ...device, status: device.self ? '本机' : device.role === 'server' ? '服务器' : device.online ? '在线' : '离线' })),
       [
-        { key: 'status', label: '状态', width: 6, format: (v) => (v === '在线' ? c.green('●') : v === '本机' ? c.cyan('◆') : c.dim('○')) },
+        { key: 'status', label: '状态', width: 6, format: (v) => (v === '在线' ? c.green('●') : v === '本机' ? c.cyan('◆') : v === '服务器' ? c.cyan('☁') : c.dim('○')) },
         { key: 'name', label: '名称', width: 20 },
         { key: 'platform', label: '平台', width: 8 },
         { key: 'endpoint', label: '地址', width: 32, format: (v) => v || '-' },
@@ -607,9 +677,11 @@ function printHelp() {
 
   ${c.cyan('开始')}
     app                        打开桌面应用（Electron）
-    serve                      无界面运行（服务器 / NAS）
+    server --password <密码>    作为中心服务器运行（客户端填地址+密码加入）
+    serve                      无界面运行（局域网直连模式）
     init [--name 名字]          创建新的 Harness
-    join --pairing "<配对信息>"  加入已有 Harness
+    join --server <地址> --password <密码>   加入服务器
+    join --pairing "<配对信息>"  加入局域网内的 Harness
     pair                       生成配对信息（需要应用正在运行）
 
   ${c.cyan('日常')}

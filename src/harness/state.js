@@ -298,17 +298,19 @@ export class HarnessState {
 
     const self = this.device(this.deviceId);
     const endpoint = this.settings.endpoint || '';
+    const role = this.settings.mode === 'server' ? 'server' : 'device';
     if (!self) {
       this.upsertDevice({
         id: this.deviceId,
         name: this.settings.device.name,
         platform: this.settings.device.platform,
         endpoint,
+        role,
         addedAt: new Date().toISOString(),
       });
       changed += 1;
-    } else if (endpoint && self.endpoint !== endpoint) {
-      this.upsertDevice({ ...self, endpoint });
+    } else if ((endpoint && self.endpoint !== endpoint) || (self.role && self.role !== role)) {
+      this.upsertDevice({ ...self, endpoint: endpoint || self.endpoint, role });
       changed += 1;
     }
     return changed;

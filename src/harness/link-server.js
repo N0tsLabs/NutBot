@@ -1,0 +1,363 @@
+/**
+ * 服务器模式：设备通道 + 任务中继。
+ *
+ * 设备从内网主动连出来，服务器不需要能反向访问它们：
+ *   GET  /link/stream       设备保持一条 SSE 长连接
+ *   POST /link/heartbeat    心跳
+ *   POST /link/rpc-result   响应服务器转发的调用
+ *
+ * 客户端要操作另一台设备时，调用服务器签名的 /peer/rpc，服务器把请求
+ * 从对应设备的通道转发过去，再把结果原样带回来。任务仍然只存在于执行它的设备上，
+ * 服务器不复制任务状态 —— 只做路由。
+ */
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync } from 'node:fs';
+import { dirname } from 'node:path';
+import { N0tsError, unauthorized } from '../core/errors.js';
+import { randomId } from '../core/ids.js';
+import { readJson, writeJsonAtomic, VERSION } from '../core/config.js';
+import { initSse, sendJson, writeSse } from './http.js';
+import { completeJoin, JoinChallenges } from './join.js';
+
+const ONLINE_TTL_MS = 75_000;
+const RPC_TIMEOUT_MS = 15_000;
+
+export class LinkServer {
+  /**
+   * @param {{ settings: any, state: any, linksFile: string, logger?: any, localFetch: Function }} options
+   */
+  constructor(options) {
+    this.settings = options.settings;
+    this.state = options.state;
+    this.linksFile = options.linksFile;
+    this.logger = options.logger;
+    this.localFetch = options.localFetch;
+    this.challenges = new JoinChallenges();
+    /** @type {Map<string, any>} deviceId -> SSE response */
+    this.channels = new Map();
+    /** @type {Map<string, { resolve: Function, timer: NodeJS.Timeout }>} */
+    this.pending = new Map();
+    /** @type {Map<string, { tokenHash: string, lastSeen: number, name: string }>} */
+    this.links = new Map();
+    this.load();
+  }
+
+  get serverId() {
+    return this.settings.device.id;
+  }
+
+  load() {
+    if (!existsSync(this.linksFile)) return;
+    const data = readJson(this.linksFile, { devices: {} });
+    for (const [id, entry] of Object.entries(data.devices || {})) this.links.set(id, entry);
+  }
+
+  save() {
+    mkdirSync(dirname(this.linksFile), { recursive: true });
+    writeJsonAtomic(this.linksFile, {
+      version: 1,
+      devices: Object.fromEntries(this.links),
+    });
+  }
+
+  /* ------------------------------ 加入 ------------------------------ */
+
+  joinInfo() {
+    return {
+      ok: true,
+      serverId: this.serverId,
+      name: this.state.profile().name,
+      salt: this.settings.joinSalt,
+      version: VERSION,
+      joinEnabled: Boolean(this.settings.joinSalt && this.settings.joinKey),
+    };
+  }
+
+  joinChallenge(body) {
+    if (!this.settings.joinSalt) throw new N0tsError('服务器还没有设置密码', { code: 'server_password_unset', status: 400 });
+    const deviceId = String(body?.deviceId || '');
+    if (!/^[A-Za-z0-9_-]{6,64}$/.test(deviceId)) throw new N0tsError('设备 ID 非法', { code: 'bad_device' });
+    return { ok: true, ...this.challenges.create(deviceId) };
+  }
+
+  joinComplete(body) {
+    const result = completeJoin({
+      settings: this.settings,
+      state: this.state,
+      body,
+      challenges: this.challenges,
+      logger: this.logger,
+    });
+    this.issueToken(body.device.id, body.device.name, result.token);
+    return result;
+  }
+
+  /** @param {import('node:http').IncomingMessage} req @param {import('node:http').ServerResponse} res @param {URL} url @param {Buffer} raw */
+  handleJoin(req, res, url, raw) {
+    if (url.pathname === '/join/info' && req.method === 'GET') {
+      sendJson(res, 200, this.joinInfo());
+      return true;
+    }
+    if (url.pathname === '/join/challenge' && req.method === 'POST') {
+      sendJson(res, 200, this.joinChallenge(parseJson(raw)));
+      return true;
+    }
+    if (url.pathname === '/join/complete' && req.method === 'POST') {
+      sendJson(res, 200, this.joinComplete(parseJson(raw)));
+      return true;
+    }
+    sendJson(res, 404, { ok: false, error: { code: 'not_found', message: '未知加入接口' } });
+    return true;
+  }
+
+  /** @param {import('node:http').IncomingMessage} req @param {import('node:http').ServerResponse} res @param {URL} url @param {Buffer} raw @param {string} token */
+  handleLink(req, res, url, raw, token) {
+    const deviceId = this.authenticateToken(token);
+    if (!deviceId) throw unauthorized('设备令牌无效', 'link_unauthorized');
+
+    if (url.pathname === '/link/stream' && req.method === 'GET') {
+      this.stream(req, res, token);
+      return true;
+    }
+    if (url.pathname === '/link/heartbeat' && req.method === 'POST') {
+      sendJson(res, 200, this.heartbeat(deviceId));
+      return true;
+    }
+    if (url.pathname === '/link/rpc-result' && req.method === 'POST') {
+      const body = parseJson(raw);
+      const resolved = this.resolveRpc(body?.id, body);
+      sendJson(res, 200, { ok: resolved });
+      return true;
+    }
+    sendJson(res, 404, { ok: false, error: { code: 'not_found', message: `未知通道接口 ${url.pathname}` } });
+    return true;
+  }
+
+  /* ------------------------------ 令牌 ------------------------------ */
+
+  issueToken(deviceId, name, token) {
+    this.links.set(deviceId, {
+      tokenHash: hashToken(token),
+      name: String(name || '').slice(0, 64),
+      lastSeen: Date.now(),
+    });
+    this.save();
+  }
+
+  authenticateToken(token) {
+    if (!token) return null;
+    const hash = hashToken(token);
+    for (const [deviceId, entry] of this.links) {
+      if (entry.tokenHash === hash) return deviceId;
+    }
+    return null;
+  }
+
+  touch(deviceId) {
+    const entry = this.links.get(deviceId);
+    if (!entry) return;
+    entry.lastSeen = Date.now();
+  }
+
+  isOnline(deviceId) {
+    if (deviceId === this.serverId) return true;
+    if (this.channels.has(deviceId)) return true;
+    const entry = this.links.get(deviceId);
+    return Boolean(entry && Date.now() - entry.lastSeen < ONLINE_TTL_MS);
+  }
+
+  revoke(deviceId) {
+    this.links.delete(deviceId);
+    this.save();
+    const channel = this.channels.get(deviceId);
+    if (channel) {
+      try {
+        channel.end();
+      } catch {
+        /* ignore */
+      }
+    }
+    this.channels.delete(deviceId);
+  }
+
+  /* ------------------------------ 通道 ------------------------------ */
+
+  stream(req, res, token) {
+    const deviceId = this.authenticateToken(token);
+    if (!deviceId) throw unauthorized('设备令牌无效', 'link_unauthorized');
+
+    const previous = this.channels.get(deviceId);
+    if (previous) {
+      try {
+        previous.end();
+      } catch {
+        /* ignore */
+      }
+    }
+    initSse(res);
+    writeSse(res, 'hello', { deviceId, version: VERSION, serverTime: new Date().toISOString() });
+    this.channels.set(deviceId, res);
+    this.touch(deviceId);
+    this.logger?.info?.('设备已连接', { deviceId, name: this.links.get(deviceId)?.name });
+
+    const ping = setInterval(() => {
+      try {
+        res.write(`: ping ${Date.now()}\n\n`);
+      } catch {
+        /* ignore */
+      }
+    }, 15_000);
+    ping.unref?.();
+
+    const cleanup = () => {
+      clearInterval(ping);
+      if (this.channels.get(deviceId) === res) this.channels.delete(deviceId);
+      this.touch(deviceId);
+      this.save();
+    };
+    req.on('close', cleanup);
+    res.on('close', cleanup);
+    return true;
+  }
+
+  heartbeat(deviceId) {
+    this.touch(deviceId);
+    return { ok: true, serverTime: new Date().toISOString() };
+  }
+
+  /* ------------------------------ RPC ------------------------------ */
+
+  /**
+   * @param {string} target 设备 ID 或 `*`
+   */
+  async rpc(target, method = 'GET', path = '/api/health', body) {
+    if (target === '*') return this.broadcast(method, path);
+    if (target === this.serverId) return this.localFetch(path, method, body);
+    const channel = this.channels.get(target);
+    if (!channel) throw new N0tsError('目标设备当前不在线', { code: 'device_offline', status: 409 });
+
+    const id = randomId('rpc', 10);
+    const promise = new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pending.delete(id);
+        reject(new N0tsError('设备响应超时', { code: 'device_timeout', status: 504 }));
+      }, RPC_TIMEOUT_MS);
+      timer.unref?.();
+      this.pending.set(id, { resolve, reject, timer });
+    });
+
+    const sent = writeSse(channel, 'rpc', { id, method, path, body });
+    if (!sent) {
+      this.pending.delete(id);
+      throw new N0tsError('设备通道不可用', { code: 'device_offline', status: 409 });
+    }
+    return promise;
+  }
+
+  resolveRpc(id, result) {
+    const entry = this.pending.get(id);
+    if (!entry) return false;
+    clearTimeout(entry.timer);
+    this.pending.delete(id);
+    if (result?.ok === false || (typeof result?.status === 'number' && result.status >= 400)) {
+      entry.reject(
+        new N0tsError(result?.error?.message || result?.body?.error?.message || '设备调用失败', {
+          code: result?.error?.code || result?.body?.error?.code || 'device_error',
+          status: result?.status || 500,
+        }),
+      );
+    } else {
+      entry.resolve(result?.body ?? result);
+    }
+    return true;
+  }
+
+  async broadcast(method, path) {
+    const ids = [this.serverId, ...this.channels.keys()];
+    // 任务列表要的是「每台设备本机任务」，否则客户端会把广播再转发回服务器，形成递归。
+    const targetPath = path.startsWith('/api/tasks') ? `${path}${path.includes('?') ? '&' : '?'}local=1` : path;
+    const settled = await Promise.allSettled(ids.map((id) => this.rpc(id, method, targetPath)));
+    const responses = settled.filter((item) => item.status === 'fulfilled').map((item) => item.value);
+
+    if (path.startsWith('/api/tasks')) {
+      const tasks = [];
+      for (let index = 0; index < responses.length; index++) {
+        const response = responses[index];
+        const device = this.deviceInfo(ids[index]);
+        for (const task of response?.tasks || []) {
+          tasks.push({ ...task, deviceId: ids[index], deviceName: device.name, remote: ids[index] !== this.serverId });
+        }
+      }
+      tasks.sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
+      return { ok: true, tasks, devices: this.cluster().devices };
+    }
+    return { ok: true, responses };
+  }
+
+  /* ------------------------------ 集群信息 ------------------------------ */
+
+  deviceInfo(deviceId) {
+    if (deviceId === this.serverId) {
+      return {
+        ...(this.state.device(this.serverId) || {}),
+        id: this.serverId,
+        name: this.settings.device.name,
+        platform: this.settings.device.platform,
+        role: 'server',
+      };
+    }
+    const device = this.state.device(deviceId) || {};
+    const link = this.links.get(deviceId);
+    return {
+      ...device,
+      id: deviceId,
+      name: device.name || link?.name || deviceId,
+      role: device.role || 'device',
+    };
+  }
+
+  cluster() {
+    const known = new Set([this.serverId, ...this.links.keys(), ...this.state.devices().map((d) => d.id)]);
+    const devices = [...known].map((id) => {
+      const base = this.deviceInfo(id);
+      const lastSeen = id === this.serverId ? Date.now() : this.links.get(id)?.lastSeen;
+      return {
+        ...base,
+        online: this.isOnline(id),
+        lastSeen: lastSeen ? new Date(lastSeen).toISOString() : base.updatedAt || null,
+      };
+    });
+    devices.sort((a, b) => Number(b.role === 'server') - Number(a.role === 'server') || Number(b.online) - Number(a.online));
+    return { ok: true, devices };
+  }
+
+  close() {
+    for (const channel of this.channels.values()) {
+      try {
+        channel.end();
+      } catch {
+        /* ignore */
+      }
+    }
+    this.channels.clear();
+    for (const [id, entry] of this.pending) {
+      clearTimeout(entry.timer);
+      entry.reject(new N0tsError('服务器关闭', { code: 'server_closed', status: 503 }));
+      this.pending.delete(id);
+    }
+    this.save();
+  }
+}
+
+function hashToken(token) {
+  return createHash('sha256').update(`n0ts:link:v1:${token}`).digest('hex');
+}
+
+function parseJson(raw) {
+  if (!raw || !raw.length) return {};
+  try {
+    return JSON.parse(raw.toString('utf8'));
+  } catch {
+    throw new N0tsError('请求体不是合法 JSON', { code: 'invalid_json', status: 400 });
+  }
+}

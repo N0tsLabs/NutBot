@@ -25,6 +25,8 @@ export class PeerManager {
     this.blobs = options.blobs;
     this.logger = options.logger;
     this.syncConfig = { ...defaultSyncConfig(), ...(options.syncConfig || {}) };
+    /** @param {any} device */
+    this.syncFilter = options.syncFilter || (() => true);
     this.events = new EventEmitter();
 
     /** @type {Map<string, number>} 每个 peer 已拉取到的「对方 seq」 */
@@ -95,7 +97,7 @@ export class PeerManager {
   }
 
   peerList() {
-    return this.peers().filter((peer) => !peer.self);
+    return this.peers().filter((peer) => !peer.self && this.syncFilter(peer));
   }
 
   findPeer(id) {

@@ -46,6 +46,7 @@ export function n0tsPaths(home = resolveHomeDir()) {
     snapshot: join(dataDir, 'memory.snapshot.json'),
     tasks: join(dataDir, 'tasks.jsonl'),
     audit: join(dataDir, 'audit.jsonl'),
+    links: join(dataDir, 'links.json'),
     blobsDir: join(dataDir, 'blobs'),
     logsDir: join(home, 'logs'),
   };
@@ -120,6 +121,8 @@ export function createLocalSettings(options = {}) {
   const info = platformInfo();
   return {
     version: HARNESS_FILE_VERSION,
+    /** peer = 局域网直连；server = 中心服务器；client = 连接到服务器 */
+    mode: options.mode || 'peer',
     harnessId: randomId('hs', 10),
     key: randomToken(32),
     createdAt: new Date().toISOString(),
@@ -134,6 +137,13 @@ export function createLocalSettings(options = {}) {
       host: options.host || '0.0.0.0',
       advertiseHost: options.advertiseHost || '',
     },
+    publicUrl: options.publicUrl || '',
+    serverUrl: options.serverUrl || '',
+    serverToken: options.serverToken || '',
+    serverName: options.serverName || '',
+    serverId: options.serverId || '',
+    joinSalt: options.joinSalt || '',
+    joinKey: options.joinKey || '',
     uiToken: randomToken(24),
   };
 }

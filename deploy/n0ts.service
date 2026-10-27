@@ -1,0 +1,48 @@
+# 用 systemd 运行坚果助手服务器
+#
+# 1) 安装到 /opt/n0ts（把仓库拷过去即可，运行时零依赖）
+#    sudo useradd --system --home /var/lib/n0ts --shell /usr/sbin/nologin n0ts
+#    sudo mkdir -p /opt/n0ts /var/lib/n0ts
+#    sudo cp -r ./* /opt/n0ts/
+#    sudo chown -R n0ts:n0ts /opt/n0ts /var/lib/n0ts
+#
+# 2) 首次设置密码（交互式，不会留在 shell history 里时更安全）：
+#    sudo -u n0ts N0TS_HOME=/var/lib/n0ts node /opt/n0ts/bin/n0ts.js server \
+#      --password '你的长密码' --public-url 'https://bot.example.com' --port 17890
+#    看到「服务器已启动」后 Ctrl+C 退出。
+#
+# 3) 安装并启动：
+#    sudo cp deploy/n0ts.service /etc/systemd/system/
+#    sudo systemctl daemon-reload
+#    sudo systemctl enable --now n0ts
+#    journalctl -u n0ts -f
+#
+# 4) 升级：覆盖 /opt/n0ts 后 sudo systemctl restart n0ts
+
+[Unit]
+Description=N0tsBot Harness Server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=n0ts
+Group=n0ts
+Environment=N0TS_HOME=/var/lib/n0ts
+Environment=N0TS_LOG_LEVEL=info
+# 可选：把密码/对外地址放在这里（权限 600）：
+# EnvironmentFile=-/etc/n0ts.env
+WorkingDirectory=/opt/n0ts
+ExecStart=/usr/bin/node /opt/n0ts/bin/n0ts.js server --host 0.0.0.0 --port 17890
+Restart=always
+RestartSec=3
+# 基础加固
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/n0ts
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target

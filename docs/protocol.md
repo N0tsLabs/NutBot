@@ -158,3 +158,50 @@ SSE 事件：`hello`、`task.updated`、`task.output`、`device.updated`、`stat
 ## 9. 版本
 
 `0.2` 为当前协议。op 结构只增不改；新增 kind 需要双方都能忽略未知值。
+
+## 10. 服务器模式
+
+服务器监听 `/join/*`（密码加入）与 `/link/*`（设备通道），并额外提供 `/peer/rpc`、`/peer/cluster`。
+
+### 10.1 密码加入
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/join/info` | `{serverId, name, salt, version}` |
+| POST | `/join/challenge` | `{deviceId}` → `{challengeId, nonce, expiresAt}` |
+| POST | `/join/complete` | `{challengeId, device, proof, publicKey}` → 加密凭据 + 设备令牌 |
+
+证明：
+
+```
+joinKey = scrypt(password, salt, 32)
+proof   = HMAC-SHA256(joinKey, "n0ts-join-v1\n<serverId>\n<nonce>\n<deviceId>")
+```
+
+返回的 `payload` 用 `HKDF-SHA256(ECDH(shared), salt=joinKey, info="n0ts-join-enc")` 派生的
+AES-256-GCM 密钥加密，内含 `harnessId` / `harnessKey` / `name`。密码本身不传输、不落盘。
+
+### 10.2 设备通道
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/link/stream` | SSE 长连接，`Authorization: Bearer <设备令牌>` |
+| POST | `/link/heartbeat` | 心跳 |
+| POST | `/link/rpc-result` | 回传中继调用结果 |
+
+服务器事件：`hello`、`rpc {id, method, path, body}`。
+设备收到 `rpc` 后调用自己的 `/api/*`，把结果 POST 回 `/link/rpc-result`。
+
+### 10.3 中继
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/peer/cluster` | 名册 + 在线状态（签名） |
+| POST | `/peer/rpc` | `{target, method, path, body}`，`target` 为设备 ID 或 `*`（签名） |
+
+- `target` = 服务器自己 → 直接调用本机 API；
+- `target` = 某台在线设备 → 经通道转发，15 秒超时；
+- `target` = `*` 且 path 是 `/api/tasks...` → 并行问每台设备（自动附加 `local=1`，避免递归），合并任务列表。
+
+客户端的所有跨设备操作（建任务、查详情、取消、批准、设备列表）都走这两个接口。
+
