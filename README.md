@@ -134,6 +134,7 @@ n0ts doctor
 | `profile/* fact/* journal/*` | 长期记忆 | LWW / append 列表 |
 
 长期记忆与主动交互的完整设计（分层、抽取、整理、主动唤醒）见 [docs/memory.md](docs/memory.md)。
+对话优先的整体架构（协调者/设备、会话模型、工具协议、语音）见 [docs/assistant.md](docs/assistant.md)。
 
 - 每条操作带 **HLC**（物理毫秒 + 逻辑计数 + 设备 ID），物理时钟回拨也不会乱序。
 - 标量 key 用 last-write-wins；列表 key 按 HLC 排序、按 op id 去重 —— 两台设备离线各写各的日记，合并后两条都在。
