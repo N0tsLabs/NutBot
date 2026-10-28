@@ -172,14 +172,16 @@ L0 身份 + L1 人格                       （固定，约 300–800 字）
 
 ## 8. 首次使用引导
 
-创建 Harness 时问四个问题（都可之后改）：
+引导是一次一个问题，依次走完（都可之后改）：
 
-1. 助手叫什么（`harness/profile.name`）；
-2. 你怎么称呼自己（`identity/profile.userName`）；
-3. 它的性格（四选一预设 → `harness/persona.tone/boundaries`）；
-4. 是否允许主动找你（默认开，`proactive/config.enabled`）。
+1. 使用方式：创建 / 配对加入 / 连接服务器；
+2. 助手叫什么（`harness/profile.name`）；
+3. 你怎么称呼自己（`identity/profile.userName`）；
+4. 它的性格（四选一预设 → `harness/persona.tone/boundaries`）；
+5. 是否允许主动找你（默认开，`proactive/config.enabled`）；
+6. 接入模型：选供应商、填 Key、测试连接（可跳过；写入 `config/models`）。
 
-这些答案全部进 op log，所以第二台设备加入时看到的是同一个助手、同一个称呼。
+这些答案全部进 op log，所以第二台设备加入时看到的是同一个助手、同一个称呼、同一个模型。
 
 ---
 

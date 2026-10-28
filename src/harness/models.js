@@ -54,13 +54,9 @@ export async function loadCatalog(options = {}) {
     void refreshCatalog({ cacheFile, logger, fetchImpl }).catch(() => {});
     result = { catalog: cached, source: 'cache-stale' };
   } else if (allowRefresh && cacheFile) {
-    try {
-      const fresh = await refreshCatalog({ cacheFile, logger, fetchImpl });
-      result = { catalog: fresh, source: 'network' };
-    } catch (err) {
-      logger?.warn?.('拉取 models.dev 失败，使用内置目录', { error: err.message });
-      result = { catalog: BUNDLED, source: 'bundled' };
-    }
+    // 首次没有缓存时先用内置目录，后台再刷新，避免引导页等网络。
+    void refreshCatalog({ cacheFile, logger, fetchImpl }).catch(() => {});
+    result = { catalog: BUNDLED, source: 'bundled' };
   } else {
     result = { catalog: BUNDLED, source: 'bundled' };
   }

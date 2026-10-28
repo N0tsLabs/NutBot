@@ -156,7 +156,7 @@ async function boot() {
   if (window.n0tsDesktop?.token) state.token = window.n0tsDesktop.token;
 
   if (!state.bootstrap.initialized) {
-    showOnboarding();
+    showWizard();
     return;
   }
   if (!state.token) {
@@ -180,16 +180,21 @@ function storeToken(token) {
   if (!window.n0tsDesktop) localStorage.setItem('n0ts.token', token);
 }
 
-function showOnboarding() {
+function showWizard(mode = null) {
   $('#boot').classList.add('hidden');
   $('#login').classList.add('hidden');
   $('#app').classList.add('hidden');
-  $('#onboarding').classList.remove('hidden');
+  $('#wizard').classList.remove('hidden');
+  if (!wizard.mode || mode) {
+    wizard.mode = mode || null;
+    wizard.step = 0;
+  }
+  renderWizard();
 }
 
 function showLogin() {
   $('#boot').classList.add('hidden');
-  $('#onboarding').classList.add('hidden');
+  $('#wizard').classList.add('hidden');
   $('#app').classList.add('hidden');
   $('#login').classList.remove('hidden');
   setTimeout(() => $('#token-input')?.focus(), 40);
@@ -197,7 +202,7 @@ function showLogin() {
 
 function showApp() {
   $('#boot').classList.add('hidden');
-  $('#onboarding').classList.add('hidden');
+  $('#wizard').classList.add('hidden');
   $('#login').classList.add('hidden');
   $('#app').classList.remove('hidden');
 }
@@ -1622,9 +1627,467 @@ function openServerJoin() {
   serverUrl.focus();
 }
 
-$('#choose-create').addEventListener('click', openCreateHarness);
-$('#choose-join').addEventListener('click', openJoin);
-$('#choose-server').addEventListener('click', openServerJoin);
+/* ------------------------------- 首次引导 ------------------------------- */
+
+const wizard = {
+  mode: null,
+  step: 0,
+  busy: false,
+  timer: null,
+  providers: null,
+  providerQuery: '',
+  providerModels: [],
+  selectedProvider: null,
+  customMode: false,
+  data: {
+    name: '坚果',
+    userName: '',
+    persona: 'concise',
+    proactive: true,
+    deviceName: '',
+    model: { providerId: '', providerName: '', apiKey: '', model: '', baseURL: '', kind: 'openai', custom: false },
+    join: { endpoint: '', code: '', pairing: '' },
+    server: { url: '', password: '' },
+  },
+};
+
+const WIZARD_STEPS = {
+  create: [
+    ['name', '先给它起个名字', '以后它会用这个名字介绍自己。'],
+    ['nickname', '它该怎么称呼你？', '这个昵称会随 Harness 同步到所有设备。'],
+    ['persona', '你希望它是什么性格？', '之后可以随时在设置里修改。'],
+    ['proactive', '要不要让它主动找你？', '默认开启，会遵守静默时段和每日上限。'],
+    ['model', '接入一个模型', '选供应商、填 API Key；也可以先跳过。'],
+    ['confirm', '准备就绪', '确认一下，马上开始。'],
+  ],
+  join: [
+    ['discover', '找到另一台电脑', '同一局域网会自动发现；也可以手动填地址。'],
+    ['code', '输入配对码', '在另一台电脑的「设备 → 配对一台新电脑」里生成。'],
+    ['confirm', '准备加入', '确认后拉取人格、记忆与配置。'],
+  ],
+  server: [
+    ['address', '服务器地址', '例如 http://1.2.3.4:17890 或 https://bot.example.com'],
+    ['password', '服务器密码', '服务器第一次启动时设置的那个。'],
+    ['confirm', '准备连接', '确认后从服务器拉取整个 Harness。'],
+  ],
+};
+
+function renderWizard() {
+  const card = $('#wizard-card');
+  if (!card) return;
+  clearInterval(wizard.timer);
+  wizard.timer = null;
+
+  if (!wizard.mode) {
+    card.replaceChildren(modeStep());
+    return;
+  }
+
+  const steps = WIZARD_STEPS[wizard.mode];
+  const current = steps[wizard.step];
+  const progress = h('div', { class: 'wizard-progress' },
+    steps.map((_, index) => h('i', { class: index < wizard.step ? 'done' : index === wizard.step ? 'active' : '' })),
+  );
+  const body = wizardBody(current[0]);
+
+  const back = h('button', {
+    class: 'ghost',
+    onclick: () => {
+      if (wizard.step === 0) {
+        wizard.mode = null;
+        wizard.step = 0;
+      } else {
+        wizard.step -= 1;
+      }
+      renderWizard();
+    },
+  }, wizard.step === 0 ? '返回' : '上一步');
+
+  const isLast = wizard.step === steps.length - 1;
+  const next = h('button', {
+    class: 'primary',
+    disabled: wizard.busy,
+    onclick: () => wizardNext(false),
+  }, isLast ? '完成' : '下一步');
+
+  const actions = h('div', { class: 'wizard-actions' }, back, h('span', { class: 'spacer' }));
+  if (current[0] === 'model') {
+    actions.append(h('button', { class: 'ghost', onclick: () => { wizard.data.model.apiKey = ''; wizardNext(true); } }, '稍后配置'));
+  }
+  actions.append(next);
+
+  card.replaceChildren(progress, h('h1', { class: 'wizard-title' }, current[1]), h('p', { class: 'wizard-sub' }, current[2]), h('div', { class: 'wizard-body' }, body), actions);
+
+  if (current[0] === 'model') {
+    ensureProviders().catch((err) => toast(err.message, true));
+  }
+  if (current[0] === 'discover') startDiscoverPolling();
+}
+
+function modeStep() {
+  const choice = (icon, title, desc, mode) =>
+    h('button', { type: 'button', onclick: () => { wizard.mode = mode; wizard.step = 0; renderWizard(); } },
+      h('span', { class: 'choice-icon' }, icon),
+      h('strong', {}, title),
+      h('span', {}, desc),
+    );
+
+  return h('div', { class: 'wizard-body' },
+    h('div', { class: 'row', style: 'gap:12px;margin-bottom:4px' },
+      h('span', { style: 'font-size:34px' }, '🥜'),
+      h('div', {},
+        h('h1', { class: 'wizard-title', style: 'font-size:24px' }, '坚果助手'),
+        h('p', { class: 'wizard-sub', style: 'margin-top:4px' }, '一个 Harness，所有电脑。先决定这台设备怎么开始。'),
+      ),
+    ),
+    h('div', { class: 'wizard-choice' },
+      choice('✦', '创建新 Harness', '第一次使用，设置名字、性格和模型。', 'create'),
+      choice('⇄', '配对加入', '另一台电脑已在用，自动发现并配对。', 'join'),
+      choice('☁', '连接服务器', '填地址和密码，接入设备集群。', 'server'),
+    ),
+    h('p', { class: 'muted small' }, '加入之后，人格、配置、记忆、技能、定时任务在每台电脑上都是同一份。'),
+  );
+}
+
+function wizardBody(id) {
+  if (id === 'name') {
+    const input = h('input', { value: wizard.data.name, placeholder: '比如：坚果、小助手、Jarvis', oninput: (event) => { wizard.data.name = event.target.value; } });
+    setTimeout(() => input.focus(), 30);
+    return [h('div', { class: 'field' }, h('span', {}, '助手名字'), input)];
+  }
+
+  if (id === 'nickname') {
+    const input = h('input', { value: wizard.data.userName, placeholder: '它该怎么称呼你', oninput: (event) => { wizard.data.userName = event.target.value; } });
+    setTimeout(() => input.focus(), 30);
+    return [h('div', { class: 'field' }, h('span', {}, '你的昵称'), input), h('div', { class: 'hint-box' }, '之后可以在设置里改；所有设备看到的是同一个称呼。')];
+  }
+
+  if (id === 'persona') {
+    const cards = Object.entries(PERSONA_PRESETS).map(([key, value]) =>
+      h('button', {
+        type: 'button',
+        class: `radio-card${wizard.data.persona === key ? ' active' : ''}`,
+        onclick: () => { wizard.data.persona = key; renderWizard(); },
+      }, h('strong', {}, value.label), h('span', {}, value.tone)),
+    );
+    return [h('div', { class: 'radio-cards' }, cards)];
+  }
+
+  if (id === 'proactive') {
+    const checked = wizard.data.proactive !== false;
+    const toggle = h('input', { type: 'checkbox', checked, onchange: (event) => { wizard.data.proactive = event.target.checked; } });
+    return [
+      h('label', { class: 'row', style: 'gap:10px;font-size:15px' }, toggle, h('span', {}, '允许它主动找我（默认开启）')),
+      h('div', { class: 'hint-box' }, '主动消息会遵守静默时段（23:00–08:00）与每日上限；随时可以在设置里关闭。'),
+    ];
+  }
+
+  if (id === 'model') return modelStep();
+
+  if (id === 'discover') {
+    const endpoint = h('input', { id: 'wizard-endpoint', value: wizard.data.join.endpoint, placeholder: 'http://192.168.1.5:17890', oninput: (event) => { wizard.data.join.endpoint = event.target.value; } });
+    return [
+      h('div', { class: 'field' },
+        h('span', {}, '附近的设备（自动发现）'),
+        h('div', { id: 'wizard-nearby', class: 'nearby-list' }, h('div', { class: 'muted small' }, '正在搜索同一局域网的设备…')),
+      ),
+      h('div', { class: 'field' }, h('span', {}, '或者手动填写地址'), endpoint),
+      h('div', { class: 'hint-box' }, '需要另一台电脑已经创建好 Harness，并打开了「配对一台新电脑」生成配对码。'),
+    ];
+  }
+
+  if (id === 'code') {
+    const code = h('input', { value: wizard.data.join.code, placeholder: '例如 K7M2-9QXA', oninput: (event) => { wizard.data.join.code = event.target.value; } });
+    const device = h('input', { value: wizard.data.deviceName, placeholder: '这台电脑的名字（可选）', oninput: (event) => { wizard.data.deviceName = event.target.value; } });
+    const pairing = h('textarea', { rows: '2', placeholder: '（可选）粘贴完整配对信息，会自动覆盖地址和配对码', oninput: (event) => { wizard.data.join.pairing = event.target.value; } });
+    setTimeout(() => code.focus(), 30);
+    return [
+      h('div', { class: 'field' }, h('span', {}, `目标设备：${wizard.data.join.endpoint || '未选择'}`), code),
+      h('div', { class: 'field' }, h('span', {}, '这台电脑的名字'), device),
+      h('div', { class: 'field' }, h('span', {}, '或者粘贴配对信息'), pairing),
+    ];
+  }
+
+  if (id === 'address') {
+    const input = h('input', { value: wizard.data.server.url, placeholder: 'http://1.2.3.4:17890', oninput: (event) => { wizard.data.server.url = event.target.value; } });
+    setTimeout(() => input.focus(), 30);
+    return [h('div', { class: 'field' }, h('span', {}, '服务器地址'), input)];
+  }
+
+  if (id === 'password') {
+    const input = h('input', { type: 'password', value: wizard.data.server.password, placeholder: '服务器密码', oninput: (event) => { wizard.data.server.password = event.target.value; } });
+    setTimeout(() => input.focus(), 30);
+    return [h('div', { class: 'field' }, h('span', {}, '密码'), input), h('div', { class: 'hint-box' }, '密码只用于加入握手，不会明文保存或传输。')];
+  }
+
+  return [confirmStep()];
+}
+
+async function ensureProviders() {
+  if (wizard.providers) return;
+  if (wizard.loadingProviders) return wizard.loadingProviders;
+  wizard.loadingProviders = (async () => {
+    const data = await apiPublic('/api/setup/catalog?limit=300');
+    wizard.providers = data.providers || [];
+    if (!wizard.selectedProvider && !wizard.customMode) {
+      await selectProvider('deepseek').catch(() => {});
+      if (!wizard.selectedProvider && !wizard.customMode) renderWizard();
+    }
+  })();
+  try {
+    await wizard.loadingProviders;
+  } finally {
+    wizard.loadingProviders = null;
+  }
+}
+
+async function selectProvider(id) {
+  const data = await apiPublic(`/api/setup/catalog?provider=${encodeURIComponent(id)}`);
+  const provider = data.provider;
+  wizard.selectedProvider = provider;
+  wizard.customMode = false;
+  wizard.providerModels = provider.models || [];
+  const keepModel = wizard.data.model.providerId === provider.id ? wizard.data.model.model : '';
+  wizard.data.model = {
+    ...wizard.data.model,
+    providerId: provider.id,
+    providerName: provider.name,
+    baseURL: '',
+    kind: provider.kind || 'openai',
+    custom: false,
+    model: keepModel || provider.models?.[0]?.id || '',
+  };
+  renderWizard();
+}
+
+function modelStep() {
+  const search = h('input', { class: 'wizard-provider-search', placeholder: '搜索供应商，例如 deepseek / openai / claude', value: wizard.providerQuery });
+
+  const list = h('div', { class: 'wizard-providers' });
+  const renderList = () => {
+    if (!wizard.providers) {
+      list.replaceChildren(h('div', { class: 'muted small', style: 'padding:8px' }, '加载供应商目录…'));
+      return;
+    }
+    const query = wizard.providerQuery.trim().toLowerCase();
+    const items = wizard.providers
+      .filter((provider) => !query || provider.name.toLowerCase().includes(query) || provider.id.includes(query))
+      .slice(0, 12);
+    list.replaceChildren(
+      ...items.map((provider) =>
+        h('div', {
+          class: `wizard-provider${wizard.selectedProvider?.id === provider.id ? ' active' : ''}`,
+          onclick: () => { selectProvider(provider.id).catch((err) => toast(err.message, true)); },
+        },
+          h('span', {}, provider.name),
+          h('span', { class: 'meta' }, `${provider.modelCount} 个模型`),
+        ),
+      ),
+    );
+  };
+  search.addEventListener('input', () => { wizard.providerQuery = search.value; renderList(); });
+  if (!wizard.providers) ensureProviders().then(renderList).catch(() => renderList());
+  else renderList();
+
+  const parts = [h('div', { class: 'field' }, h('span', {}, '供应商'), search, list)];
+
+  if (wizard.customMode) {
+    const name = h('input', { value: wizard.data.model.providerName || '', placeholder: '供应商名称，例如公司网关', oninput: (event) => { wizard.data.model.providerName = event.target.value; } });
+    const base = h('input', { value: wizard.data.model.baseURL || '', placeholder: 'https://api.example.com/v1', oninput: (event) => { wizard.data.model.baseURL = event.target.value; } });
+    const modelId = h('input', { value: wizard.data.model.model || '', placeholder: '模型 ID，例如 llama3.1', oninput: (event) => { wizard.data.model.model = event.target.value; } });
+    parts.push(
+      h('div', { class: 'grid', style: 'grid-template-columns:1fr 1fr' },
+        h('div', { class: 'field' }, h('span', {}, '名称'), name),
+        h('div', { class: 'field' }, h('span', {}, '接口地址'), base),
+      ),
+      h('div', { class: 'field' }, h('span', {}, '模型 ID'), modelId),
+    );
+  } else if (wizard.selectedProvider) {
+    const models = wizard.providerModels;
+    const select = h('select', {
+      onchange: (event) => { wizard.data.model.model = event.target.value; },
+    }, models.map((model) => h('option', { value: model.id, selected: model.id === wizard.data.model.model }, `${model.name} · ${model.id}`)));
+    parts.push(h('div', { class: 'field' }, h('span', {}, '模型'), select));
+  }
+
+  const key = h('input', { type: 'password', value: wizard.data.model.apiKey || '', placeholder: '粘贴 API Key', oninput: (event) => { wizard.data.model.apiKey = event.target.value; } });
+  const status = h('span', { class: 'muted small' }, '');
+  const test = h('button', {
+    class: 'sm',
+    onclick: async () => {
+      if (!wizard.data.model.apiKey) return toast('先填 API Key', true);
+      status.textContent = '测试中…';
+      status.style.color = 'var(--text-dim)';
+      try {
+        const m = wizard.data.model;
+        const result = await apiPublic('/api/setup/test', {
+          method: 'POST',
+          body: { providerId: m.providerId, apiKey: m.apiKey, model: m.model, baseURL: m.baseURL, providerName: m.providerName, kind: m.kind, custom: m.custom },
+        });
+        status.textContent = `连接正常 · ${result.latencyMs}ms`;
+        status.style.color = 'var(--green)';
+      } catch (err) {
+        status.textContent = err.message;
+        status.style.color = 'var(--red)';
+      }
+    },
+  }, '测试连接');
+
+  parts.push(
+    h('div', { class: 'field' }, h('span', {}, 'API Key'), key),
+    h('div', { class: 'row' }, test, status,
+      h('span', { class: 'spacer' }),
+      h('button', { class: 'ghost sm', onclick: () => {
+        wizard.customMode = !wizard.customMode;
+        if (wizard.customMode) {
+          wizard.selectedProvider = null;
+          wizard.data.model = { ...wizard.data.model, providerId: `custom_${Date.now().toString(36)}`, providerName: '自定义', baseURL: '', custom: true, kind: 'openai', model: '' };
+        }
+        renderWizard();
+      } }, wizard.customMode ? '选择内置供应商' : '自定义地址'),
+    ),
+    h('div', { class: 'hint-box' }, 'Key 只会保存在你的 Harness 里；API 只返回掩码。可以先跳过，之后在「模型」页配置。'),
+  );
+
+  return parts;
+}
+
+function confirmStep() {
+  const preset = PERSONA_PRESETS[wizard.data.persona] || PERSONA_PRESETS.concise;
+  const model = wizard.data.model;
+  const rows = [['方式', wizard.mode === 'create' ? '创建新 Harness' : wizard.mode === 'join' ? '配对加入' : '连接服务器']];
+  if (wizard.mode === 'create') {
+    rows.push(['助手', wizard.data.name || '坚果'], ['称呼', wizard.data.userName || '未填写'], ['性格', preset.label], ['主动交互', wizard.data.proactive === false ? '关闭' : '开启']);
+    rows.push(['模型', model.apiKey && model.model ? `${model.providerName || model.providerId} / ${model.model}` : '稍后配置']);
+  } else if (wizard.mode === 'join') {
+    rows.push(['设备', wizard.data.join.endpoint || '未选择'], ['配对码', wizard.data.join.code ? '已填写' : '使用配对信息']);
+  } else {
+    rows.push(['服务器', wizard.data.server.url]);
+  }
+  return h('div', { class: 'wizard-summary' }, rows.map(([label, value]) => h('div', {}, h('span', {}, label), h('span', {}, value))));
+}
+
+async function startDiscoverPolling() {
+  const box = () => $('#wizard-nearby');
+  const refresh = async () => {
+    const target = box();
+    if (!target) return;
+    try {
+      const data = await apiPublic('/api/bootstrap');
+      const list = (data.nearby || []).filter((device) => device.mode !== 'client');
+      if (!list.length) {
+        target.replaceChildren(h('div', { class: 'muted small' }, '没有发现设备。确认另一台已打开、在同一局域网，并允许了防火墙。'));
+        return;
+      }
+      target.replaceChildren(
+        ...list.map((device) =>
+          h('div', { class: 'nearby-item' },
+            h('div', { style: 'flex:1;min-width:0' },
+              h('strong', {}, device.name),
+              h('div', { class: 'muted small' }, `${device.platform} · ${device.endpoint}`),
+            ),
+            h('button', {
+              class: 'sm',
+              onclick: () => {
+                wizard.data.join.endpoint = device.endpoint;
+                wizard.step += 1;
+                renderWizard();
+              },
+            }, '选择'),
+          ),
+        ),
+      );
+    } catch {
+      /* 忽略轮询错误 */
+    }
+  };
+  await refresh();
+  wizard.timer = setInterval(refresh, 3000);
+}
+
+function wizardNext(skip = false) {
+  if (wizard.busy) return;
+  const steps = WIZARD_STEPS[wizard.mode];
+  const current = steps[wizard.step][0];
+  const error = skip ? '' : validateWizardStep(current);
+  if (error) return toast(error, true);
+
+  if (wizard.step < steps.length - 1) {
+    wizard.step += 1;
+    renderWizard();
+    return;
+  }
+  void finishWizard();
+}
+
+function validateWizardStep(id) {
+  if (id === 'name' && !wizard.data.name.trim()) return '给助手起个名字';
+  if (id === 'discover' && !wizard.data.join.endpoint.trim() && !wizard.data.join.pairing.trim()) return '选择附近的设备，或填写地址';
+  if (id === 'code' && !wizard.data.join.code.trim() && !wizard.data.join.pairing.trim()) return '填写配对码或配对信息';
+  if (id === 'address' && !/^https?:\/\//i.test(wizard.data.server.url.trim())) return '地址需要以 http:// 或 https:// 开头';
+  if (id === 'password' && !wizard.data.server.password) return '填写服务器密码';
+  if (id === 'model' && wizard.data.model.apiKey && !wizard.data.model.model) return '选择一个模型，或清空 Key 跳过';
+  if (id === 'model' && !wizard.customMode && !wizard.selectedProvider) return '先选择一个供应商，或点「稍后配置」';
+  return '';
+}
+
+async function finishWizard() {
+  if (wizard.busy) return;
+  wizard.busy = true;
+  const preset = PERSONA_PRESETS[wizard.data.persona] || PERSONA_PRESETS.concise;
+  const model = wizard.data.model;
+  try {
+    let result;
+    if (wizard.mode === 'create') {
+      result = await apiPublic('/api/harness/init', {
+        method: 'POST',
+        body: {
+          name: wizard.data.name.trim() || '坚果',
+          userName: wizard.data.userName.trim(),
+          deviceName: wizard.data.deviceName.trim(),
+          persona: { tone: preset.tone, boundaries: preset.boundaries },
+          proactive: { enabled: wizard.data.proactive !== false },
+          model: model.apiKey && model.model
+            ? {
+                providerId: model.providerId,
+                providerName: model.providerName,
+                apiKey: model.apiKey,
+                model: model.model,
+                baseURL: model.baseURL,
+                kind: model.kind,
+                custom: model.custom,
+                models: wizard.providerModels,
+              }
+            : undefined,
+        },
+      });
+    } else if (wizard.mode === 'join') {
+      result = await apiPublic('/api/pair/join', {
+        method: 'POST',
+        body: {
+          pairing: wizard.data.join.pairing.trim(),
+          endpoint: wizard.data.join.endpoint.trim(),
+          code: wizard.data.join.code.trim(),
+          deviceName: wizard.data.deviceName.trim(),
+        },
+      });
+    } else {
+      result = await apiPublic('/api/server/join', {
+        method: 'POST',
+        body: { serverUrl: wizard.data.server.url.trim(), password: wizard.data.server.password, deviceName: wizard.data.deviceName.trim() },
+      });
+    }
+    clearInterval(wizard.timer);
+    storeToken(result.uiToken);
+    toast('配置完成');
+    wizard.busy = false;
+    await boot();
+  } catch (err) {
+    wizard.busy = false;
+    toast(err.message, true);
+    renderWizard();
+  }
+}
 
 window.addEventListener('hashchange', () => {
   const route = location.hash.slice(1) || 'assistant';
@@ -1634,14 +2097,13 @@ window.addEventListener('hashchange', () => {
 window.n0tsDesktop?.onPairLink?.((link) => {
   try {
     const url = new URL(link);
-    const pairing = JSON.stringify({ endpoint: url.searchParams.get('endpoint'), code: url.searchParams.get('code') });
-    if (!state.bootstrap?.initialized) {
-      openJoin();
-      setTimeout(() => {
-        const area = document.querySelector('#modal-root textarea');
-        if (area) area.value = pairing;
-      }, 60);
-    }
+    if (state.bootstrap?.initialized) return;
+    wizard.data.join.endpoint = url.searchParams.get('endpoint') || '';
+    wizard.data.join.code = url.searchParams.get('code') || '';
+    wizard.data.join.pairing = '';
+    showWizard('join');
+    wizard.step = 1;
+    renderWizard();
   } catch {
     /* ignore */
   }

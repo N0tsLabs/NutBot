@@ -147,6 +147,26 @@ export class HarnessCore {
     if (options.proactive && typeof options.proactive === 'object') {
       this.state.updateProactive(options.proactive);
     }
+    // 首次引导里选的模型：直接写进共享状态，后续所有设备共用。
+    if (options.model?.providerId && options.model?.apiKey && options.model?.model) {
+      const model = options.model;
+      const provider = {
+        name: String(model.providerName || model.providerId).slice(0, 80),
+        baseURL: String(model.baseURL || '').replace(/\/+$/, ''),
+        kind: model.kind || 'openai',
+        apiKey: String(model.apiKey).slice(0, 400),
+        custom: Boolean(model.custom),
+        models:
+          Array.isArray(model.models) && model.models.length
+            ? model.models.slice(0, 200).map((item) => ({ id: String(item.id), name: String(item.name || item.id) }))
+            : [{ id: String(model.model), name: String(model.model) }],
+        updatedAt: new Date().toISOString(),
+      };
+      this.state.setModels({
+        default: { provider: String(model.providerId), model: String(model.model) },
+        providers: { [String(model.providerId)]: provider },
+      });
+    }
     this.kick();
     return this.snapshot();
   }

@@ -42,6 +42,8 @@ export function createApi(core) {
     ['POST', '/api/harness/init', 'init', initHarness],
     ['POST', '/api/pair/join', 'init', joinHarnessHandler],
     ['POST', '/api/server/join', 'init', joinServerHandler],
+    ['GET', '/api/setup/catalog', 'public', setupCatalog],
+    ['POST', '/api/setup/test', 'public', setupTest],
 
     ['GET', '/api/harness', 'admin', getHarness],
     ['PUT', '/api/harness', 'admin', updateHarness],
@@ -172,8 +174,81 @@ async function initHarness({ core, body }) {
     userName: body?.userName ? String(body.userName).slice(0, 40) : '',
     persona: body?.persona,
     proactive: body?.proactive,
+    model: body?.model,
   });
   return { ok: true, ...snapshot, uiToken: core.settings.uiToken };
+}
+
+/** 首次引导：还没初始化时也能查目录、测 Key。 */
+async function setupCatalog({ core, url }) {
+  if (core.initialized) throw badRequest('已经初始化，请在「模型」页配置');
+  const { catalog } = await catalogFor(core);
+  const providerId = url.searchParams.get('provider');
+  if (providerId) {
+    const provider = catalog.providers.find((item) => item.id === providerId);
+    if (!provider) throw notFound('供应商不存在');
+    return {
+      ok: true,
+      provider: {
+        id: provider.id,
+        name: provider.name,
+        api: provider.api || '',
+        kind: providerKind(provider),
+        models: (provider.models || []).slice(0, 300),
+      },
+    };
+  }
+  const query = String(url.searchParams.get('q') || '').trim().toLowerCase();
+  const limit = Math.min(300, Number(url.searchParams.get('limit')) || (query ? 40 : 24));
+  const merged = mergeProviders(catalog, { providers: {} });
+  const providers = query
+    ? merged.filter(
+        (provider) =>
+          provider.id.toLowerCase().includes(query) ||
+          provider.name.toLowerCase().includes(query) ||
+          (provider.models || []).some((model) => model.id.toLowerCase().includes(query)),
+      )
+    : [
+        ...POPULAR_PROVIDERS.map((id) => merged.find((provider) => provider.id === id)).filter(Boolean),
+        ...merged.filter((provider) => !POPULAR_PROVIDERS.includes(provider.id)),
+      ];
+  return {
+    ok: true,
+    total: providers.length,
+    providers: providers.slice(0, limit).map((provider) => ({
+      id: provider.id,
+      name: provider.name,
+      kind: providerKind(provider),
+      modelCount: (provider.models || []).length,
+    })),
+  };
+}
+
+async function setupTest({ core, body }) {
+  if (core.initialized) throw badRequest('已经初始化，请在「模型」页测试');
+  const { catalog } = await catalogFor(core);
+  const providerId = String(body?.providerId || '').trim();
+  const apiKey = String(body?.apiKey || '').trim();
+  if (!apiKey) throw badRequest('请先填写 API Key');
+  const model = String(body?.model || '').trim();
+  if (!model) throw badRequest('请选择模型');
+
+  let provider;
+  if (providerId && providerId !== 'custom') {
+    const found = catalog.providers.find((item) => item.id === providerId);
+    if (!found) throw notFound('供应商不存在');
+    provider = { ...found, api: body?.baseURL || found.api };
+  } else {
+    provider = {
+      id: 'custom',
+      name: body?.providerName || '自定义',
+      api: String(body?.baseURL || ''),
+      kind: body?.kind || 'openai',
+      models: [{ id: model, name: model }],
+    };
+  }
+  const result = await testProvider({ provider, apiKey, baseURL: body?.baseURL || undefined, model });
+  return { ok: true, ...result };
 }
 
 async function joinHarnessHandler({ core, body }) {

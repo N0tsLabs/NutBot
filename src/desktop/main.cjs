@@ -23,6 +23,8 @@ let pairLink = null;
 
 // 中文产品名统一为「坚果助手」；N0tsBot 只保留在包名、仓库、appId 等英文标识里。
 app.setName('坚果助手');
+// 桌面应用不需要默认的 File/Edit/View/Window 菜单栏。
+Menu.setApplicationMenu(null);
 app.disableHardwareAcceleration();
 
 const gotLock = app.requestSingleInstanceLock();
@@ -146,6 +148,7 @@ function createWindow() {
     title: '坚果助手',
     icon: iconPath(),
     show: false,
+    autoHideMenuBar: true,
     webPreferences: {
       preload: join(__dirname, 'preload.cjs'),
       contextIsolation: true,

@@ -14,34 +14,8 @@
       <p>正在启动坚果助手…</p>
     </div>
 
-    <section id="onboarding" class="onboarding hidden">
-      <div class="onboarding-inner">
-        <div class="onboarding-head">
-          <div class="logo-lg">🥜</div>
-          <div>
-            <h1>坚果助手</h1>
-            <p class="muted">一个 Harness，所有电脑。先决定这台设备怎么开始。</p>
-          </div>
-        </div>
-        <div class="onboarding-grid">
-          <button class="choice" id="choose-create">
-            <span class="choice-icon">✦</span>
-            <strong>创建新 Harness</strong>
-            <span class="muted">第一次使用。设置助手的名字，之后可以配对其他电脑。</span>
-          </button>
-          <button class="choice" id="choose-join">
-            <span class="choice-icon">⇄</span>
-            <strong>配对加入</strong>
-            <span class="muted">同一局域网里的另一台电脑已经在用了。粘贴那台电脑上的配对信息。</span>
-          </button>
-          <button class="choice" id="choose-server">
-            <span class="choice-icon">☁</span>
-            <strong>连接服务器</strong>
-            <span class="muted">你已经在一台常开的机器上运行了坚果助手服务器。填写地址和密码。</span>
-          </button>
-        </div>
-        <p class="muted small">加入之后，人格、配置、记忆、技能、定时任务在每台电脑上都是同一份。</p>
-      </div>
+    <section id="wizard" class="wizard hidden">
+      <div id="wizard-card" class="wizard-card"></div>
     </section>
 
     <div id="login" class="login hidden">
