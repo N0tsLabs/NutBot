@@ -93,6 +93,7 @@ export function createApi(core) {
     ['POST', '/api/device/exec', 'admin', deviceExec],
     ['GET', '/api/voice/status', 'admin', voiceStatus],
     ['PUT', '/api/voice/config', 'admin', updateVoiceConfig],
+    ['POST', '/api/voice/arm', 'admin', armVoice],
     ['GET', '/api/models/catalog', 'admin', modelCatalog],
     ['PUT', '/api/models', 'admin', saveModelProvider],
     ['DELETE', '/api/models', 'admin', removeModelProvider],
@@ -749,6 +750,11 @@ function updateVoiceConfig({ core, body }) {
   if (core.state.voice().enabled) core.voice.restart();
   else core.voice.stop();
   return { ok: true, ...core.voice.status() };
+}
+
+function armVoice({ core }) {
+  assertInitialized(core);
+  return { ok: true, ...core.voice.arm(8) };
 }
 
 /* ------------------------------- 模型 ------------------------------- */

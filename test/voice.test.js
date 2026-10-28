@@ -40,6 +40,30 @@ test('唤醒词：唤醒词和命令在同一句', () => {
   assert.deepEqual(sent, ['打开浏览器']);
 });
 
+test('按键说话：不需要唤醒词，直接接收下一句', () => {
+  const sent = [];
+  const core = {
+    state: { voice: () => ({ enabled: true, wakeWord: '坚果', autoSpeak: false }) },
+    chat: { active: null, send: async ({ text }) => sent.push(text) },
+    events: { on() {}, off() {} },
+  };
+  const service = new VoiceService({ core });
+  service.child = { kill() {} };
+  assert.equal(service.arm(8).awaiting, true);
+  service.handleText('现在几点了');
+  assert.deepEqual(sent, ['现在几点了']);
+});
+
+test('按键说话：语音没开启时给出明确错误', () => {
+  const core = {
+    state: { voice: () => ({ enabled: false, wakeWord: '坚果', autoSpeak: false }) },
+    chat: { active: null, send: async () => {} },
+    events: { on() {}, off() {} },
+  };
+  const service = new VoiceService({ core });
+  assert.throws(() => service.arm(8), /开启语音/);
+});
+
 test('Windows 离线 TTS + 唤醒词语法能识别「坚果」', { skip: process.platform !== 'win32' }, () => {
   const dir = mkdtempSync(join(tmpdir(), 'n0ts-voice-'));
   const wav = join(dir, 'wake.wav');

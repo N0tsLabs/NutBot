@@ -11,6 +11,7 @@ import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { N0tsError } from '../core/errors.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const LISTEN_SCRIPT = join(__dirname, '..', 'voice', 'listen.ps1');
@@ -118,6 +119,23 @@ export class VoiceService {
   restart() {
     this.stop();
     return this.start();
+  }
+
+  /** 按键说话：不喊唤醒词，直接进入 8 秒指令窗口。 */
+  arm(seconds = 8) {
+    if (!this.supported) {
+      throw new N0tsError('当前系统不支持语音（仅 Windows）', { code: 'voice_unsupported', status: 400 });
+    }
+    const config = this.core.state.voice();
+    if (!config.enabled) {
+      throw new N0tsError('先在设置里开启语音，再使用按键说话', { code: 'voice_disabled', status: 400 });
+    }
+    if (!this.child) this.start();
+    if (!this.child) {
+      throw new N0tsError(this.lastError || '麦克风启动失败', { code: 'voice_no_mic', status: 500 });
+    }
+    this.awaitingUntil = Date.now() + Math.max(3, Math.min(30, Number(seconds) || 8)) * 1000;
+    return { ...this.status(), awaiting: true, until: new Date(this.awaitingUntil).toISOString() };
   }
 
   onData(chunk) {

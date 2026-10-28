@@ -529,6 +529,19 @@ const views = {
     const input = h('textarea', { id: 'chat-input', rows: '2', placeholder: '和坚果说点什么…' });
     const send = h('button', { id: 'chat-send', class: 'primary', onclick: () => sendChat() }, '发送');
     const stop = h('button', { id: 'chat-stop', class: 'ghost sm hidden', onclick: () => stopChat() }, '停止');
+    const mic = h('button', {
+      id: 'chat-mic',
+      class: 'ghost sm',
+      title: '按键说话（8 秒内说指令，不用喊唤醒词）',
+      onclick: async () => {
+        try {
+          await api('/api/voice/arm', { method: 'POST' });
+          toast('请说，8 秒内…');
+        } catch (err) {
+          toast(err.message, true);
+        }
+      },
+    }, '🎤 说话');
     const status = h('span', { id: 'chat-status', class: 'muted small' }, '');
 
     input.addEventListener('keydown', (event) => {
@@ -547,6 +560,7 @@ const views = {
           h('span', { class: 'muted small' }, `${state.bootstrap?.device?.name || '本机'} · 本机工具`),
           h('span', { class: 'spacer' }),
           status,
+          mic,
           stop,
           send,
         ),
