@@ -21,7 +21,7 @@ const ROUTES = [
 ];
 
 const PAGE_META = {
-  assistant: ['助手', '一句话交给它，在任意一台设备上执行'],
+  assistant: ['助手', '和它说一句话，它自己决定做什么'],
   devices: ['设备', '配对后的电脑共享同一个 Harness'],
   memory: ['记忆', '随 Harness 同步的长期记忆'],
   models: ['模型', '选择供应商、填入 Key，或完全自定义'],
@@ -43,6 +43,7 @@ const state = {
   openTask: null,
   es: null,
   modal: null,
+  chat: { messages: [], pending: false, runId: null, loaded: false },
 };
 
 const $ = (selector, root = document) => root.querySelector(selector);
@@ -284,6 +285,15 @@ function connectEvents() {
   source.addEventListener('schedule.updated', () => {
     if (state.route === 'automation') render({ silent: true });
   });
+  source.addEventListener('chat.event', (event) => {
+    const payload = JSON.parse(event.data);
+    if (payload.type === 'run.end') {
+      state.chat.pending = false;
+      state.chat.runId = null;
+      updateChatChrome();
+    }
+    if (['message', 'tool', 'run.end'].includes(payload.type)) scheduleChatRefresh();
+  });
   source.onerror = () => setConn(false, '重连中');
 }
 
@@ -333,79 +343,180 @@ async function render(options = {}) {
 
 /* --------------------------------- 视图 --------------------------------- */
 
+/* -------------------------------- 对话 -------------------------------- */
+
+let chatRefreshTimer = null;
+
+function scheduleChatRefresh() {
+  clearTimeout(chatRefreshTimer);
+  chatRefreshTimer = setTimeout(() => {
+    if (state.route === 'assistant') refreshChat().catch(() => {});
+  }, 150);
+}
+
+function fmtBytes(bytes) {
+  const size = Number(bytes) || 0;
+  if (size < 1024) return `${size} B`;
+  if (size < 1024 * 1024) return `${(size / 1024).toFixed(1)} KB`;
+  return `${(size / 1024 / 1024).toFixed(1)} MB`;
+}
+
+function chatMessageNode(message) {
+  const mine = message.role === 'user';
+  const error = message.kind === 'error';
+  return h('div', { class: `chat-msg ${mine ? 'user' : 'assistant'}` },
+    h('div', { class: `chat-bubble${error ? ' error' : ''}` },
+      h('div', { class: 'chat-text' }, message.text || ''),
+      h('div', { class: 'chat-meta' },
+        fmtTime(message.at),
+        message.model ? ` · ${message.model}` : '',
+      ),
+    ),
+  );
+}
+
+function toolMessageNode(message) {
+  const result = message.result || {};
+  const path = message.args?.path || '';
+  let body;
+  if (!message.ok) {
+    body = h('pre', { class: 'tool-pre' }, String(result.error || '执行失败'));
+  } else if (message.tool === 'list_dir') {
+    const entries = Array.isArray(result.entries) ? result.entries : [];
+    body = h('div', { class: 'tool-entries' },
+      entries.slice(0, 20).map((entry) =>
+        h('div', { class: 'tool-entry' },
+          h('span', {}, `${entry.type === 'dir' ? '📁' : '📄'} ${entry.name}`),
+          h('span', { class: 'muted small' }, entry.type === 'dir' ? '' : fmtBytes(entry.size)),
+        ),
+      ),
+      entries.length > 20 ? h('div', { class: 'muted small' }, `…还有 ${entries.length - 20} 项`) : null,
+    );
+  } else {
+    body = h('pre', { class: 'tool-pre' }, String(result.text || '').slice(0, 1000));
+  }
+
+  return h('div', { class: `tool-card${message.ok ? '' : ' err'}` },
+    h('div', { class: 'tool-head' },
+      h('span', { class: 'tool-icon' }, message.tool === 'read_file' ? '📄' : '📁'),
+      h('strong', {}, message.tool || 'tool'),
+      h('span', { class: 'muted small', style: 'flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis' }, path),
+      h('span', { class: `badge ${message.ok ? 'succeeded' : 'failed'}` }, message.ok ? '完成' : '失败'),
+    ),
+    body,
+  );
+}
+
+function chatNodes() {
+  if (!state.chat.messages.length) {
+    return [h('div', { class: 'chat-empty' },
+      h('span', { class: 'big' }, '◈'),
+      h('p', {}, '说一句话，比如「看看 D:\\project 里有什么」'),
+      h('p', { class: 'muted small' }, '它会自己决定是直接回答，还是先调用工具查看。'),
+    )];
+  }
+  const nodes = state.chat.messages.map((message) =>
+    message.role === 'tool' ? toolMessageNode(message) : chatMessageNode(message),
+  );
+  if (state.chat.pending) {
+    nodes.push(h('div', { class: 'chat-msg assistant' },
+      h('div', { class: 'chat-bubble typing' }, h('span', {}), h('span', {}), h('span', {})),
+    ));
+  }
+  return nodes;
+}
+
+function renderChatList() {
+  const list = $('#chat-list');
+  if (!list) return;
+  list.replaceChildren(...chatNodes());
+  list.scrollTop = list.scrollHeight;
+}
+
+function updateChatChrome() {
+  const stop = $('#chat-stop');
+  const send = $('#chat-send');
+  const status = $('#chat-status');
+  if (stop) stop.classList.toggle('hidden', !state.chat.pending);
+  if (send) send.disabled = state.chat.pending;
+  if (status) status.textContent = state.chat.pending ? '正在思考…' : '';
+}
+
+async function refreshChat() {
+  const data = await api('/api/chat/messages');
+  state.chat.messages = data.messages || [];
+  state.chat.loaded = true;
+  renderChatList();
+  updateChatChrome();
+}
+
+async function sendChat() {
+  const input = $('#chat-input');
+  if (!input || state.chat.pending) return;
+  const text = input.value.trim();
+  if (!text) return toast('说点什么', true);
+  state.chat.pending = true;
+  input.value = '';
+  updateChatChrome();
+  renderChatList();
+  try {
+    const result = await api('/api/chat/messages', { method: 'POST', body: { text } });
+    state.chat.runId = result.runId;
+    await refreshChat();
+  } catch (err) {
+    state.chat.pending = false;
+    state.chat.runId = null;
+    updateChatChrome();
+    renderChatList();
+    toast(err.message, true);
+  }
+}
+
+async function stopChat() {
+  try {
+    await api('/api/chat/stop', { method: 'POST' });
+  } catch (err) {
+    toast(err.message, true);
+  }
+}
+
 const views = {
   async assistant() {
-    await refreshDevices().catch(() => {});
     await refreshTasks().catch(() => {});
-    const self = state.bootstrap?.device;
-    const targets = [
-      { id: self?.id || '', name: `${self?.name || '本机'}（本机）`, online: true },
-      ...state.devices.filter((device) => !device.self),
-    ];
+    await refreshChat().catch(() => {});
+    const input = h('textarea', { id: 'chat-input', rows: '2', placeholder: '和坚果说点什么…' });
+    const send = h('button', { id: 'chat-send', class: 'primary', onclick: () => sendChat() }, '发送');
+    const stop = h('button', { id: 'chat-stop', class: 'ghost sm hidden', onclick: () => stopChat() }, '停止');
+    const status = h('span', { id: 'chat-status', class: 'muted small' }, '');
 
-    const input = h('textarea', { id: 'composer-input', placeholder: '让坚果在这台电脑上做什么？\n例如：把 D:\\报表.xlsx 复制到 D:\\备份' });
-    const executor = h('select', { id: 'composer-executor' }, [
-      h('option', { value: 'shell' }, '执行命令'),
-      h('option', { value: 'agent' }, '交给 agent'),
-    ]);
-    const target = h('select', { id: 'composer-target' }, targets.map((device) => h('option', { value: device.id }, `${device.name}${device.online ? '' : ' · 离线'}`)));
-    const advanced = h('button', { class: 'ghost sm', onclick: () => advancedBox.classList.toggle('hidden') }, '更多选项');
-    const cwd = h('input', { id: 'composer-cwd', placeholder: '工作目录（可选）' });
-    const skill = h('select', { id: 'composer-skill' }, [h('option', { value: '' }, '不使用技能'), ...state.skills.map((item) => h('option', { value: item.name }, item.name))]);
-    const timeout = h('input', { id: 'composer-timeout', type: 'number', min: '1', placeholder: '超时秒数' });
-    const advancedBox = h('div', { class: 'composer-advanced hidden' }, h('div', { class: 'field' }, h('span', {}, '工作目录'), cwd), h('div', { class: 'field' }, h('span', {}, '技能'), skill), h('div', { class: 'field' }, h('span', {}, '超时'), timeout));
-
-    const submit = async () => {
-      const text = input.value.trim();
-      if (!text) return toast('先写点什么', true);
-      const isAgent = executor.value === 'agent';
-      try {
-        const result = await api('/api/tasks', {
-          method: 'POST',
-          body: {
-            executor: executor.value,
-            command: isAgent ? undefined : text,
-            prompt: isAgent ? text : undefined,
-            deviceId: target.value || undefined,
-            cwd: cwd.value.trim() || undefined,
-            skill: skill.value || undefined,
-            timeoutSec: timeout.value ? Number(timeout.value) : undefined,
-          },
-        });
-        input.value = '';
-        toast(result.task.status === 'awaiting_approval' ? '已提交，等待批准' : '已提交');
-        await refreshTasks();
-        render({ silent: true });
-        openTask(result.task.id, result.task.deviceId, Boolean(result.task.remote));
-      } catch (err) {
-        toast(err.message, true);
-      }
-    };
     input.addEventListener('keydown', (event) => {
-      if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') submit();
+      if (event.key === 'Enter' && !event.shiftKey) {
+        event.preventDefault();
+        sendChat();
+      }
     });
+    setTimeout(() => input.focus(), 40);
 
-    return h(
-      'div',
-      {},
-      h(
-        'div',
-        { class: 'card composer' },
+    return h('div', { class: 'chat-wrap' },
+      h('div', { id: 'chat-list', class: 'chat-list' }, chatNodes()),
+      h('div', { class: 'chat-composer card' },
         input,
-        h('div', { class: 'composer-row' }, executor, target, advanced, h('span', { class: 'spacer' }), h('button', { class: 'primary', onclick: submit }, '交给坚果 ⌘↵')),
-        advancedBox,
-        h('div', { class: 'hint-box' }, '命中白名单的命令直接执行；其它会等你批准。切换目标设备，就在那台电脑上执行。'),
+        h('div', { class: 'composer-row' },
+          h('span', { class: 'muted small' }, `${state.bootstrap?.device?.name || '本机'} · 本机工具`),
+          h('span', { class: 'spacer' }),
+          status,
+          stop,
+          send,
+        ),
       ),
-      h(
-        'div',
-        { class: 'section-title' },
-        h('h2', {}, '最近任务'),
+      h('div', { class: 'section-title' },
+        h('h2', {}, '执行记录'),
         h('span', { class: 'spacer' }),
         h('button', { class: 'ghost sm', onclick: () => render() }, '刷新'),
       ),
       state.tasks.length
-        ? h('div', { class: 'card pad-none' }, taskTable(state.tasks))
-        : h('div', { class: 'card empty' }, h('span', { class: 'big' }, '◈'), '还没有任务。上面写一句话就能开始。'),
+        ? h('div', { class: 'card pad-none' }, taskTable(state.tasks.slice(0, 8)))
+        : h('div', { class: 'card empty', style: 'padding:22px' }, '对话里调用过的任务会出现在这里。'),
     );
   },
 

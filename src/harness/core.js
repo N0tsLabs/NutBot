@@ -22,6 +22,7 @@ import { NonceCache, PairCodeStore, joinHarness, peerRequest } from './pairing.j
 import { LinkServer } from './link-server.js';
 import { ServerLink } from './link-client.js';
 import { DiscoveryService } from './discovery.js';
+import { ChatService } from './chat.js';
 import { generateServerCredentials, joinWithPassword, deriveJoinKey } from './join.js';
 import { BlobStore } from '../memory/blobs.js';
 import { MemoryService } from '../memory/service.js';
@@ -63,6 +64,7 @@ export class HarnessCore {
     this.peerServer = null;
     this.blobs = null;
     this.audit = null;
+    this.chat = null;
     this.linkServer = null;
     this.serverLink = null;
     this.discovery = null;
@@ -287,6 +289,9 @@ export class HarnessCore {
       this.state.set('harness/profile', { name: String(options.name).slice(0, 40), createdAt: settings.createdAt });
     }
     this.state.ensure();
+
+    // 对话回合：模型 + 工具 + 线程。P0 只有本机只读工具。
+    this.chat = new ChatService({ core: this });
 
     this.blobs = new BlobStore({ dir: this.paths.blobsDir });
     this.tasks = new TaskService({
@@ -547,6 +552,7 @@ export class HarnessCore {
   }
 
   async close() {
+    this.chat?.stopAll();
     this.discovery?.stop();
     this.serverLink?.stop();
     this.linkServer?.close();

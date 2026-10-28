@@ -228,6 +228,13 @@ export async function chatCompletion(options) {
   const base = providerBaseUrl(provider, options.baseURL);
   const timeoutMs = options.timeoutMs || 120_000;
   const fetchImpl = options.fetchImpl || fetch;
+  const signal = options.signal
+    ? AbortSignal.any([AbortSignal.timeout(timeoutMs), options.signal])
+    : AbortSignal.timeout(timeoutMs);
+
+  if (options.tools?.length && kind !== 'openai') {
+    throw new N0tsError('当前供应商暂不支持工具调用，请换用 OpenAI 兼容的供应商', { code: 'tools_unsupported', status: 400 });
+  }
 
   if (kind === 'anthropic') {
     const body = {
@@ -241,7 +248,7 @@ export async function chatCompletion(options) {
       method: 'POST',
       headers: { ...authHeaders(kind, apiKey), 'content-type': 'application/json' },
       body: JSON.stringify(body),
-      signal: AbortSignal.timeout(timeoutMs),
+      signal,
     }, fetchImpl);
     if (!response.ok) throw explainError(response.status, data);
     const text = (data?.content || []).filter((item) => item.type === 'text').map((item) => item.text).join('');
@@ -265,7 +272,7 @@ export async function chatCompletion(options) {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify(body),
-      signal: AbortSignal.timeout(timeoutMs),
+      signal,
     }, fetchImpl);
     if (!response.ok) throw explainError(response.status, data);
     const text = (data?.candidates?.[0]?.content?.parts || []).map((part) => part.text || '').join('');
@@ -279,6 +286,12 @@ export async function chatCompletion(options) {
     stream: false,
     ...(options.maxTokens ? { max_tokens: options.maxTokens } : {}),
     ...(options.temperature !== undefined ? { temperature: options.temperature } : {}),
+    ...(options.tools?.length
+      ? {
+          tools: options.tools.map((tool) => ({ type: 'function', function: tool })),
+          tool_choice: options.toolChoice || 'auto',
+        }
+      : {}),
   };
   const attempts = /\/v\d+$/i.test(base)
     ? [`${base}/chat/completions`]
@@ -290,12 +303,21 @@ export async function chatCompletion(options) {
       method: 'POST',
       headers: { ...authHeaders(kind, apiKey), 'content-type': 'application/json' },
       body: JSON.stringify(payload),
-      signal: AbortSignal.timeout(timeoutMs),
+      signal,
     }, fetchImpl);
     if (response.ok) {
       const message = data?.choices?.[0]?.message || {};
+      const toolCalls = Array.isArray(message.tool_calls)
+        ? message.tool_calls.map((call) => ({
+            id: call.id || `call_${Math.random().toString(36).slice(2, 10)}`,
+            name: call.function?.name || '',
+            arguments: call.function?.arguments || '{}',
+          }))
+        : [];
       return {
         text: message.content || message.reasoning_content || '',
+        toolCalls,
+        raw: message,
         usage: data?.usage || null,
         model: data?.model || model,
         provider: provider.id,

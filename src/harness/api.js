@@ -86,7 +86,9 @@ export function createApi(core) {
 
     ['GET', '/api/audit', 'admin', listAudit],
     ['GET', '/api/models', 'admin', listModels],
-    ['GET', '/api/models/catalog', 'admin', modelCatalog],
+    ['GET', '/api/chat/messages', 'admin', chatMessages],
+    ['POST', '/api/chat/messages', 'admin', chatSend],
+    ['POST', '/api/chat/stop', 'admin', chatStop],    ['GET', '/api/models/catalog', 'admin', modelCatalog],
     ['PUT', '/api/models', 'admin', saveModelProvider],
     ['DELETE', '/api/models', 'admin', removeModelProvider],
     ['POST', '/api/models/test', 'admin', testModel],
@@ -668,6 +670,24 @@ function exportMcp({ core }) {
   return { ok: true, ...core.state.mcpClientConfig() };
 }
 
+/* ------------------------------- 对话 ------------------------------- */
+
+function chatMessages({ core }) {
+  assertInitialized(core);
+  return { ok: true, messages: core.chat.messages(80) };
+}
+
+async function chatSend({ core, body }) {
+  assertInitialized(core);
+  const result = await core.chat.send({ text: body?.text });
+  return { ok: true, runId: result.runId, message: result.userMessage };
+}
+
+function chatStop({ core }) {
+  assertInitialized(core);
+  return { ok: true, stopped: core.chat.stop() };
+}
+
 /* ------------------------------- 模型 ------------------------------- */
 
 const POPULAR_PROVIDERS = [
@@ -939,6 +959,7 @@ function events({ core, req, res }) {
     ['task.output', forward('task.output')],
     ['device.updated', forward('device.updated')],
     ['discovery.updated', forward('discovery.updated')],
+    ['chat.event', forward('chat.event')],
     ['state.updated', forward('state.updated')],
     ['schedule.updated', forward('schedule.updated')],
   ];
