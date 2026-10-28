@@ -23,6 +23,7 @@ import { LinkServer } from './link-server.js';
 import { ServerLink } from './link-client.js';
 import { DiscoveryService } from './discovery.js';
 import { ChatService } from './chat.js';
+import { createDeviceTools } from './device-tools.js';
 import { generateServerCredentials, joinWithPassword, deriveJoinKey } from './join.js';
 import { BlobStore } from '../memory/blobs.js';
 import { MemoryService } from '../memory/service.js';
@@ -65,6 +66,7 @@ export class HarnessCore {
     this.blobs = null;
     this.audit = null;
     this.chat = null;
+    this.deviceTools = null;
     this.linkServer = null;
     this.serverLink = null;
     this.discovery = null;
@@ -290,7 +292,10 @@ export class HarnessCore {
     }
     this.state.ensure();
 
-    // 对话回合：模型 + 工具 + 线程。P0 只有本机只读工具。
+    // 设备本地执行能力（读写文件、命令），供本机工具和 /api/device/exec 使用。
+    this.deviceTools = createDeviceTools({ core: this });
+
+    // 对话回合：模型 + 工具 + 线程。
     this.chat = new ChatService({ core: this });
 
     this.blobs = new BlobStore({ dir: this.paths.blobsDir });

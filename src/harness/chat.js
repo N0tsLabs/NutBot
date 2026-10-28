@@ -11,7 +11,8 @@
 import { randomId } from '../core/ids.js';
 import { badRequest, conflict, N0tsError } from '../core/errors.js';
 import { chatCompletion, loadCatalog, mergeProviders } from './models.js';
-import { createLocalTools, toolSchemas } from './tools.js';
+import { createAssistantTools } from './assistant-tools.js';
+import { toolSchemas } from './tools.js';
 
 const MAX_STEPS = 8;
 const MAX_TOOL_CHARS = 6000;
@@ -22,6 +23,18 @@ function clamp(text, max = MAX_TOOL_CHARS) {
   return value.length > max ? `${value.slice(0, max)}\n…（已截断）` : value;
 }
 
+function summarizeTool(name, result) {
+  if (!result || typeof result !== 'object') return '完成';
+  if (result.needsApproval) return '等待批准';
+  if (name === 'list_dir') return `列出 ${result.entries?.length || 0} 项`;
+  if (name === 'read_file') return `读取 ${result.bytes || 0} 字节`;
+  if (name === 'write_file') return `写入 ${result.bytes || 0} 字节`;
+  if (name === 'run') return result.timedOut ? '执行超时' : `命令退出码 ${result.code ?? '-'}`;
+  if (name === 'copy_file') return `复制 ${result.bytes || 0} 字节（${result.from} → ${result.to}）`;
+  if (name === 'list_devices') return `${result.devices?.length || 0} 台设备`;
+  return '完成';
+}
+
 export class ChatService {
   /**
    * @param {{ core: any, chatFn?: Function }} options
@@ -29,8 +42,10 @@ export class ChatService {
   constructor(options) {
     this.core = options.core;
     this.chatFn = options.chatFn || chatCompletion;
-    this.tools = createLocalTools({ core: this.core });
+    this.tools = createAssistantTools({ core: this.core });
     this.active = null;
+    this.pendingApprovals = new Map();
+    this.autoApprove = options.autoApprove ?? process.env.N0TS_CHAT_AUTO_APPROVE === '1';
     this.failed = false;
   }
 
@@ -104,7 +119,35 @@ export class ChatService {
   stop() {
     if (!this.active) return false;
     this.active.abort.abort();
+    for (const resolve of [...this.pendingApprovals.values()]) resolve(false);
+    this.pendingApprovals.clear();
     return true;
+  }
+
+  /** 用户对一次需要批准的工具调用做出决定。 */
+  approve(id, approved) {
+    const resolve = this.pendingApprovals.get(String(id));
+    if (!resolve) throw new N0tsError('这个批准已经失效', { code: 'approval_expired', status: 404 });
+    resolve(Boolean(approved));
+    return true;
+  }
+
+  requestApproval({ tool, args }) {
+    const id = randomId('apr', 10);
+    this.emit({ type: 'approval', id, tool, args });
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        this.pendingApprovals.delete(id);
+        this.emit({ type: 'approval.resolved', id, approved: false, reason: 'timeout' });
+        resolve(false);
+      }, 5 * 60 * 1000);
+      this.pendingApprovals.set(id, (approved) => {
+        clearTimeout(timer);
+        this.pendingApprovals.delete(id);
+        this.emit({ type: 'approval.resolved', id, approved });
+        resolve(approved);
+      });
+    });
   }
 
   stopAll() {
@@ -134,13 +177,27 @@ export class ChatService {
 
     const identity = this.core.state.identity();
     const device = this.core.settings.device;
+    let deviceLine = '';
+    try {
+      const cluster = await this.core.cluster();
+      const online = (cluster.devices || []).filter((item) => item.online !== false);
+      if (online.length) {
+        deviceLine = `可用设备：${online
+          .map((item) => `${item.name}${item.id === this.core.deviceId ? '（本机）' : ''}`)
+          .join('、')}。`;
+      }
+    } catch {
+      /* 集群信息拿不到时不影响对话 */
+    }
     const system = [
       this.core.state.personaPrompt(),
       '',
       `当前执行设备：${device.name}（${device.platform}），工作目录 ${process.cwd()}。`,
+      deviceLine,
       identity.userName ? `用户昵称：${identity.userName}。` : '',
-      '你可以调用工具查看本机文件。需要事实时先调用工具，不要编造文件内容。',
-      '回答简洁、直接；涉及路径时使用你实际读到的路径。',
+      '你可以调用工具查看和操作设备。需要事实时先调用工具，不要编造文件内容或命令输出。',
+      '需要操作其它电脑时，把工具的 device 参数设成对应设备名；不确定有哪些设备就先调用 list_devices。',
+      '写文件和执行命令会先让用户批准。回答简洁、直接；涉及路径时使用你实际读到的路径。',
     ]
       .filter(Boolean)
       .join('\n');
@@ -193,9 +250,14 @@ export class ChatService {
           const tool = this.tools[call.name];
           let result;
           let ok = true;
+          let approved = false;
           try {
             if (!tool) throw new N0tsError(`不认识这个工具：${call.name}`, { code: 'tool_unknown' });
-            result = await tool.run(args);
+            if (tool.approval) {
+              approved = this.autoApprove ? true : await this.requestApproval({ tool: call.name, args });
+              if (!approved) throw new N0tsError('用户拒绝了这次操作', { code: 'approval_denied', status: 403 });
+            }
+            result = await tool.run(args, { approved });
           } catch (err) {
             ok = false;
             result = { error: err.message };
@@ -211,11 +273,7 @@ export class ChatService {
             args,
             ok,
             result: safeResult,
-            text: ok
-              ? call.name === 'list_dir'
-                ? `列出 ${safeResult.entries?.length || 0} 项`
-                : `读取 ${safeResult.bytes || 0} 字节`
-              : safeResult.error,
+            text: ok ? summarizeTool(call.name, safeResult) : safeResult.error,
             at: new Date().toISOString(),
             runId,
             deviceId: this.core.deviceId,

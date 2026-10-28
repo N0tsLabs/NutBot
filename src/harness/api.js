@@ -88,7 +88,10 @@ export function createApi(core) {
     ['GET', '/api/models', 'admin', listModels],
     ['GET', '/api/chat/messages', 'admin', chatMessages],
     ['POST', '/api/chat/messages', 'admin', chatSend],
-    ['POST', '/api/chat/stop', 'admin', chatStop],    ['GET', '/api/models/catalog', 'admin', modelCatalog],
+    ['POST', '/api/chat/approve', 'admin', chatApprove],
+    ['POST', '/api/chat/stop', 'admin', chatStop],
+    ['POST', '/api/device/exec', 'admin', deviceExec],
+    ['GET', '/api/models/catalog', 'admin', modelCatalog],
     ['PUT', '/api/models', 'admin', saveModelProvider],
     ['DELETE', '/api/models', 'admin', removeModelProvider],
     ['POST', '/api/models/test', 'admin', testModel],
@@ -686,6 +689,23 @@ async function chatSend({ core, body }) {
 function chatStop({ core }) {
   assertInitialized(core);
   return { ok: true, stopped: core.chat.stop() };
+}
+
+function chatApprove({ core, body }) {
+  assertInitialized(core);
+  const id = String(body?.id || '');
+  if (!id) throw badRequest('缺少批准 ID');
+  core.chat.approve(id, Boolean(body?.approve));
+  return { ok: true };
+}
+
+async function deviceExec({ core, body }) {
+  assertInitialized(core);
+  const tool = String(body?.tool || '');
+  const handler = core.deviceTools?.[tool];
+  if (!handler) throw badRequest(`未知的设备工具：${tool || '(空)'}`);
+  const result = await handler.run(body?.args || {}, { approved: Boolean(body?.approved) });
+  return { ok: true, result };
 }
 
 /* ------------------------------- 模型 ------------------------------- */

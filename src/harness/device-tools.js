@@ -1,0 +1,175 @@
+/**
+ * 设备本地工具：读写文件、执行命令。
+ *
+ * 这些函数只在「目标设备」上运行。协调者通过 /api/device/exec 调用，
+ * 是否批准由协调者那边先问用户；设备这里仍然执行自己的策略（黑名单不可绕过）。
+ */
+import { spawn } from 'node:child_process';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { dirname, isAbsolute, resolve } from 'node:path';
+import { N0tsError } from '../core/errors.js';
+import { compilePolicy, evaluatePolicy } from '../core/policy.js';
+import { createLocalTools } from './tools.js';
+
+const MAX_WRITE_BYTES = 256 * 1024;
+const MAX_OUTPUT = 64 * 1024;
+
+const SENSITIVE = [
+  /(^|[\\/])\.ssh([\\/]|$)/i,
+  /(^|[\\/])\.aws([\\/]|$)/i,
+  /(^|[\\/])\.gnupg([\\/]|$)/i,
+  /(^|[\\/])\.n0ts([\\/]|$)/i,
+  /(^|[\\/])harness\.json$/i,
+  /memory\.ops\.jsonl$/i,
+  /(^|[\\/])\.env(\..*)?$/i,
+  /id_rsa|id_ed25519|credentials/i,
+];
+
+function assertWritable(target) {
+  const absolute = resolve(target);
+  if (SENSITIVE.some((pattern) => pattern.test(absolute))) {
+    throw new N0tsError('这个路径包含敏感信息，不允许写入', { code: 'tool_denied', status: 403 });
+  }
+  return absolute;
+}
+
+function clamp(text) {
+  return text.length > MAX_OUTPUT ? `${text.slice(0, MAX_OUTPUT)}\n…（输出已截断）` : text;
+}
+
+function runShell(command, options = {}) {
+  const cwd = options.cwd ? (isAbsolute(options.cwd) ? options.cwd : resolve(options.cwd)) : homedir();
+  const timeoutMs = Math.min(900, Math.max(1, Number(options.timeoutSec) || 60)) * 1000;
+  return new Promise((resolvePromise) => {
+    const started = Date.now();
+    const child = spawn(command, { shell: true, cwd, windowsHide: true, env: process.env });
+    let stdout = '';
+    let stderr = '';
+    let done = false;
+    const finish = (code, timedOut = false) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      resolvePromise({
+        code,
+        timedOut,
+        durationMs: Date.now() - started,
+        stdout: clamp(stdout),
+        stderr: clamp(stderr),
+      });
+    };
+    const timer = setTimeout(() => {
+      try {
+        child.kill('SIGKILL');
+      } catch {
+        /* ignore */
+      }
+      finish(null, true);
+    }, timeoutMs);
+    child.stdout?.on('data', (chunk) => {
+      if (stdout.length < MAX_OUTPUT) stdout += chunk.toString('utf8');
+    });
+    child.stderr?.on('data', (chunk) => {
+      if (stderr.length < MAX_OUTPUT) stderr += chunk.toString('utf8');
+    });
+    child.on('error', (err) => {
+      stderr += err.message;
+      finish(null);
+    });
+    child.on('close', (code) => finish(code));
+  });
+}
+
+export function createDeviceTools({ core }) {
+  const local = createLocalTools({ core });
+
+  return {
+    list_dir: {
+      ...local.list_dir,
+      async run(args) {
+        return local.list_dir.run(args);
+      },
+    },
+    read_file: {
+      ...local.read_file,
+      async run(args) {
+        return local.read_file.run(args);
+      },
+    },
+
+    write_file: {
+      description: '把一个文本文件写到本机。需要用户批准。',
+      parameters: {
+        type: 'object',
+        properties: {
+          path: { type: 'string', description: '绝对路径' },
+          content: { type: 'string', description: '文件内容' },
+        },
+        required: ['path', 'content'],
+        additionalProperties: false,
+      },
+      async run(args) {
+        const target = assertWritable(String(args?.path || ''));
+        const content = String(args?.content ?? '');
+        if (Buffer.byteLength(content, 'utf8') > MAX_WRITE_BYTES) {
+          throw new N0tsError('文件太大，P1 限制 256KB', { code: 'tool_too_large', status: 400 });
+        }
+        mkdirSync(dirname(target), { recursive: true });
+        writeFileSync(target, content, 'utf8');
+        core?.audit?.append?.({ actor: 'local', action: 'device.write_file', target, detail: { bytes: Buffer.byteLength(content) } });
+        return { path: target, bytes: Buffer.byteLength(content) };
+      },
+    },
+
+    run: {
+      description: '在本机执行一条 shell 命令。需要用户批准。',
+      parameters: {
+        type: 'object',
+        properties: {
+          command: { type: 'string', description: '要执行的命令' },
+          cwd: { type: 'string', description: '工作目录（可选）' },
+          timeoutSec: { type: 'number', description: '超时秒数（默认 60，最大 900）' },
+        },
+        required: ['command'],
+        additionalProperties: false,
+      },
+      async run(args, context = {}) {
+        const command = String(args?.command || '').trim();
+        if (!command) throw new N0tsError('命令不能为空', { code: 'tool_bad_args', status: 400 });
+
+        const policy = compilePolicy(core.state.policy());
+        const decision = evaluatePolicy(policy, { executor: 'shell', command });
+        if (decision.decision === 'deny') {
+          throw new N0tsError(`被安全策略拦截：${decision.reason}`, { code: 'policy_denied', status: 403 });
+        }
+        if (decision.decision === 'ask' && !context.approved) {
+          return { needsApproval: true, reason: decision.reason, command };
+        }
+
+        const result = await runShell(command, { cwd: args?.cwd, timeoutSec: args?.timeoutSec });
+        core?.audit?.append?.({
+          actor: 'local',
+          action: 'device.run',
+          target: command.slice(0, 120),
+          ok: result.code === 0,
+          detail: { code: result.code, durationMs: result.durationMs, cwd: args?.cwd || homedir() },
+        });
+        return result;
+      },
+    },
+
+    exists: {
+      description: '检查本机某个路径是否存在。',
+      parameters: {
+        type: 'object',
+        properties: { path: { type: 'string' } },
+        required: ['path'],
+        additionalProperties: false,
+      },
+      async run(args) {
+        return { path: String(args?.path || ''), exists: existsSync(String(args?.path || '')) };
+      },
+    },
+  };
+}

@@ -43,7 +43,7 @@ const state = {
   openTask: null,
   es: null,
   modal: null,
-  chat: { messages: [], pending: false, runId: null, loaded: false },
+  chat: { messages: [], pending: false, runId: null, loaded: false, approvals: [] },
 };
 
 const $ = (selector, root = document) => root.querySelector(selector);
@@ -287,9 +287,18 @@ function connectEvents() {
   });
   source.addEventListener('chat.event', (event) => {
     const payload = JSON.parse(event.data);
+    if (payload.type === 'approval') {
+      state.chat.approvals.push({ id: payload.id, tool: payload.tool, args: payload.args });
+      renderChatList();
+    }
+    if (payload.type === 'approval.resolved') {
+      state.chat.approvals = state.chat.approvals.filter((approval) => approval.id !== payload.id);
+      renderChatList();
+    }
     if (payload.type === 'run.end') {
       state.chat.pending = false;
       state.chat.runId = null;
+      state.chat.approvals = [];
       updateChatChrome();
     }
     if (['message', 'tool', 'run.end'].includes(payload.type)) scheduleChatRefresh();
@@ -407,6 +416,38 @@ function toolMessageNode(message) {
   );
 }
 
+function approvalNode(approval) {
+  const args = approval.args || {};
+  const detail =
+    args.command ? `命令：${args.command}` :
+    args.path && args.content !== undefined ? `写入：${args.path}` :
+    args.path && args.dest ? `${args.path} → ${args.dest}` :
+    args.path ? `路径：${args.path}` :
+    JSON.stringify(args).slice(0, 160);
+  const decide = async (approved, button) => {
+    button.disabled = true;
+    try {
+      await api('/api/chat/approve', { method: 'POST', body: { id: approval.id, approve: approved } });
+    } catch (err) {
+      toast(err.message, true);
+    }
+  };
+  return h('div', { class: 'approval-card' },
+    h('div', { class: 'row', style: 'gap:8px' },
+      h('span', {}, '🔐'),
+      h('strong', {}, '需要你批准'),
+      h('span', { class: 'chip' }, approval.tool),
+      h('span', { class: 'spacer' }),
+      h('span', { class: 'muted small' }, args.device ? `设备：${args.device}` : ''),
+    ),
+    h('div', { class: 'approval-detail' }, detail),
+    h('div', { class: 'row', style: 'justify-content:flex-end' },
+      h('button', { class: 'sm ghost', onclick: (event) => decide(false, event.target) }, '拒绝'),
+      h('button', { class: 'sm primary', onclick: (event) => decide(true, event.target) }, '允许'),
+    ),
+  );
+}
+
 function chatNodes() {
   if (!state.chat.messages.length) {
     return [h('div', { class: 'chat-empty' },
@@ -418,6 +459,7 @@ function chatNodes() {
   const nodes = state.chat.messages.map((message) =>
     message.role === 'tool' ? toolMessageNode(message) : chatMessageNode(message),
   );
+  for (const approval of state.chat.approvals) nodes.push(approvalNode(approval));
   if (state.chat.pending) {
     nodes.push(h('div', { class: 'chat-msg assistant' },
       h('div', { class: 'chat-bubble typing' }, h('span', {}), h('span', {}), h('span', {})),
