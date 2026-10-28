@@ -28,6 +28,16 @@ N0tsBot 换了个模型：
 
 服务器部署完整步骤：[docs/server.md](docs/server.md)（systemd / Docker / HTTPS 反代 / 运维）。
 
+## 备份与迁移
+
+```bash
+n0ts export --out D:\backup\n0ts-2026-10-28     # 备份整个 Harness
+n0ts import --from D:\backup\n0ts-2026-10-28 --home D:\n0ts-new
+```
+
+导出包含身份密钥、op log、记忆、任务、审计、附件和模型缓存，**等同于密码**，请妥善保管。
+单机模式用它带走 Agent；多设备模式在服务器上导出即可整体迁移。
+
 ## 模型
 
 内置 [models.dev](https://models.dev) 的完整供应商目录（232 家、近 9000 个模型，构建时打包，运行时自动刷新）：

@@ -21,6 +21,7 @@ import {
 } from './core/config.js';
 import { HarnessCore } from './harness/core.js';
 import { startHarness } from './harness/server.js';
+import { exportHarness, importHarness } from './core/backup.js';
 import { MemoryService } from './memory/service.js';
 import { createLogger } from './core/logger.js';
 import { N0tsError } from './core/errors.js';
@@ -465,6 +466,27 @@ const commands = {
     throw new N0tsError(`未知子命令：schedule ${sub}`);
   },
 
+  async export(args) {
+    const { values } = parse(args, { out: { type: 'string' }, home: { type: 'string' }, force: { type: 'boolean' } });
+    if (!values.out) throw new N0tsError('请用 --out 指定导出目录，例如 --out D:\\backup\\n0ts');
+    const home = resolveHomeDir(values.home ? { N0TS_HOME: values.home } : process.env);
+    const manifest = exportHarness({ home, out: values.out, force: Boolean(values.force) });
+    console.log(`\n  ${c.green('✓')} 已导出到 ${values.out}`);
+    console.log(`  Harness：${manifest.harnessName || '-'}  设备：${manifest.deviceName || '-'}  模式：${manifest.mode}`);
+    console.log(`  文件：${manifest.files} 个，约 ${(manifest.bytes / 1024 / 1024).toFixed(1)} MB`);
+    console.log(`  ${c.yellow('注意')}：备份包含身份密钥和模型 API Key，请像密码一样保管。`);
+  },
+
+  async import(args) {
+    const { values } = parse(args, { from: { type: 'string' }, home: { type: 'string' }, force: { type: 'boolean' } });
+    if (!values.from) throw new N0tsError('请用 --from 指定备份目录');
+    const home = resolveHomeDir(values.home ? { N0TS_HOME: values.home } : process.env);
+    const manifest = importHarness({ from: values.from, home, force: Boolean(values.force) });
+    console.log(`\n  ${c.green('✓')} 已导入到 ${home}`);
+    console.log(`  Harness：${manifest.harnessName || '-'}  设备：${manifest.deviceName || '-'}`);
+    console.log(`  原设备 ID 会一起恢复；同一 Harness 里不要同时运行两份相同设备 ID。`);
+  },
+
   async doctor(args) {
     const { values } = parse(args, { home: { type: 'string' }, json: { type: 'boolean' } });
     const home = resolveHomeDir(values.home ? { N0TS_HOME: values.home } : process.env);
@@ -702,6 +724,8 @@ function printHelp() {
     tasks / show <id>           查看任务
     approve <id>                批准等待确认的任务
     devices                     设备列表
+    export --out <目录>         备份整个 Harness（含密钥，可迁移）
+    import --from <目录>        从备份恢复/迁移
 
   ${c.cyan('状态')}
     memory ls|set|get|search|rm 同步记忆
