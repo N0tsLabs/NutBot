@@ -51,8 +51,8 @@ n0ts import --from D:\backup\n0ts-2026-10-28 --home D:\n0ts-new
 
 ![对话](docs/screenshots/chat.png)
 
-多设备需要服务器模式（`n0ts server --password`，其它设备填地址+密码加入）。
-局域网直连模式（peer）目前只支持本机对话；跨设备 RPC 只在服务器/客户端模式下启用。
+多设备有两种组网：服务器模式（`n0ts server --password`，其它设备填地址+密码加入），
+或局域网直连（配对码加入，设备之间直接 `/peer/rpc`）。两种模式都支持 `device.*` 工具。
 
 ## 记忆与主动交互
 

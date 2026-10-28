@@ -25,7 +25,7 @@
     "app": "electron .",
     "dev": "electron . --dev",
     "serve": "node bin/n0ts.js serve",
-    "test": "node --test \"test/*.test.js\"",
+    "test": "node --test --test-concurrency=1 \"test/*.test.js\"",
     "test:watch": "node --test --watch \"test/*.test.js\"",
     "doctor": "node bin/n0ts.js doctor",
     "dist": "electron-builder",

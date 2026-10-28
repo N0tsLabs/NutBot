@@ -5,6 +5,7 @@
  * 设备端仍会再执行一次本地策略，黑名单不可绕过。
  */
 import { N0tsError } from '../core/errors.js';
+import { peerRequest } from './pairing.js';
 
 async function deviceList(core) {
   const data = await core.cluster();
@@ -44,17 +45,29 @@ async function execOn(core, target, tool, args, approved = false) {
   if (!target.online) {
     throw new N0tsError(`设备「${target.name}」现在不在线`, { code: 'device_offline', status: 409 });
   }
-  if (typeof core.rpc !== 'function' || core.mode === 'peer') {
-    throw new N0tsError('局域网直连模式暂不支持跨设备对话工具，请使用服务器模式', {
-      code: 'device_rpc_unsupported',
-      status: 400,
+  if (typeof core.rpc === 'function' && core.mode !== 'peer') {
+    const data = await core.rpc(target.id, 'POST', '/api/device/exec', { tool, args, approved });
+    if (!data?.ok) {
+      throw new N0tsError(data?.error?.message || '设备执行失败', { code: 'device_error', status: 502 });
+    }
+    return data.result;
+  }
+  if (core.mode === 'peer' && target.endpoint) {
+    const data = await peerRequest({
+      endpoint: target.endpoint,
+      key: core.settings.key,
+      deviceId: core.deviceId,
+      method: 'POST',
+      path: '/peer/rpc',
+      body: { method: 'POST', path: '/api/device/exec', body: { tool, args, approved } },
+      timeoutMs: 30_000,
     });
+    if (!data?.ok) {
+      throw new N0tsError(data?.error?.message || '设备执行失败', { code: 'device_error', status: 502 });
+    }
+    return data.result;
   }
-  const data = await core.rpc(target.id, 'POST', '/api/device/exec', { tool, args, approved });
-  if (!data?.ok) {
-    throw new N0tsError(data?.error?.message || '设备执行失败', { code: 'device_error', status: 502 });
-  }
-  return data.result;
+  throw new N0tsError('无法连接到目标设备', { code: 'device_unreachable', status: 502 });
 }
 
 export function createAssistantTools({ core }) {
