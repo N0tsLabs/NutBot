@@ -549,20 +549,47 @@ async function rejectTask({ core, params, body }) {
 
 /* ------------------------------- 记忆 ------------------------------- */
 
+const MEMORY_PREFIXES = ['fact/', 'profile/', 'journal/', 'identity/'];
+
+/** 记忆页默认只展示「记忆」，不把线程、模型 Key、设备名册这些内部状态倒出来。 */
+function isMemoryKey(key) {
+  return MEMORY_PREFIXES.some((prefix) => String(key).startsWith(prefix));
+}
+
+/** 即便显式请求全部，也不能把模型 Key 原样返回。 */
+function sanitizeMemoryEntry(entry) {
+  if (!entry?.key) return entry;
+  if (entry.key === 'config/models' && entry.value?.providers) {
+    const providers = {};
+    for (const [id, provider] of Object.entries(entry.value.providers)) {
+      providers[id] = {
+        ...provider,
+        apiKey: undefined,
+        hasKey: Boolean(provider.apiKey),
+        keyHint: provider.apiKey ? `••••${String(provider.apiKey).slice(-4)}` : '',
+      };
+    }
+    return { ...entry, value: { ...entry.value, providers } };
+  }
+  return entry;
+}
+
 function listMemory({ core, url }) {
   assertInitialized(core);
   const key = url.searchParams.get('key');
-  if (key) return { ok: true, entry: core.memory.get(key), stats: core.memory.stats() };
+  if (key) return { ok: true, entry: sanitizeMemoryEntry(core.memory.get(key)), stats: core.memory.stats() };
   const q = url.searchParams.get('q');
+  const all = url.searchParams.get('all') === '1';
   const limit = Number(url.searchParams.get('limit')) || 50;
-  const items = q
+  let items = q
     ? core.memory.search(q, limit)
     : core.memory.list({
         prefix: url.searchParams.get('prefix') || undefined,
         tag: url.searchParams.get('tag') || undefined,
-        limit,
+        limit: all ? limit : Math.max(limit, 200),
       });
-  return { ok: true, items, stats: core.memory.stats() };
+  if (!all) items = items.filter((entry) => isMemoryKey(entry.key));
+  return { ok: true, items: items.slice(0, limit).map(sanitizeMemoryEntry), stats: core.memory.stats() };
 }
 
 function writeMemory({ core, body }) {

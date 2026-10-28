@@ -62,23 +62,24 @@ export class VoiceService {
     if (!config.enabled) return this.status();
 
     this.lastError = '';
-    this.child = spawn(
+    const child = spawn(
       'powershell.exe',
-      ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', LISTEN_SCRIPT, config.culture || 'zh-CN'],
+      ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', LISTEN_SCRIPT, config.culture || 'zh-CN', config.wakeWord || '坚果'],
       { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] },
     );
-    this.child.stdout.setEncoding('utf8');
-    this.child.stderr.setEncoding('utf8');
-    this.child.stdout.on('data', (chunk) => this.onData(chunk));
-    this.child.stderr.on('data', (chunk) => {
+    this.child = child;
+    child.stdout.setEncoding('utf8');
+    child.stderr.setEncoding('utf8');
+    child.stdout.on('data', (chunk) => this.onData(chunk));
+    child.stderr.on('data', (chunk) => {
       this.lastError = String(chunk).trim().slice(0, 300);
     });
-    this.child.on('error', (err) => {
+    child.on('error', (err) => {
       this.lastError = err.message;
-      this.child = null;
+      if (this.child === child) this.child = null;
     });
-    this.child.on('close', () => {
-      this.child = null;
+    child.on('close', () => {
+      if (this.child === child) this.child = null;
     });
     if (!this.bound) {
       this.bound = true;

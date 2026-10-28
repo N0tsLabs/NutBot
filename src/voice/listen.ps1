@@ -1,7 +1,8 @@
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Speech
 
-$culture = if ($args.Count -gt 0) { $args[0] } else { 'zh-CN' }
+$culture = if ($args.Count -gt 0 -and $args[0]) { $args[0] } else { 'zh-CN' }
+$wakeWord = if ($args.Count -gt 1 -and $args[1]) { $args[1] } else { [string][char]0x575A + [char]0x679C }
 $engine = $null
 foreach ($info in [System.Speech.Recognition.SpeechRecognitionEngine]::InstalledRecognizers()) {
   if ($info.Culture.Name -eq $culture) {
@@ -13,11 +14,11 @@ if (-not $engine) {
   $engine = New-Object System.Speech.Recognition.SpeechRecognitionEngine
 }
 
-# 唤醒词用受限语法，准确率远高于自由听写。
+# Wake word uses a constrained grammar for much better accuracy than dictation.
 $choices = New-Object System.Speech.Recognition.Choices
-$choices.Add('坚果')
-$choices.Add('坚果坚果')
-$choices.Add('你好坚果')
+$choices.Add($wakeWord)
+$choices.Add("$wakeWord$wakeWord")
+$choices.Add("Hi $wakeWord")
 $builder = New-Object System.Speech.Recognition.GrammarBuilder
 $builder.Append($choices)
 $wakeGrammar = New-Object System.Speech.Recognition.Grammar($builder)
@@ -28,7 +29,7 @@ $dictation.Name = 'dictation'
 
 $engine.LoadGrammar($wakeGrammar)
 $engine.LoadGrammar($dictation)
-$engine.set_InputToDefaultAudioDevice()
+$engine.SetInputToDefaultAudioDevice()
 
 $handler = {
   param($sender, $eventArgs)
