@@ -24,6 +24,8 @@ import { ServerLink } from './link-client.js';
 import { DiscoveryService } from './discovery.js';
 import { ChatService } from './chat.js';
 import { createDeviceTools } from './device-tools.js';
+import { ProactiveService } from './proactive.js';
+import { VoiceService } from './voice.js';
 import { generateServerCredentials, joinWithPassword, deriveJoinKey } from './join.js';
 import { BlobStore } from '../memory/blobs.js';
 import { MemoryService } from '../memory/service.js';
@@ -67,6 +69,8 @@ export class HarnessCore {
     this.audit = null;
     this.chat = null;
     this.deviceTools = null;
+    this.proactive = null;
+    this.voice = null;
     this.linkServer = null;
     this.serverLink = null;
     this.discovery = null;
@@ -297,6 +301,9 @@ export class HarnessCore {
 
     // 对话回合：模型 + 工具 + 线程。
     this.chat = new ChatService({ core: this });
+    this.proactive = new ProactiveService({ core: this });
+    this.voice = new VoiceService({ core: this });
+    if (this.state.voice().enabled) this.voice.start();
 
     this.blobs = new BlobStore({ dir: this.paths.blobsDir });
     this.tasks = new TaskService({
@@ -379,6 +386,7 @@ export class HarnessCore {
     this.peers.start();
     if (mode !== 'client') this.scheduler.start();
     if (mode === 'client') this.serverLink.start();
+    if (mode !== 'client') this.proactive.start();
 
     // 局域网自动发现：两台设备打开后能互相看到，加入时不用手输 IP。
     this.discovery?.stop();
@@ -557,6 +565,8 @@ export class HarnessCore {
   }
 
   async close() {
+    this.voice?.stop();
+    this.proactive?.stop();
     this.chat?.stopAll();
     this.discovery?.stop();
     this.serverLink?.stop();

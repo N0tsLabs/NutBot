@@ -100,6 +100,17 @@ export function defaultProactive() {
   };
 }
 
+/** 语音配置：默认关闭，打开后常驻监听唤醒词。 */
+export function defaultVoice() {
+  return {
+    enabled: false,
+    wakeWord: '坚果',
+    autoSpeak: true,
+    culture: 'zh-CN',
+    updatedAt: null,
+  };
+}
+
 /** 首次引导里的性格模板。 */
 export const PERSONA_PRESETS = {
   concise: {

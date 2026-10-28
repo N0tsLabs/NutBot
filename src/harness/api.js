@@ -91,6 +91,8 @@ export function createApi(core) {
     ['POST', '/api/chat/approve', 'admin', chatApprove],
     ['POST', '/api/chat/stop', 'admin', chatStop],
     ['POST', '/api/device/exec', 'admin', deviceExec],
+    ['GET', '/api/voice/status', 'admin', voiceStatus],
+    ['PUT', '/api/voice/config', 'admin', updateVoiceConfig],
     ['GET', '/api/models/catalog', 'admin', modelCatalog],
     ['PUT', '/api/models', 'admin', saveModelProvider],
     ['DELETE', '/api/models', 'admin', removeModelProvider],
@@ -706,6 +708,20 @@ async function deviceExec({ core, body }) {
   if (!handler) throw badRequest(`未知的设备工具：${tool || '(空)'}`);
   const result = await handler.run(body?.args || {}, { approved: Boolean(body?.approved) });
   return { ok: true, result };
+}
+
+function voiceStatus({ core }) {
+  assertInitialized(core);
+  return { ok: true, ...core.voice.status() };
+}
+
+function updateVoiceConfig({ core, body }) {
+  assertInitialized(core);
+  core.state.updateVoice(body || {});
+  core.kick();
+  if (core.state.voice().enabled) core.voice.restart();
+  else core.voice.stop();
+  return { ok: true, ...core.voice.status() };
 }
 
 /* ------------------------------- 模型 ------------------------------- */

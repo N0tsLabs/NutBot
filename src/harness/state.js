@@ -16,7 +16,7 @@
  *   mcp/<name>           { name, transport, command, args, url, ... }
  *   profile/* fact/* journal/*   长期记忆（见 memory/store.js）
  */
-import { defaultAgentConfig, defaultIdentity, defaultPersona, defaultPolicy, defaultProactive } from './defaults.js';
+import { defaultAgentConfig, defaultIdentity, defaultPersona, defaultPolicy, defaultProactive, defaultVoice } from './defaults.js';
 import { badRequest, notFound } from '../core/errors.js';
 
 const RESERVED = ['harness/', 'config/', 'device/', 'skill/', 'schedule/', 'mcp/'];
@@ -120,6 +120,23 @@ export class HarnessState {
     }
     next.updatedAt = new Date().toISOString();
     this.set('proactive/config', next);
+    return next;
+  }
+
+  /* ------------------------------- 语音 ------------------------------- */
+
+  voice() {
+    return { ...defaultVoice(), ...(this.get('voice/config', {}) || {}) };
+  }
+
+  updateVoice(patch) {
+    const next = { ...this.voice() };
+    if (patch.enabled !== undefined) next.enabled = Boolean(patch.enabled);
+    if (patch.autoSpeak !== undefined) next.autoSpeak = Boolean(patch.autoSpeak);
+    if (patch.wakeWord !== undefined) next.wakeWord = String(patch.wakeWord).slice(0, 20) || '坚果';
+    if (patch.culture !== undefined) next.culture = String(patch.culture).slice(0, 20);
+    next.updatedAt = new Date().toISOString();
+    this.set('voice/config', next);
     return next;
   }
 
@@ -369,6 +386,10 @@ export class HarnessState {
     }
     if (!this.get('proactive/config')) {
       this.set('proactive/config', defaultProactive());
+      changed += 1;
+    }
+    if (!this.get('voice/config')) {
+      this.set('voice/config', defaultVoice());
       changed += 1;
     }
 

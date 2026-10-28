@@ -866,6 +866,15 @@ const views = {
     const personaName = h('input', { id: 'set-persona-name', value: persona.name });
     const userName = h('input', { id: 'set-user-name', value: identity.userName || '', placeholder: '它该怎么称呼你' });
     const proactiveEnabled = h('input', { type: 'checkbox', checked: proactive.enabled !== false });
+    const voiceStatus = await api('/api/voice/status').catch(() => ({ supported: false, enabled: false, wakeWord: '坚果', autoSpeak: true }));
+    const voiceEnabled = h('input', { type: 'checkbox', checked: voiceStatus.enabled });
+    const voiceWake = h('input', { value: voiceStatus.wakeWord || '坚果', placeholder: '唤醒词，例如 坚果' });
+    const voiceSpeak = h('input', { type: 'checkbox', checked: voiceStatus.autoSpeak !== false });
+    const voiceStateText = voiceStatus.supported
+      ? voiceStatus.running
+        ? '监听中'
+        : '已关闭'
+      : '当前系统不支持（仅 Windows 离线语音）';
     const tone = h('input', { id: 'set-tone', value: persona.tone });
     const boundaries = h('textarea', { id: 'set-boundaries' }, persona.boundaries);
     const systemPrompt = h('textarea', { id: 'set-system', placeholder: '追加到 agent 提示词的自定义内容（可选）' }, persona.systemPrompt);
@@ -962,6 +971,39 @@ const views = {
         h('div', { class: 'row' }, h('button', { class: 'primary', onclick: saveHarness }, '保存并同步')),
       ),
       h('p', { class: 'muted small' }, '这些内容存在共享状态里：在任意一台设备修改，几秒内所有设备都会变成同一个助手。'),
+
+      h('div', { class: 'section-title' }, h('h2', {}, '语音')),
+      h('div', { class: 'card', style: 'display:grid;gap:12px' },
+        h('div', { class: 'row', style: 'gap:10px' },
+          voiceEnabled,
+          h('span', {}, '启用语音（常驻监听唤醒词）'),
+          h('span', { class: 'spacer' }),
+          h('span', { class: 'muted small' }, voiceStateText),
+        ),
+        h('div', { class: 'grid', style: 'grid-template-columns:1fr 1fr' },
+          h('div', { class: 'field' }, h('span', {}, '唤醒词'), voiceWake),
+          h('div', { class: 'field' }, h('span', {}, '语音回复'),
+            h('label', { class: 'row small', style: 'height:38px;gap:8px' }, voiceSpeak, h('span', {}, '朗读助手回复')),
+          ),
+        ),
+        h('div', { class: 'hint-box' }, 'Windows 离线语音：说「坚果，帮我看看…」唤醒并下指令。声纹验证需要额外的声纹模型，暂未启用。'),
+        h('div', { class: 'row' },
+          h('button', {
+            class: 'primary',
+            onclick: async () => {
+              try {
+                const result = await api('/api/voice/config', {
+                  method: 'PUT',
+                  body: { enabled: voiceEnabled.checked, wakeWord: voiceWake.value, autoSpeak: voiceSpeak.checked },
+                });
+                toast(result.running ? '语音已开启，正在监听' : '语音设置已保存');
+              } catch (err) {
+                toast(err.message, true);
+              }
+            },
+          }, '保存语音设置'),
+        ),
+      ),
 
       h('div', { class: 'section-title' }, h('h2', {}, '执行策略')),
       h(

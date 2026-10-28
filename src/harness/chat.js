@@ -10,8 +10,9 @@
  */
 import { randomId } from '../core/ids.js';
 import { badRequest, conflict, N0tsError } from '../core/errors.js';
-import { chatCompletion, loadCatalog, mergeProviders } from './models.js';
+import { chatCompletion, resolveDefaultModel } from './models.js';
 import { createAssistantTools } from './assistant-tools.js';
+import { MemoryExtractor } from './memory-extract.js';
 import { toolSchemas } from './tools.js';
 
 const MAX_STEPS = 8;
@@ -43,6 +44,7 @@ export class ChatService {
     this.core = options.core;
     this.chatFn = options.chatFn || chatCompletion;
     this.tools = createAssistantTools({ core: this.core });
+    this.memory = new MemoryExtractor({ core: this.core, chatFn: this.chatFn });
     this.active = null;
     this.pendingApprovals = new Map();
     this.autoApprove = options.autoApprove ?? process.env.N0TS_CHAT_AUTO_APPROVE === '1';
@@ -157,23 +159,7 @@ export class ChatService {
   /* ------------------------------- 回合 ------------------------------- */
 
   async run(runId, text, signal) {
-    const config = this.core.state.models();
-    if (!config.default?.provider || !config.default?.model) {
-      throw new N0tsError('还没有配置模型：打开「模型」页选择一个供应商并填入 API Key', { code: 'chat_no_model', status: 400 });
-    }
-    const providerId = config.default.provider;
-    const conf = config.providers[providerId] || {};
-    if (!conf.apiKey) {
-      throw new N0tsError('默认供应商还没有 API Key：打开「模型」页补上', { code: 'chat_no_key', status: 400 });
-    }
-
-    const { catalog } = await loadCatalog({
-      cacheFile: this.core.paths.catalog,
-      logger: this.core.logger,
-      allowRefresh: false,
-    });
-    const provider = mergeProviders(catalog, config).find((item) => item.id === providerId);
-    if (!provider) throw new N0tsError('默认供应商不在目录里，请在「模型」页重新选择', { code: 'chat_no_provider', status: 400 });
+    const { provider, conf, model } = await resolveDefaultModel(this.core);
 
     const identity = this.core.state.identity();
     const device = this.core.settings.device;
@@ -189,12 +175,14 @@ export class ChatService {
     } catch {
       /* 集群信息拿不到时不影响对话 */
     }
+    const memoryText = this.core.memory?.prompt?.(1500) || '';
     const system = [
       this.core.state.personaPrompt(),
       '',
       `当前执行设备：${device.name}（${device.platform}），工作目录 ${process.cwd()}。`,
       deviceLine,
       identity.userName ? `用户昵称：${identity.userName}。` : '',
+      memoryText ? `长期记忆（来自之前的对话）：\n${memoryText}` : '',
       '你可以调用工具查看和操作设备。需要事实时先调用工具，不要编造文件内容或命令输出。',
       '需要操作其它电脑时，把工具的 device 参数设成对应设备名；不确定有哪些设备就先调用 list_devices。',
       '写文件和执行命令会先让用户批准。回答简洁、直接；涉及路径时使用你实际读到的路径。',
@@ -220,7 +208,7 @@ export class ChatService {
         provider,
         apiKey: conf.apiKey,
         baseURL: conf.baseURL,
-        model: config.default.model,
+        model,
         messages: convo,
         system,
         tools: schemas,
@@ -300,10 +288,13 @@ export class ChatService {
         runId,
         deviceId: this.core.deviceId,
         usage: reply.usage || null,
-        model: reply.model || config.default.model,
+        model: reply.model || model,
       });
       this.emit({ type: 'message', message: assistantMessage });
       this.emit({ type: 'run.end', runId, ok: true });
+      void this.memory
+        .extract({ userText: text, assistantText: finalText, runId })
+        .catch(() => {});
       return;
     }
 
