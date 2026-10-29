@@ -64,6 +64,17 @@ test('按键说话：语音没开启时给出明确错误', () => {
   assert.throws(() => service.arm(8), /开启语音/);
 });
 
+test('唤醒词别名：逗号分隔，任一命中都能唤醒', () => {
+  assert.deepEqual(parseWake('加维斯，打开浏览器', '贾维斯,加维斯'), {
+    woke: true,
+    command: '打开浏览器',
+  });
+  assert.deepEqual(parseWake('贾维斯，现在几点', '贾维斯,加维斯'), {
+    woke: true,
+    command: '现在几点',
+  });
+});
+
 test('Windows 离线 TTS + 唤醒词语法能识别「坚果」', { skip: process.platform !== 'win32' }, () => {
   const dir = mkdtempSync(join(tmpdir(), 'n0ts-voice-'));
   const wav = join(dir, 'wake.wav');
@@ -85,12 +96,43 @@ test('Windows 离线 TTS + 唤醒词语法能识别「坚果」', { skip: proces
       [
         '-NoProfile',
         '-Command',
-        `Add-Type -AssemblyName System.Speech; $e=New-Object System.Speech.Recognition.SpeechRecognitionEngine; $c=New-Object System.Speech.Recognition.Choices; $c.Add('坚果'); $c.Add('你好坚果'); $b=New-Object System.Speech.Recognition.GrammarBuilder; $b.Append($c); $g=New-Object System.Speech.Recognition.Grammar($b); $g.Name='wake'; $d=New-Object System.Speech.Recognition.DictationGrammar; $d.Name='dictation'; $e.LoadGrammar($g); $e.LoadGrammar($d); $e.SetInputToWaveFile('${wav.replace(/'/g, "''")}'); $r=$e.Recognize(); if($r){"$($r.Grammar.Name)|$($r.Text)"}; $e.Dispose()`,
+        `Add-Type -AssemblyName System.Speech; $e=$null; foreach($i in [System.Speech.Recognition.SpeechRecognitionEngine]::InstalledRecognizers()){ if($i.Culture.Name -eq 'zh-CN'){ $e=New-Object System.Speech.Recognition.SpeechRecognitionEngine $i; break } }; if(-not $e){ exit 3 }; $c=New-Object System.Speech.Recognition.Choices; $c.Add('坚果'); $c.Add('你好坚果'); $b=New-Object System.Speech.Recognition.GrammarBuilder; $b.Culture=$e.RecognizerInfo.Culture; $b.Append($c); $g=New-Object System.Speech.Recognition.Grammar($b); $g.Name='wake'; $d=New-Object System.Speech.Recognition.DictationGrammar; $d.Name='dictation'; $e.LoadGrammar($g); $e.LoadGrammar($d); $e.SetInputToWaveFile('${wav.replace(/'/g, "''")}'); $r=$e.Recognize(); if($r){"$($r.Grammar.Name)|$($r.Text)"}; $e.Dispose()`,
       ],
       { timeout: 60_000, encoding: 'utf8' },
     );
     assert.equal(recognize.status, 0, recognize.stderr);
     assert.match(recognize.stdout, /(wake|dictation)\|坚果/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('中文「贾维斯」唤醒词语法可识别', { skip: process.platform !== 'win32' }, () => {
+  const dir = mkdtempSync(join(tmpdir(), 'n0ts-wake-'));
+  const wav = join(dir, 'jiaweisi.wav');
+  try {
+    const synth = spawnSync(
+      'powershell.exe',
+      [
+        '-NoProfile',
+        '-Command',
+        `Add-Type -AssemblyName System.Speech; $s=New-Object System.Speech.Synthesis.SpeechSynthesizer; $s.SelectVoice('Microsoft Huihui Desktop'); $s.SetOutputToWaveFile('${wav.replace(/'/g, "''")}'); $s.Speak('贾维斯'); $s.Dispose()`,
+      ],
+      { timeout: 60_000, encoding: 'utf8' },
+    );
+    assert.equal(synth.status, 0, synth.stderr);
+
+    const recognize = spawnSync(
+      'powershell.exe',
+      [
+        '-NoProfile',
+        '-Command',
+        `Add-Type -AssemblyName System.Speech; $e=$null; foreach($i in [System.Speech.Recognition.SpeechRecognitionEngine]::InstalledRecognizers()){ if($i.Culture.Name -eq 'zh-CN'){ $e=New-Object System.Speech.Recognition.SpeechRecognitionEngine $i; break } }; if(-not $e){ exit 3 }; $c=New-Object System.Speech.Recognition.Choices; $c.Add('贾维斯'); $c.Add('加维斯'); $c.Add('杰维斯'); $b=New-Object System.Speech.Recognition.GrammarBuilder; $b.Culture=$e.RecognizerInfo.Culture; $b.Append($c); $g=New-Object System.Speech.Recognition.Grammar($b); $g.Name='wake'; $e.LoadGrammar($g); $e.SetInputToWaveFile('${wav.replace(/'/g, "''")}'); $r=$e.Recognize(); if($r){"$($r.Grammar.Name)|$($r.Text)"}; $e.Dispose()`,
+      ],
+      { timeout: 60_000, encoding: 'utf8' },
+    );
+    assert.equal(recognize.status, 0, recognize.stderr);
+    assert.match(recognize.stdout, /wake\|/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

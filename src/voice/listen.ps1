@@ -11,15 +11,26 @@ foreach ($info in [System.Speech.Recognition.SpeechRecognitionEngine]::Installed
   }
 }
 if (-not $engine) {
-  $engine = New-Object System.Speech.Recognition.SpeechRecognitionEngine
+  $payload = @{ type = 'error'; message = "no speech recognizer for $culture" }
+  [Console]::Out.WriteLine(($payload | ConvertTo-Json -Compress))
+  [Console]::Out.Flush()
+  exit 2
+}
+
+# Wake word supports comma/semicolon separated aliases.
+$words = @($wakeWord -split '[,;]') | ForEach-Object { $_.Trim() } | Where-Object { $_ }
+if (-not $words -or $words.Count -eq 0) {
+  $words = @([string][char]0x575A + [char]0x679C)
 }
 
 # Wake word uses a constrained grammar for much better accuracy than dictation.
 $choices = New-Object System.Speech.Recognition.Choices
-$choices.Add($wakeWord)
-$choices.Add("$wakeWord$wakeWord")
-$choices.Add("Hi $wakeWord")
+foreach ($word in $words) {
+  $choices.Add($word)
+  $choices.Add("$word$word")
+}
 $builder = New-Object System.Speech.Recognition.GrammarBuilder
+$builder.Culture = $engine.RecognizerInfo.Culture
 $builder.Append($choices)
 $wakeGrammar = New-Object System.Speech.Recognition.Grammar($builder)
 $wakeGrammar.Name = 'wake'

@@ -882,13 +882,19 @@ const views = {
     const proactiveEnabled = h('input', { type: 'checkbox', checked: proactive.enabled !== false });
     const voiceStatus = await api('/api/voice/status').catch(() => ({ supported: false, enabled: false, wakeWord: '坚果', autoSpeak: true }));
     const voiceEnabled = h('input', { type: 'checkbox', checked: voiceStatus.enabled });
-    const voiceWake = h('input', { value: voiceStatus.wakeWord || '坚果', placeholder: '唤醒词，例如 坚果' });
+    const voiceWake = h('input', { value: voiceStatus.wakeWord || '坚果', placeholder: '唤醒词，例如 坚果、贾维斯' });
+    const voiceLang = h('select', {}, [
+      ['zh-CN', '中文（zh-CN）'],
+      ['en-US', 'English（en-US）'],
+    ].map(([value, label]) => h('option', { value, selected: (voiceStatus.culture || 'zh-CN') === value }, label)));
     const voiceSpeak = h('input', { type: 'checkbox', checked: voiceStatus.autoSpeak !== false });
-    const voiceStateText = voiceStatus.supported
-      ? voiceStatus.running
-        ? '监听中'
-        : '已关闭'
-      : '当前系统不支持（仅 Windows 离线语音）';
+    const voiceStateText = !voiceStatus.supported
+      ? '当前系统不支持（仅 Windows 离线语音）'
+      : voiceStatus.lastError
+        ? `不可用：${voiceStatus.lastError}`
+        : voiceStatus.running
+          ? '监听中'
+          : '已关闭';
     const tone = h('input', { id: 'set-tone', value: persona.tone });
     const boundaries = h('textarea', { id: 'set-boundaries' }, persona.boundaries);
     const systemPrompt = h('textarea', { id: 'set-system', placeholder: '追加到 agent 提示词的自定义内容（可选）' }, persona.systemPrompt);
@@ -995,12 +1001,13 @@ const views = {
           h('span', { class: 'muted small' }, voiceStateText),
         ),
         h('div', { class: 'grid', style: 'grid-template-columns:1fr 1fr' },
-          h('div', { class: 'field' }, h('span', {}, '唤醒词'), voiceWake),
-          h('div', { class: 'field' }, h('span', {}, '语音回复'),
-            h('label', { class: 'row small', style: 'height:38px;gap:8px' }, voiceSpeak, h('span', {}, '朗读助手回复')),
-          ),
+          h('div', { class: 'field' }, h('span', {}, '唤醒词（多个用逗号分隔）'), voiceWake),
+          h('div', { class: 'field' }, h('span', {}, '识别语言'), voiceLang),
         ),
-        h('div', { class: 'hint-box' }, 'Windows 离线语音：说「坚果，帮我看看…」唤醒并下指令。声纹验证需要额外的声纹模型，暂未启用。'),
+        h('div', { class: 'field' }, h('span', {}, '语音回复'),
+          h('label', { class: 'row small', style: 'height:38px;gap:8px' }, voiceSpeak, h('span', {}, '朗读助手回复')),
+        ),
+        h('div', { class: 'hint-box' }, '中文唤醒词（坚果、贾维斯）可直接用；英文 Jarvis 需要 Windows 安装 English (US) 语音识别包，并把识别语言切到 en-US。声纹未启用，任何人喊唤醒词都能唤醒。'),
         h('div', { class: 'row' },
           h('button', {
             class: 'primary',
@@ -1008,7 +1015,7 @@ const views = {
               try {
                 const result = await api('/api/voice/config', {
                   method: 'PUT',
-                  body: { enabled: voiceEnabled.checked, wakeWord: voiceWake.value, autoSpeak: voiceSpeak.checked },
+                  body: { enabled: voiceEnabled.checked, wakeWord: voiceWake.value, culture: voiceLang.value, autoSpeak: voiceSpeak.checked },
                 });
                 toast(result.running ? '语音已开启，正在监听' : '语音设置已保存');
               } catch (err) {

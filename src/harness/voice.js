@@ -17,18 +17,23 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const LISTEN_SCRIPT = join(__dirname, '..', 'voice', 'listen.ps1');
 const SPEAK_SCRIPT = join(__dirname, '..', 'voice', 'speak.ps1');
 
-/** 从一句话里找唤醒词，返回是否唤醒与剩余命令。 */
+/** 从一句话里找唤醒词（支持逗号分隔的多个别名），返回是否唤醒与剩余命令。 */
 export function parseWake(text, wakeWord = '坚果') {
   const value = String(text || '').trim();
-  const word = String(wakeWord || '坚果').trim();
-  if (!word) return { woke: false, command: '' };
-  const index = value.indexOf(word);
-  if (index < 0) return { woke: false, command: '' };
-  const rest = `${value.slice(0, index)} ${value.slice(index + word.length)}`
-    .replace(/[，。！？、,.!?]/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
-  return { woke: true, command: rest };
+  const words = String(wakeWord || '坚果')
+    .split(/[,;，；]/)
+    .map((word) => word.trim())
+    .filter(Boolean);
+  for (const word of words) {
+    const index = value.indexOf(word);
+    if (index < 0) continue;
+    const rest = `${value.slice(0, index)} ${value.slice(index + word.length)}`
+      .replace(/[，。！？、,.!?]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    return { woke: true, command: rest };
+  }
+  return { woke: false, command: '' };
 }
 
 export class VoiceService {
@@ -52,6 +57,7 @@ export class VoiceService {
       running: Boolean(this.child),
       enabled: Boolean(config.enabled),
       wakeWord: config.wakeWord || '坚果',
+      culture: config.culture || 'zh-CN',
       autoSpeak: config.autoSpeak !== false,
       lastError: this.lastError,
     };
@@ -148,6 +154,7 @@ export class VoiceService {
       try {
         const event = JSON.parse(text);
         if (event.type === 'text') this.handleEvent(event);
+        if (event.type === 'error') this.lastError = String(event.message || '语音识别器不可用');
         if (event.type === 'ready') this.lastError = '';
       } catch {
         /* 非 JSON 输出忽略 */
