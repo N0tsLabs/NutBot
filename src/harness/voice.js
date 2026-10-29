@@ -41,6 +41,10 @@ export class VoiceService {
     this.core = core;
     this.supported = process.platform === 'win32' && existsSync(LISTEN_SCRIPT) && existsSync(SPEAK_SCRIPT);
     this.child = null;
+    this.pttChild = null;
+    this.pttBuffer = '';
+    this.pttTimer = null;
+    this.pttActive = false;
     this.listener = null;
     this.speaker = null;
     this.buffer = '';
@@ -59,6 +63,8 @@ export class VoiceService {
       wakeWord: config.wakeWord || '坚果',
       culture: config.culture || 'zh-CN',
       autoSpeak: config.autoSpeak !== false,
+      hotkey: config.hotkey || 'Ctrl+Shift+Space',
+      ptt: Boolean(this.pttChild) || this.pttActive,
       lastError: this.lastError,
     };
   }
@@ -97,6 +103,7 @@ export class VoiceService {
   }
 
   stop() {
+    this.stopPtt();
     if (this.child) {
       try {
         this.child.kill();
@@ -129,19 +136,90 @@ export class VoiceService {
 
   /** 按键说话：不喊唤醒词，直接进入 8 秒指令窗口。 */
   arm(seconds = 8) {
+    return this.startPtt(seconds);
+  }
+
+  /** 按住说话：不要求开启常驻语音，单独启动一次识别。 */
+  startPtt(seconds = 25) {
     if (!this.supported) {
       throw new N0tsError('当前系统不支持语音（仅 Windows）', { code: 'voice_unsupported', status: 400 });
     }
     const config = this.core.state.voice();
-    if (!config.enabled) {
-      throw new N0tsError('先在设置里开启语音，再使用按键说话', { code: 'voice_disabled', status: 400 });
+    this.lastError = '';
+    // 已开启常驻监听时复用同一个识别器，避免占用两次麦克风。
+    if (config.enabled && this.child) {
+      this.pttActive = true;
+      this.awaitingUntil = Date.now() + Math.max(5, Math.min(30, Number(seconds) || 25)) * 1000;
+      return { ...this.status(), awaiting: true, until: new Date(this.awaitingUntil).toISOString() };
     }
-    if (!this.child) this.start();
-    if (!this.child) {
-      throw new N0tsError(this.lastError || '麦克风启动失败', { code: 'voice_no_mic', status: 500 });
+    if (this.pttChild) return { ...this.status(), awaiting: true };
+
+    const child = spawn(
+      'powershell.exe',
+      ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', LISTEN_SCRIPT, config.culture || 'zh-CN', config.wakeWord || '坚果', 'ptt'],
+      { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] },
+    );
+    this.pttChild = child;
+    this.pttBuffer = '';
+    child.stdout.setEncoding('utf8');
+    child.stdout.on('data', (chunk) => this.onPttData(chunk));
+    child.stderr.setEncoding('utf8');
+    child.stderr.on('data', (chunk) => {
+      const text = String(chunk || '').trim();
+      if (text) this.lastError = text.slice(0, 300);
+    });
+    child.on('error', (err) => {
+      this.lastError = err.message;
+      if (this.pttChild === child) this.pttChild = null;
+    });
+    child.on('close', () => {
+      if (this.pttChild === child) this.pttChild = null;
+      if (this.pttTimer) clearTimeout(this.pttTimer);
+      this.pttTimer = null;
+    });
+    this.pttTimer = setTimeout(() => this.stopPtt(), Math.max(5, Math.min(30, Number(seconds) || 25)) * 1000);
+    return { ...this.status(), awaiting: true };
+  }
+
+  stopPtt() {
+    if (this.pttTimer) clearTimeout(this.pttTimer);
+    this.pttTimer = null;
+    this.pttActive = false;
+    this.awaitingUntil = 0;
+    if (this.pttChild) {
+      try {
+        this.pttChild.kill();
+      } catch {
+        /* ignore */
+      }
+      this.pttChild = null;
     }
-    this.awaitingUntil = Date.now() + Math.max(3, Math.min(30, Number(seconds) || 8)) * 1000;
-    return { ...this.status(), awaiting: true, until: new Date(this.awaitingUntil).toISOString() };
+    return this.status();
+  }
+
+  onPttData(chunk) {
+    this.pttBuffer += chunk;
+    const lines = this.pttBuffer.split(/\r?\n/);
+    this.pttBuffer = lines.pop() || '';
+    for (const line of lines) {
+      const text = line.trim();
+      if (!text) continue;
+      let event;
+      try {
+        event = JSON.parse(text);
+      } catch {
+        continue;
+      }
+      if (event.type === 'error') {
+        this.lastError = String(event.message || '语音识别器不可用');
+        this.stopPtt();
+      }
+      if (event.type === 'text' && event.text) {
+        const spoken = String(event.text).trim();
+        this.stopPtt();
+        this.send(spoken);
+      }
+    }
   }
 
   onData(chunk) {
@@ -164,7 +242,8 @@ export class VoiceService {
 
   handleEvent(event) {
     const config = this.core.state.voice();
-    if (!config.enabled) return;
+    if (!config.enabled && !this.pttActive) return;
+    if (this.pttActive && event.grammar === 'wake') return;
     if (event.grammar === 'wake') {
       this.awaitingUntil = Date.now() + 8000;
       return;
@@ -174,6 +253,13 @@ export class VoiceService {
 
   handleText(text) {
     const config = this.core.state.voice();
+    if (this.pttActive) {
+      this.pttActive = false;
+      this.awaitingUntil = 0;
+      const spoken = String(text || '').trim();
+      if (spoken) this.send(spoken);
+      return;
+    }
     if (!config.enabled) return;
     const now = Date.now();
     const wake = parseWake(text, config.wakeWord);

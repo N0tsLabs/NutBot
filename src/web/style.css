@@ -109,6 +109,8 @@ body::before {
   color: var(--text); font-size: 12px; line-height: 18px; cursor: pointer;
 }
 .chat-composer { display: grid; gap: 8px; flex: none; }
+#chat-mic.recording { border-color: rgba(220, 90, 90, 0.65); color: #f0b4b4; background: rgba(220, 90, 90, 0.12); animation: pttPulse 1.1s ease-in-out infinite; }
+@keyframes pttPulse { 50% { box-shadow: 0 0 0 5px rgba(220, 90, 90, 0.08); } }
 .chat-composer textarea { resize: vertical; min-height: 56px; }
 .chat-bubble.typing { display: flex; gap: 5px; align-items: center; padding: 14px 16px; }
 .chat-bubble.typing span { width: 6px; height: 6px; border-radius: 50%; background: var(--text-faint); animation: blink 1.2s infinite ease-in-out; }

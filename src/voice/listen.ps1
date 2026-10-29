@@ -17,6 +17,44 @@ if (-not $engine) {
   exit 2
 }
 
+$mode = if ($args.Count -gt 2 -and $args[2]) { $args[2] } else { 'wake' }
+
+# Push-to-talk: one dictation utterance, then exit. No wake grammar.
+if ($mode -eq 'ptt') {
+  $dictation = New-Object System.Speech.Recognition.DictationGrammar
+  $dictation.Name = 'ptt'
+  $engine.LoadGrammar($dictation)
+  $engine.SetInputToDefaultAudioDevice()
+  $global:pttDone = $false
+  $handler = {
+    param($sender, $eventArgs)
+    if (-not $eventArgs.Result) { return }
+    $payload = @{
+      type = 'text'
+      grammar = 'ptt'
+      text = $eventArgs.Result.Text
+      confidence = [math]::Round($eventArgs.Result.Confidence, 3)
+    }
+    [Console]::Out.WriteLine(($payload | ConvertTo-Json -Compress))
+    [Console]::Out.Flush()
+    $global:pttDone = $true
+  }
+  $engine.add_SpeechRecognized($handler)
+  $engine.RecognizeAsync([System.Speech.Recognition.RecognizeMode]::Single) | Out-Null
+  [Console]::Out.WriteLine('{"type":"ready"}')
+  [Console]::Out.Flush()
+  $deadline = (Get-Date).AddSeconds(25)
+  while (-not $global:pttDone -and (Get-Date) -lt $deadline) {
+    Start-Sleep -Milliseconds 100
+  }
+  if (-not $global:pttDone) {
+    $payload = @{ type = 'error'; message = 'ptt timeout' }
+    [Console]::Out.WriteLine(($payload | ConvertTo-Json -Compress))
+    [Console]::Out.Flush()
+  }
+  exit 0
+}
+
 # Wake word supports comma/semicolon separated aliases.
 $words = @($wakeWord -split '[,;]') | ForEach-Object { $_.Trim() } | Where-Object { $_ }
 if (-not $words -or $words.Count -eq 0) {

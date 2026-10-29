@@ -107,6 +107,7 @@ export function defaultVoice() {
     wakeWord: '坚果',
     autoSpeak: true,
     culture: 'zh-CN',
+    hotkey: 'Ctrl+Shift+Space',
     updatedAt: null,
   };
 }

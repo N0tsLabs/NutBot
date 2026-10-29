@@ -94,6 +94,7 @@ export function createApi(core) {
     ['GET', '/api/voice/status', 'admin', voiceStatus],
     ['PUT', '/api/voice/config', 'admin', updateVoiceConfig],
     ['POST', '/api/voice/arm', 'admin', armVoice],
+    ['POST', '/api/voice/ptt', 'admin', voicePtt],
     ['GET', '/api/browser/status', 'admin', browserStatus],
     ['GET', '/api/models/catalog', 'admin', modelCatalog],
     ['PUT', '/api/models', 'admin', saveModelProvider],
@@ -755,7 +756,13 @@ function updateVoiceConfig({ core, body }) {
 
 function armVoice({ core }) {
   assertInitialized(core);
-  return { ok: true, ...core.voice.arm(8) };
+  return { ok: true, ...core.voice.startPtt(30) };
+}
+
+function voicePtt({ core, body }) {
+  assertInitialized(core);
+  if (body?.action === 'stop') return { ok: true, ...core.voice.stopPtt() };
+  return { ok: true, ...core.voice.startPtt(30) };
 }
 
 /* ------------------------------- 模型 ------------------------------- */

@@ -135,6 +135,7 @@ export class HarnessState {
     if (patch.autoSpeak !== undefined) next.autoSpeak = Boolean(patch.autoSpeak);
     if (patch.wakeWord !== undefined) next.wakeWord = String(patch.wakeWord).slice(0, 20) || '坚果';
     if (patch.culture !== undefined) next.culture = String(patch.culture).slice(0, 20);
+    if (patch.hotkey !== undefined) next.hotkey = String(patch.hotkey).slice(0, 40) || 'Ctrl+Shift+Space';
     next.updatedAt = new Date().toISOString();
     this.set('voice/config', next);
     return next;

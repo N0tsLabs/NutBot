@@ -54,14 +54,18 @@ test('按键说话：不需要唤醒词，直接接收下一句', () => {
   assert.deepEqual(sent, ['现在几点了']);
 });
 
-test('按键说话：语音没开启时给出明确错误', () => {
+test('按键说话：语音没开启时也能直接开始（不再要求先开常驻语音）', (t) => {
   const core = {
     state: { voice: () => ({ enabled: false, wakeWord: '坚果', autoSpeak: false }) },
     chat: { active: null, send: async () => {} },
     events: { on() {}, off() {} },
   };
   const service = new VoiceService({ core });
-  assert.throws(() => service.arm(8), /开启语音/);
+  if (!service.supported) return t.skip('当前平台不支持语音');
+  const started = service.startPtt(2);
+  assert.equal(started.awaiting, true);
+  assert.equal(started.ptt, true);
+  service.stopPtt();
 });
 
 test('唤醒词别名：逗号分隔，任一命中都能唤醒', () => {

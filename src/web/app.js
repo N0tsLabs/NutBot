@@ -46,6 +46,7 @@ const state = {
   es: null,
   modal: null,
   chat: { messages: [], pending: false, runId: null, loaded: false, approvals: [], streaming: '', pendingImages: [] },
+  voice: { ptt: false, hotkey: 'Ctrl+Shift+Space' },
 };
 
 const $ = (selector, root = document) => root.querySelector(selector);
@@ -195,6 +196,11 @@ async function boot() {
   }
   showApp();
   await refreshAll();
+  api('/api/voice/status')
+    .then((voice) => {
+      if (voice?.hotkey) state.voice.hotkey = voice.hotkey;
+    })
+    .catch(() => {});
   connectEvents();
   navigate(location.hash.slice(1) || 'assistant');
 }
@@ -654,6 +660,52 @@ async function addChatImage(file) {
   }
 }
 
+function matchesHotkey(event, accelerator) {
+  const parts = String(accelerator || '').split('+').map((part) => part.trim().toLowerCase()).filter(Boolean);
+  if (!parts.length) return false;
+  const key = parts.pop();
+  const needCtrl = parts.includes('ctrl') || parts.includes('control');
+  const needAlt = parts.includes('alt');
+  const needShift = parts.includes('shift');
+  const needMeta = parts.includes('meta') || parts.includes('cmd') || parts.includes('command');
+  const eventKey = event.key === ' ' ? 'space' : String(event.key || '').toLowerCase();
+  return eventKey === key
+    && event.ctrlKey === needCtrl
+    && event.altKey === needAlt
+    && event.shiftKey === needShift
+    && event.metaKey === needMeta;
+}
+
+function updatePttButton() {
+  const button = $('#chat-mic');
+  if (!button) return;
+  button.textContent = state.voice.ptt ? '🎤 正在听…' : '🎤 按住说话';
+  button.classList.toggle('recording', state.voice.ptt);
+}
+
+async function startPushToTalk() {
+  if (state.voice.ptt) return;
+  state.voice.ptt = true;
+  updatePttButton();
+  try {
+    await api('/api/voice/ptt', { method: 'POST', body: { action: 'start' } });
+  } catch (err) {
+    state.voice.ptt = false;
+    updatePttButton();
+    toast(err.message, true);
+  }
+}
+
+function stopPushToTalk() {
+  if (!state.voice.ptt) return;
+  state.voice.ptt = false;
+  updatePttButton();
+  // 给识别器一点时间把最后一句收尾，再停止。
+  setTimeout(() => {
+    api('/api/voice/ptt', { method: 'POST', body: { action: 'stop' } }).catch(() => {});
+  }, 900);
+}
+
 async function sendChat() {
   const input = $('#chat-input');
   if (!input || state.chat.pending) return;
@@ -698,16 +750,17 @@ const views = {
     const mic = h('button', {
       id: 'chat-mic',
       class: 'ghost sm',
-      title: '按键说话（8 秒内说指令，不用喊唤醒词）',
-      onclick: async () => {
-        try {
-          await api('/api/voice/arm', { method: 'POST' });
-          toast('请说，8 秒内…');
-        } catch (err) {
-          toast(err.message, true);
-        }
+      title: '按住说话（默认快捷键 Ctrl+Shift+Space，可在设置里修改）',
+      onpointerdown: (event) => {
+        event.preventDefault();
+        startPushToTalk();
       },
-    }, '🎤 说话');
+      onpointerup: (event) => {
+        event.preventDefault();
+        stopPushToTalk();
+      },
+      onpointerleave: () => stopPushToTalk(),
+    }, '🎤 按住说话');
     const status = h('span', { id: 'chat-status', class: 'muted small' }, '');
     const fileInput = h('input', { id: 'chat-image-input', type: 'file', accept: 'image/*', multiple: true, class: 'hidden' });
     const imagePreview = h('div', { id: 'chat-images', class: 'chat-images-preview hidden' });
@@ -736,6 +789,7 @@ const views = {
     setTimeout(() => {
       input.focus();
       renderPendingImages();
+      updatePttButton();
       const list = $('#chat-list');
       if (list) list.scrollTop = list.scrollHeight;
     }, 40);
@@ -1093,6 +1147,7 @@ const views = {
       ['en-US', 'English（en-US）'],
     ].map(([value, label]) => h('option', { value, selected: (voiceStatus.culture || 'zh-CN') === value }, label)));
     const voiceSpeak = h('input', { type: 'checkbox', checked: voiceStatus.autoSpeak !== false });
+    const voiceHotkey = h('input', { value: voiceStatus.hotkey || 'Ctrl+Shift+Space', placeholder: '例如 Ctrl+Shift+Space' });
     const voiceStateText = !voiceStatus.supported
       ? '当前系统不支持（仅 Windows 离线语音）'
       : voiceStatus.lastError
@@ -1260,10 +1315,11 @@ const views = {
           h('div', { class: 'field' }, h('span', {}, '唤醒词（多个用逗号分隔）'), voiceWake),
           h('div', { class: 'field' }, h('span', {}, '识别语言'), voiceLang),
         ),
+        h('div', { class: 'field' }, h('span', {}, '按住说话快捷键'), voiceHotkey),
         h('div', { class: 'field' }, h('span', {}, '语音回复'),
           h('label', { class: 'row small', style: 'height:38px;gap:8px' }, voiceSpeak, h('span', {}, '朗读助手回复')),
         ),
-        h('div', { class: 'hint-box' }, '中文唤醒词（坚果、贾维斯）可直接用；英文 Jarvis 需要 Windows 安装 English (US) 语音识别包，并把识别语言切到 en-US。声纹未启用，任何人喊唤醒词都能唤醒。'),
+        h('div', { class: 'hint-box' }, '中文唤醒词（坚果、贾维斯）可直接用；英文 Jarvis 需要 Windows 安装 English (US) 语音识别包，并把识别语言切到 en-US。声纹未启用，任何人喊唤醒词都能唤醒。按住快捷键（默认 Ctrl+Shift+Space）或聊天页「按住说话」可直接说话，不需要开启常驻语音。'),
         h('div', { class: 'row' },
           h('button', {
             class: 'primary',
@@ -1271,8 +1327,9 @@ const views = {
               try {
                 const result = await api('/api/voice/config', {
                   method: 'PUT',
-                  body: { enabled: voiceEnabled.checked, wakeWord: voiceWake.value, culture: voiceLang.value, autoSpeak: voiceSpeak.checked },
+                  body: { enabled: voiceEnabled.checked, wakeWord: voiceWake.value, culture: voiceLang.value, autoSpeak: voiceSpeak.checked, hotkey: voiceHotkey.value },
                 });
+                state.voice.hotkey = voiceHotkey.value.trim() || 'Ctrl+Shift+Space';
                 toast(result.running ? '语音已开启，正在监听' : '语音设置已保存');
               } catch (err) {
                 toast(err.message, true);
@@ -2582,6 +2639,22 @@ window.addEventListener('hashchange', () => {
   const route = location.hash.slice(1) || 'assistant';
   if (route !== state.route) navigate(route, { push: false });
 });
+
+window.addEventListener('keydown', (event) => {
+  if (state.route !== 'assistant' || event.repeat) return;
+  if (!matchesHotkey(event, state.voice.hotkey)) return;
+  event.preventDefault();
+  startPushToTalk();
+});
+
+window.addEventListener('keyup', (event) => {
+  if (state.route !== 'assistant') return;
+  if (!matchesHotkey(event, state.voice.hotkey)) return;
+  event.preventDefault();
+  stopPushToTalk();
+});
+
+window.addEventListener('blur', () => stopPushToTalk());
 
 $('#nav').addEventListener('click', (event) => {
   const button = event.target.closest('button[data-route]');
