@@ -364,6 +364,7 @@ function navigate(route, options = {}) {
 
 async function render(options = {}) {
   const container = view();
+  container.classList.toggle('chat-view', state.route === 'assistant');
   const activeId = document.activeElement?.id || '';
   const selection = document.activeElement?.selectionStart ?? null;
   if (!options.silent) container.replaceChildren(h('div', { class: 'empty' }, '加载中…'));
