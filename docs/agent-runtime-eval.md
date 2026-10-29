@@ -67,7 +67,13 @@ Pi 主包 `@earendil-works/pi-coding-agent` 当前 1.4.0，约 23MB，依赖较�
 2. **中期（computer use）**：先用 Pi + `pi-computer-use` 做单机试点，把 Pi 以 `agent` 工具/子进程方式接入（RPC/JSON），由 N0tsBot 负责审批、身份、多设备路由。
 3. **长期**：如果试点稳定，再考虑把 Pi 的 computer-use 扩展能力抽象成 N0tsBot 的原生工具；否则维持“编码交给 Pi/OpenCode，生活操作交给 N0tsBot 工具”的分工。
 
-## 6. 需要决策
+## 6. 后续进展（2026-10-29）
+
+- **图片支持已落地**：聊天可粘贴/拖拽/选择图片，压缩为 JPEG 后上传 blob；模型以 OpenAI `image_url` content 接收。实测 DeepSeek V4 Flash Vision 能读出红底白字 `IMG-42`。
+- **Kimi 浏览器扩展已安装并实测**：daemon v2.0.27、扩展已连接；`navigate` / `snapshot` / `screenshot` / `close_session` 均通过。接入方案见 [kimi-browser.md](kimi-browser.md)。
+- 这意味着浏览器操作不必等 Pi：Kimi 扩展已经能提供真实登录态浏览器的导航、点击、填表和 ARIA 快照；computer use 的截图也能通过新图片通道喂给视觉模型。
+
+## 7. 需要决策
 
 - 是否允许我在这台机器上安装 Pi + `pi-computer-use` 做试点（会改全局 npm/scoop 环境，约 40MB，需要交互桌面）？
 - 还是先做低风险的 **文件工具 + Chrome CDP**，把“整理文件/浏览器搜索”跑稳，再评估 Pi？

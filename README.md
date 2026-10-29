@@ -44,6 +44,7 @@ n0ts import --from D:\backup\n0ts-2026-10-28 --home D:\n0ts-new
 
 - 说一句话，模型自己决定是直接回答，还是先调用工具；
 - **流式输出**：回复逐字出现，带光标动画；工具调用以卡片形式出现在对话里，带设备、路径和结果；
+- **图片**：粘贴、拖拽或选择图片，压缩后随消息发送；视觉模型可读截图（DeepSeek vision 实测红底白字识别）；
 - **多设备**：`device.*` 工具可以指定在哪台电脑上读文件、写文件、执行命令、复制文件；
 - 写文件 / 执行命令 / 跨设备复制会弹出审批卡片，允许后才执行；
 - 刷新/换设备后对话还在，消息存在共享 op log 里；
@@ -182,6 +183,7 @@ n0ts doctor
 长期记忆与主动交互的完整设计（分层、抽取、整理、主动唤醒）见 [docs/memory.md](docs/memory.md)。
 对话优先的整体架构（协调者/设备、会话模型、工具协议、语音）见 [docs/assistant.md](docs/assistant.md)。
 Agent 当前能力实测、Pi/OpenCode 对比与 computer use 选型见 [docs/agent-runtime-eval.md](docs/agent-runtime-eval.md)。
+Kimi 浏览器扩展的安装、实测与接入方案见 [docs/kimi-browser.md](docs/kimi-browser.md)。
 
 - 每条操作带 **HLC**（物理毫秒 + 逻辑计数 + 设备 ID），物理时钟回拨也不会乱序。
 - 标量 key 用 last-write-wins；列表 key 按 HLC 排序、按 op id 去重 —— 两台设备离线各写各的日记，合并后两条都在。

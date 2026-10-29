@@ -1,0 +1,7 @@
+feat: 聊天图片输入与视觉模型，Kimi 浏览器扩展评估
+
+- 支持粘贴/拖拽/选择图片，压缩 JPEG 上传 blob，消息展示缩略图
+- ChatService 以 OpenAI image_url content 发送图片，DeepSeek vision 实测识别 IMG-42
+- 修复 /api/blobs 原始二进制上传（之前被 JSON 解析拦截）并返回正确 MIME
+- 新增图片/blob 测试；docs/kimi-browser.md 记录安装、实测与接入方案
+- 100 个测试；重新打包

@@ -45,7 +45,7 @@ const state = {
   openTask: null,
   es: null,
   modal: null,
-  chat: { messages: [], pending: false, runId: null, loaded: false, approvals: [], streaming: '' },
+  chat: { messages: [], pending: false, runId: null, loaded: false, approvals: [], streaming: '', pendingImages: [] },
 };
 
 const $ = (selector, root = document) => root.querySelector(selector);
@@ -464,9 +464,18 @@ function richText(text) {
 function chatMessageNode(message) {
   const mine = message.role === 'user';
   const error = message.kind === 'error';
+  const images = (message.images || []).map((sha) =>
+    h('img', {
+      class: 'chat-image',
+      src: `/api/blobs/${sha}?token=${encodeURIComponent(state.token)}`,
+      alt: '图片',
+      loading: 'lazy',
+    }),
+  );
   return h('div', { class: `chat-msg ${mine ? 'user' : 'assistant'}` },
     h('div', { class: `chat-bubble${error ? ' error' : ''}` },
       h('div', { class: `chat-text${mine ? '' : ' rich'}` }, mine ? (message.text || '') : richText(message.text)),
+      images.length ? h('div', { class: 'chat-images' }, images) : null,
       h('div', { class: 'chat-meta' },
         fmtTime(message.at),
         message.model ? ` · ${message.model}` : '',
@@ -588,18 +597,79 @@ async function refreshChat() {
   updateChatChrome();
 }
 
+async function uploadChatImage(file) {
+  const bitmap = await createImageBitmap(file);
+  const scale = Math.min(1, 1600 / Math.max(bitmap.width, bitmap.height));
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+  canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+  canvas.getContext('2d').drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+  bitmap.close?.();
+  const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.82));
+  if (!blob) throw new Error('图片处理失败');
+  const response = await fetch('/api/blobs', {
+    method: 'POST',
+    headers: { authorization: `Bearer ${state.token}`, 'content-type': 'image/jpeg' },
+    body: await blob.arrayBuffer(),
+  });
+  const data = await response.json();
+  if (!response.ok || !data.ok) throw new Error(data?.error?.message || '图片上传失败');
+  return { sha: data.sha, url: URL.createObjectURL(blob), name: file.name || 'image' };
+}
+
+function renderPendingImages() {
+  const box = $('#chat-images');
+  if (!box) return;
+  box.classList.toggle('hidden', !state.chat.pendingImages.length);
+  box.replaceChildren(
+    ...state.chat.pendingImages.map((image, index) =>
+      h('div', { class: 'chat-image-item' },
+        h('img', { src: image.url, alt: image.name }),
+        h('button', {
+          type: 'button',
+          title: '移除',
+          onclick: () => {
+            URL.revokeObjectURL(image.url);
+            state.chat.pendingImages.splice(index, 1);
+            renderPendingImages();
+          },
+        }, '×'),
+      ),
+    ),
+  );
+}
+
+async function addChatImage(file) {
+  if (!file || !file.type.startsWith('image/')) return;
+  try {
+    const image = await uploadChatImage(file);
+    if (state.chat.pendingImages.some((item) => item.sha === image.sha)) {
+      URL.revokeObjectURL(image.url);
+      return;
+    }
+    state.chat.pendingImages.push(image);
+    renderPendingImages();
+  } catch (err) {
+    toast(err.message, true);
+  }
+}
+
 async function sendChat() {
   const input = $('#chat-input');
   if (!input || state.chat.pending) return;
   const text = input.value.trim();
-  if (!text) return toast('说点什么', true);
+  const images = state.chat.pendingImages.map((image) => image.sha);
+  if (!text && !images.length) return toast('说点什么，或者发一张图片', true);
   state.chat.streaming = '';
   state.chat.pending = true;
   input.value = '';
   updateChatChrome();
   renderChatList();
   try {
-    const result = await api('/api/chat/messages', { method: 'POST', body: { text } });
+    const result = await api('/api/chat/messages', { method: 'POST', body: { text, images } });
+    for (const image of state.chat.pendingImages) URL.revokeObjectURL(image.url);
+    state.chat.pendingImages = [];
+    renderPendingImages();
     state.chat.runId = result.runId;
     await refreshChat();
   } catch (err) {
@@ -639,6 +709,13 @@ const views = {
       },
     }, '🎤 说话');
     const status = h('span', { id: 'chat-status', class: 'muted small' }, '');
+    const fileInput = h('input', { id: 'chat-image-input', type: 'file', accept: 'image/*', multiple: true, class: 'hidden' });
+    const imagePreview = h('div', { id: 'chat-images', class: 'chat-images-preview hidden' });
+    const attach = h('button', { class: 'ghost sm', title: '发送图片', onclick: () => fileInput.click() }, '🖼 图片');
+    fileInput.addEventListener('change', () => {
+      for (const file of fileInput.files || []) addChatImage(file);
+      fileInput.value = '';
+    });
 
     input.addEventListener('keydown', (event) => {
       if (event.key === 'Enter' && !event.shiftKey) {
@@ -646,20 +723,41 @@ const views = {
         sendChat();
       }
     });
+    input.addEventListener('paste', (event) => {
+      const files = [...(event.clipboardData?.items || [])]
+        .filter((item) => item.kind === 'file' && item.type.startsWith('image/'))
+        .map((item) => item.getAsFile())
+        .filter(Boolean);
+      if (files.length) {
+        event.preventDefault();
+        for (const file of files) addChatImage(file);
+      }
+    });
     setTimeout(() => {
       input.focus();
+      renderPendingImages();
       const list = $('#chat-list');
       if (list) list.scrollTop = list.scrollHeight;
     }, 40);
 
     return h('div', { class: 'chat-wrap' },
       h('div', { id: 'chat-list', class: 'chat-list' }, chatNodes()),
-      h('div', { class: 'chat-composer card' },
+      h('div', {
+        class: 'chat-composer card',
+        ondragover: (event) => event.preventDefault(),
+        ondrop: (event) => {
+          event.preventDefault();
+          for (const file of event.dataTransfer?.files || []) addChatImage(file);
+        },
+      },
+        fileInput,
+        imagePreview,
         input,
         h('div', { class: 'composer-row' },
           h('span', { class: 'muted small' }, `${state.bootstrap?.device?.name || '本机'} · 本机工具`),
           h('span', { class: 'spacer' }),
           status,
+          attach,
           mic,
           stop,
           send,

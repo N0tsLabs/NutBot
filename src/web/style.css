@@ -97,6 +97,17 @@ body::before {
 .chat-text.rich .md-code { margin: 8px 0; padding: 10px 12px; background: #0a0c11; border: 1px solid var(--line-soft); border-radius: 8px; overflow: auto; font-size: 12px; }
 .chat-text.rich .md-code code { border: 0; background: none; padding: 0; }
 .chat-meta { margin-top: 6px; font-size: 10px; color: var(--text-faint); text-align: right; }
+.chat-images { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.chat-image { display: block; max-width: 340px; max-height: 260px; border-radius: 10px; border: 1px solid var(--line); }
+.chat-images-preview { display: flex; flex-wrap: wrap; gap: 8px; padding: 2px 0 4px; }
+.chat-images-preview.hidden { display: none; }
+.chat-image-item { position: relative; width: 64px; height: 64px; }
+.chat-image-item img { width: 100%; height: 100%; object-fit: cover; border-radius: 8px; border: 1px solid var(--line); }
+.chat-image-item button {
+  position: absolute; top: -6px; right: -6px; width: 20px; height: 20px; padding: 0;
+  border-radius: 50%; border: 1px solid var(--line); background: var(--panel-2);
+  color: var(--text); font-size: 12px; line-height: 18px; cursor: pointer;
+}
 .chat-composer { display: grid; gap: 8px; flex: none; }
 .chat-composer textarea { resize: vertical; min-height: 56px; }
 .chat-bubble.typing { display: flex; gap: 5px; align-items: center; padding: 14px 16px; }

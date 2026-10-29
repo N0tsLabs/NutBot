@@ -124,8 +124,8 @@ export function createApi(core) {
           throw badRequest('这台设备已经属于一个 Harness', 'already_initialized');
         }
 
-        const body = shouldParseBody(req) && rawBody?.length ? parseJson(rawBody) : {};
-        const result = await handler({ req, res, url, params, body, core });
+        const body = shouldParseBody(req, url) && rawBody?.length ? parseJson(rawBody) : {};
+        const result = await handler({ req, res, url, params, body, rawBody, core });
         if (result === HANDLED) return true;
         if (result && typeof result === 'object' && 'status' in result && 'body' in result) {
           sendJson(res, result.status, result.body);
@@ -712,7 +712,7 @@ function chatMessages({ core }) {
 
 async function chatSend({ core, body }) {
   assertInitialized(core);
-  const result = await core.chat.send({ text: body?.text });
+  const result = await core.chat.send({ text: body?.text, images: body?.images });
   return { ok: true, runId: result.runId, message: result.userMessage };
 }
 
@@ -998,8 +998,15 @@ function listAudit({ core, url }) {
 function getBlob({ core, params, res }) {
   assertInitialized(core);
   const buffer = core.blobs.read(params.sha);
+  const mime = buffer[0] === 0x89 && buffer[1] === 0x50
+    ? 'image/png'
+    : buffer[0] === 0xff && buffer[1] === 0xd8
+      ? 'image/jpeg'
+      : buffer[0] === 0x47 && buffer[1] === 0x49
+        ? 'image/gif'
+        : 'application/octet-stream';
   res.writeHead(200, {
-    'content-type': 'application/octet-stream',
+    'content-type': mime,
     'content-length': buffer.length,
     'cache-control': 'public, max-age=31536000, immutable',
   });
@@ -1007,10 +1014,9 @@ function getBlob({ core, params, res }) {
   return HANDLED;
 }
 
-async function putBlob({ core, req }) {
+async function putBlob({ core, rawBody }) {
   assertInitialized(core);
-  const { readBody } = await import('./http.js');
-  const raw = await readBody(req, core.blobs.maxBytes + 1024);
+  const raw = Buffer.isBuffer(rawBody) ? rawBody : Buffer.alloc(0);
   const result = await core.blobs.put(raw);
   return { ok: true, ...result };
 }
@@ -1092,7 +1098,8 @@ function matchPath(pattern, pathname) {
   return params;
 }
 
-function shouldParseBody(req) {
+function shouldParseBody(req, url) {
+  if (url?.pathname === '/api/blobs') return false;
   return ['POST', 'PUT', 'PATCH'].includes(req.method);
 }
 

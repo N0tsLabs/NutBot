@@ -33,6 +33,10 @@ function stubCore() {
       policy: () => ({}),
     },
     audit: { append() {} },
+    blobs: {
+      has: () => true,
+      read: () => Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]),
+    },
     kick() {},
     async cluster() {
       return { ok: true, devices: [{ id: 'dev_test', name: '测试机', online: true }] };
@@ -152,6 +156,24 @@ test('对话：拒绝批准后不执行写入', async (t) => {
   assert.equal(tool.ok, false);
   assert.match(tool.result.error, /拒绝/);
   assert.ok(!entries.some((entry) => entry.value?.role === 'assistant' && /写好了/.test(entry.value.text)));
+});
+
+test('对话：图片以 image_url content 发给模型', async (t) => {
+  const { core, entries } = stubCore();
+  let captured = null;
+  const chatFn = async (args) => {
+    if (!captured && Array.isArray(args.messages.at(-1)?.content)) captured = args;
+    return { text: '看到了', toolCalls: [], raw: null };
+  };
+  const service = new ChatService({ core, chatFn });
+  await service.send({ text: '这张图里是什么？', images: ['a'.repeat(64)] });
+  assert.ok(await waitFor(() => entries.some((entry) => entry.value?.role === 'assistant')));
+  const last = captured.messages.at(-1);
+  assert.ok(Array.isArray(last.content), '带图片的消息应该是 content 数组');
+  const image = last.content.find((part) => part.type === 'image_url');
+  assert.ok(image, '应该包含 image_url');
+  assert.match(image.image_url.url, /^data:image\/png;base64,/);
+  assert.ok(last.content.some((part) => part.type === 'text' && part.text.includes('这张图')));
 });
 
 test('对话：工具失败会作为错误结果回传', async (t) => {

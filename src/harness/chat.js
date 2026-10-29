@@ -72,12 +72,33 @@ export class ChatService {
     this.core.events.emit('chat.event', { at: Date.now(), ...event });
   }
 
+  /** 把带图片的消息转成模型能吃的 content；没有图片时保持纯字符串。 */
+  toModelContent(message, imageBudget = 0) {
+    const images = (message.images || []).slice(0, Math.max(0, Math.min(3, imageBudget)));
+    if (!images.length) return message.text || '';
+    const parts = [{ type: 'text', text: message.text || '（用户发来一张图片）' }];
+    for (const sha of images) {
+      try {
+        const buffer = this.core.blobs.read(sha);
+        const mime = buffer[0] === 0x89 && buffer[1] === 0x50 ? 'image/png' : 'image/jpeg';
+        parts.push({ type: 'image_url', image_url: { url: `data:${mime};base64,${buffer.toString('base64')}` } });
+      } catch {
+        /* 图片被清理时忽略 */
+      }
+    }
+    return parts;
+  }
+
   /* ------------------------------- 发送 ------------------------------- */
 
   async send(input) {
     if (this.active) throw conflict('上一条还在执行，等它完成或先停止');
     const text = String(input?.text || '').trim();
-    if (!text) throw badRequest('说点什么');
+    const images = (Array.isArray(input?.images) ? input.images : [])
+      .map((sha) => String(sha))
+      .filter((sha) => /^[a-f0-9]{64}$/.test(sha) && this.core.blobs?.has(sha))
+      .slice(0, 4);
+    if (!text && !images.length) throw badRequest('说点什么，或者发一张图片');
     if (text.length > 8000) throw badRequest('一次说太多了，控制在 8000 字以内');
 
     const userMessage = this.append({
@@ -85,6 +106,7 @@ export class ChatService {
       role: 'user',
       kind: 'text',
       text,
+      ...(images.length ? { images } : {}),
       at: new Date().toISOString(),
       deviceId: this.core.deviceId,
     });
@@ -192,13 +214,15 @@ export class ChatService {
       .filter(Boolean)
       .join('\n');
 
+    let imageBudget = 6;
     const history = this.messages(60)
       .filter((message) => message.role === 'user' || (message.role === 'assistant' && message.kind === 'text'))
       .slice(-HISTORY_LIMIT)
-      .map((message) => ({ role: message.role, content: message.text || '' }));
-
-    // 当前这条用户消息已经在 history 里；避免重复追加。
-    if (!history.length || history[history.length - 1].content !== text) history.push({ role: 'user', content: text });
+      .map((message) => {
+        const content = this.toModelContent(message, imageBudget);
+        imageBudget -= Math.min(3, message.images?.length || 0);
+        return { role: message.role, content };
+      });
 
     const convo = history;
     const schemas = toolSchemas(this.tools);
