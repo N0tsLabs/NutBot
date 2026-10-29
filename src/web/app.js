@@ -504,7 +504,7 @@ function chatMessageNode(message) {
     h('div', { class: `chat-bubble${error ? ' error' : ''}` },
       h('div', { class: `chat-text${mine ? '' : ' rich'}` }, mine ? (message.text || '') : richText(message.text)),
       images.length ? h('div', { class: 'chat-images' }, images) : null,
-      h('div', { class: 'chat-meta' },
+      message.compact ? null : h('div', { class: 'chat-meta' },
         fmtTime(message.at),
         message.model ? ` · ${message.model}` : '',
       ),
@@ -595,7 +595,7 @@ function chatNodes() {
   }
   if (state.chat.pending && !state.chat.streaming) {
     nodes.push(h('div', { class: 'chat-msg assistant' },
-      h('div', { class: 'chat-bubble typing' }, h('span', {}), h('span', {}), h('span', {})),
+      h('div', { class: 'chat-bubble typing' }, h('span', { class: 'typing-ellipsis' }, '...')),
     ));
   }
   return nodes;

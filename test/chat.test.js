@@ -4,7 +4,7 @@ import { EventEmitter } from 'node:events';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { ChatService } from '../src/harness/chat.js';
+import { ChatService, splitChatText } from '../src/harness/chat.js';
 import { createDeviceTools } from '../src/harness/device-tools.js';
 import { createLogger } from '../src/core/logger.js';
 
@@ -174,6 +174,34 @@ test('对话：图片以 image_url content 发给模型', async (t) => {
   assert.ok(image, '应该包含 image_url');
   assert.match(image.image_url.url, /^data:image\/png;base64,/);
   assert.ok(last.content.some((part) => part.type === 'text' && part.text.includes('这张图')));
+});
+
+test('splitChatText 一句一个气泡，代码块不拆', () => {
+  const parts = splitChatText('第一句。第二句！\n\n```js\nconsole.log(1);\nconsole.log(2);\n```\n最后一句？');
+  assert.deepEqual(parts, [
+    '第一句。',
+    '第二句！',
+    '```js\nconsole.log(1);\nconsole.log(2);\n```',
+    '最后一句？',
+  ]);
+});
+
+test('对话：最终回复拆成多条短消息，只有最后一条显示时间', async (t) => {
+  const { core, entries } = stubCore();
+  const service = new ChatService({
+    core,
+    replyDelayMs: 0,
+    chatFn: async () => ({ text: '先看一眼。目录里有三个文件夹。你想先看哪个？', toolCalls: [], raw: null }),
+  });
+  await service.send({ text: '看看目录' });
+  assert.ok(await waitFor(() => entries.filter((entry) => entry.value?.role === 'assistant').length >= 3));
+  const replies = entries.filter((entry) => entry.value?.role === 'assistant').map((entry) => entry.value);
+  assert.deepEqual(replies.map((message) => message.text), ['先看一眼。', '目录里有三个文件夹。', '你想先看哪个？']);
+  assert.equal(replies[0].compact, true);
+  assert.equal(replies[1].compact, true);
+  assert.equal(replies[2].compact, undefined);
+  assert.equal(replies[2].partCount, 3);
+  t.diagnostic(`assistant parts: ${replies.length}`);
 });
 
 test('对话：工具失败会作为错误结果回传', async (t) => {

@@ -24,6 +24,64 @@ function clamp(text, max = MAX_TOOL_CHARS) {
   return value.length > max ? `${value.slice(0, max)}\n…（已截断）` : value;
 }
 
+/** 把一段回复切成「一句一个气泡」；代码块整体保留，不拆行。 */
+export function splitChatText(text, maxChars = 140) {
+  const input = String(text || '').trim();
+  if (!input) return [];
+  const codeBlocks = [];
+  const protectedText = input.replace(/```[\s\S]*?```/g, (block) => {
+    codeBlocks.push(block);
+    return `\u0000${codeBlocks.length - 1}\u0000`;
+  });
+  const segments = [];
+  const push = (value) => {
+    const item = String(value || '').trim();
+    if (item) segments.push(item);
+  };
+  const splitLong = (value) => {
+    let rest = String(value);
+    while (rest.length > maxChars) {
+      let cut = rest.lastIndexOf('，', maxChars);
+      if (cut < maxChars * 0.45) cut = rest.lastIndexOf(',', maxChars);
+      if (cut < maxChars * 0.45) cut = rest.lastIndexOf(' ', maxChars);
+      if (cut < maxChars * 0.3) cut = maxChars;
+      push(rest.slice(0, cut + 1));
+      rest = rest.slice(cut + 1);
+    }
+    push(rest);
+  };
+
+  for (const paragraph of protectedText.split(/\n{2,}/)) {
+    if (!paragraph.trim()) continue;
+    for (const line of paragraph.split(/\n+/)) {
+      const code = line.match(/^\u0000(\d+)\u0000$/);
+      if (code) {
+        push(codeBlocks[Number(code[1])]);
+        continue;
+      }
+      const sentences = line
+        .split(/(?<=[。！？!?；;])\s*|(?<=[.!?])\s+/)
+        .map((sentence) => sentence.trim())
+        .filter(Boolean);
+      for (const sentence of sentences.length ? sentences : [line]) {
+        if (sentence.length > maxChars) splitLong(sentence);
+        else push(sentence);
+      }
+    }
+  }
+  return segments;
+}
+
+function delay(ms, signal) {
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, ms);
+    signal?.addEventListener('abort', () => {
+      clearTimeout(timer);
+      resolve();
+    }, { once: true });
+  });
+}
+
 function summarizeTool(name, result) {
   if (!result || typeof result !== 'object') return '完成';
   if (result.needsApproval) return '等待批准';
@@ -48,6 +106,7 @@ export class ChatService {
     this.active = null;
     this.pendingApprovals = new Map();
     this.autoApprove = options.autoApprove ?? process.env.N0TS_CHAT_AUTO_APPROVE === '1';
+    this.replyDelayMs = options.replyDelayMs ?? 420;
     this.failed = false;
   }
 
@@ -205,6 +264,9 @@ export class ChatService {
       deviceLine,
       identity.userName ? `用户昵称：${identity.userName}。` : '',
       memoryText ? `长期记忆（来自之前的对话）：\n${memoryText}` : '',
+      '你在用聊天软件和用户说话：默认一句话一个气泡，一次回复 1-3 句，尽量不超过 80 字。',
+      '不要写报告、标题、表格或大段列表；先回应对方，再补一句结论；需要澄清时只问一个问题。',
+      '只有用户明确要求详细方案、代码或步骤时才展开，其余时候像朋友聊天一样短。',
       '你可以调用工具查看和操作设备。需要事实时先调用工具，不要编造文件内容或命令输出。',
       '需要操作其它电脑时，把工具的 device 参数设成对应设备名；不确定有哪些设备就先调用 list_devices。',
       '需要写文件或执行命令时直接调用工具，不要只给方案、也不要先问“要不要我做”；审批由客户端自动处理，用户拒绝时你会收到错误。',
@@ -240,8 +302,7 @@ export class ChatService {
         system,
         tools: schemas,
         maxTokens: 1200,
-        stream: true,
-        onDelta: (delta) => this.emit({ type: 'delta', runId, text: delta }),
+        stream: false,
         signal,
       });
 
@@ -308,18 +369,33 @@ export class ChatService {
       }
 
       const finalText = String(reply.text || '').trim() || '（模型没有返回内容）';
-      const assistantMessage = this.append({
-        id: randomId('msg', 12),
-        role: 'assistant',
-        kind: 'text',
-        text: finalText,
-        at: new Date().toISOString(),
-        runId,
-        deviceId: this.core.deviceId,
-        usage: reply.usage || null,
-        model: reply.model || model,
-      });
-      this.emit({ type: 'message', message: assistantMessage });
+      const parts = splitChatText(finalText);
+      for (let index = 0; index < parts.length; index += 1) {
+        if (signal.aborted) {
+          this.emit({ type: 'run.end', runId, ok: false, stopped: true });
+          return;
+        }
+        const assistantMessage = this.append({
+          id: randomId('msg', 12),
+          role: 'assistant',
+          kind: 'text',
+          text: parts[index],
+          at: new Date(Date.now() + index).toISOString(),
+          runId,
+          deviceId: this.core.deviceId,
+          ...(index === parts.length - 1 ? { usage: reply.usage || null } : {}),
+          model: reply.model || model,
+          ...(parts.length > 1
+            ? {
+                ...(index < parts.length - 1 ? { compact: true } : {}),
+                partIndex: index,
+                partCount: parts.length,
+              }
+            : {}),
+        });
+        this.emit({ type: 'message', message: assistantMessage });
+        if (index < parts.length - 1) await delay(this.replyDelayMs, signal);
+      }
       this.emit({ type: 'run.end', runId, ok: true });
       void this.memory
         .extract({ userText: text, assistantText: finalText, runId })
