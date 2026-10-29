@@ -43,7 +43,22 @@ function runShell(command, options = {}) {
   const timeoutMs = Math.min(900, Math.max(1, Number(options.timeoutSec) || 60)) * 1000;
   return new Promise((resolvePromise) => {
     const started = Date.now();
-    const child = spawn(command, { shell: true, cwd, windowsHide: true, env: process.env });
+    // Windows 默认走 PowerShell：模型更常写 Move-Item / New-Item 这类命令，
+    // cmd.exe 会直接报「不是内部或外部命令」。macOS/Linux 仍走系统 shell。
+    const child = process.platform === 'win32'
+      ? spawn(
+          'powershell.exe',
+          [
+            '-NoProfile',
+            '-NonInteractive',
+            '-ExecutionPolicy',
+            'Bypass',
+            '-Command',
+            `[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; $OutputEncoding=[Console]::OutputEncoding; ${command}`,
+          ],
+          { cwd, windowsHide: true, env: process.env },
+        )
+      : spawn(command, { shell: true, cwd, windowsHide: true, env: process.env });
     let stdout = '';
     let stderr = '';
     let done = false;
@@ -123,7 +138,7 @@ export function createDeviceTools({ core }) {
     },
 
     run: {
-      description: '在本机执行一条 shell 命令。需要用户批准。',
+      description: '在本机执行一条命令（Windows 默认 PowerShell，macOS/Linux 默认 shell）。需要用户批准。',
       parameters: {
         type: 'object',
         properties: {
