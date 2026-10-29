@@ -120,6 +120,34 @@ test('chatCompletion 在 404 时回退到 /v1 路径', async () => {
   assert.match(urls[1], /\/v1\/chat\/completions$/);
 });
 
+test('chatCompletion 流式返回并逐段回调', async () => {
+  const encoder = new TextEncoder();
+  const chunks = [
+    'data: {"choices":[{"delta":{"content":"你"}}]}\n\n',
+    'data: {"choices":[{"delta":{"content":"好"}}]}\n\n',
+    'data: [DONE]\n\n',
+  ];
+  const body = new ReadableStream({
+    start(controller) {
+      for (const chunk of chunks) controller.enqueue(encoder.encode(chunk));
+      controller.close();
+    },
+  });
+  const fetchImpl = async () => ({ ok: true, status: 200, body, text: async () => '' });
+  const deltas = [];
+  const result = await chatCompletion({
+    provider: { id: 'deepseek', api: 'https://api.deepseek.com', npm: '@ai-sdk/openai-compatible' },
+    apiKey: 'sk-test',
+    model: 'deepseek-flash',
+    messages: [{ role: 'user', content: 'hi' }],
+    stream: true,
+    onDelta: (text) => deltas.push(text),
+    fetchImpl,
+  });
+  assert.equal(result.text, '你好');
+  assert.deepEqual(deltas, ['你', '好']);
+});
+
 test('maskProvider 不泄漏 Key', () => {
   const masked = maskProvider({ apiKey: 'sk-1234567890', baseURL: 'https://x' });
   assert.equal(masked.apiKey, undefined);

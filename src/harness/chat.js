@@ -213,6 +213,8 @@ export class ChatService {
         system,
         tools: schemas,
         maxTokens: 1200,
+        stream: true,
+        onDelta: (delta) => this.emit({ type: 'delta', runId, text: delta }),
         signal,
       });
 

@@ -14,6 +14,7 @@ const TERMINAL = ['succeeded', 'failed', 'canceled', 'timeout', 'rejected'];
 const ROUTES = [
   ['assistant', '助手'],
   ['devices', '设备'],
+  ['tasks', '执行记录'],
   ['memory', '记忆'],
   ['models', '模型'],
   ['automation', '自动化'],
@@ -23,6 +24,7 @@ const ROUTES = [
 const PAGE_META = {
   assistant: ['助手', '和它说一句话，它自己决定做什么'],
   devices: ['设备', '配对后的电脑共享同一个 Harness'],
+  tasks: ['执行记录', '对话里产生的工具调用与任务'],
   memory: ['记忆', '随 Harness 同步的长期记忆'],
   models: ['模型', '选择供应商、填入 Key，或完全自定义'],
   automation: ['自动化', '定时任务、技能与 MCP 配置'],
@@ -43,7 +45,7 @@ const state = {
   openTask: null,
   es: null,
   modal: null,
-  chat: { messages: [], pending: false, runId: null, loaded: false, approvals: [] },
+  chat: { messages: [], pending: false, runId: null, loaded: false, approvals: [], streaming: '' },
 };
 
 const $ = (selector, root = document) => root.querySelector(selector);
@@ -84,6 +86,27 @@ function fmtTime(value) {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return String(value);
   return date.toLocaleString('zh-CN', { hour12: false, month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' });
+}
+
+function fmtDuration(start, end) {
+  const from = Date.parse(start);
+  const to = end ? Date.parse(end) : Date.now();
+  if (!Number.isFinite(from) || !Number.isFinite(to) || to < from) return '—';
+  const elapsed = to - from;
+  if (elapsed < 1000) return '<1 秒';
+  const total = Math.round(elapsed / 1000);
+  const hours = Math.floor(total / 3600);
+  const minutes = Math.floor((total % 3600) / 60);
+  const seconds = total % 60;
+  if (hours > 0) return `${hours} 小时 ${minutes} 分 ${seconds} 秒`;
+  if (minutes > 0) return `${minutes} 分 ${seconds} 秒`;
+  return `${seconds} 秒`;
+}
+
+function fmtClock(value) {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return '—';
+  return date.toLocaleTimeString('zh-CN', { hour12: false });
 }
 
 function truncate(text, max) {
@@ -287,6 +310,13 @@ function connectEvents() {
   });
   source.addEventListener('chat.event', (event) => {
     const payload = JSON.parse(event.data);
+    if (payload.type === 'delta') {
+      state.chat.streaming += payload.text || '';
+      state.chat.pending = true;
+      renderChatList();
+      updateChatChrome();
+      return;
+    }
     if (payload.type === 'approval') {
       state.chat.approvals.push({ id: payload.id, tool: payload.tool, args: payload.args });
       renderChatList();
@@ -295,10 +325,14 @@ function connectEvents() {
       state.chat.approvals = state.chat.approvals.filter((approval) => approval.id !== payload.id);
       renderChatList();
     }
+    if (payload.type === 'message' && payload.message?.role === 'assistant') {
+      state.chat.streaming = '';
+    }
     if (payload.type === 'run.end') {
       state.chat.pending = false;
       state.chat.runId = null;
       state.chat.approvals = [];
+      state.chat.streaming = '';
       updateChatChrome();
     }
     if (['message', 'tool', 'run.end'].includes(payload.type)) scheduleChatRefresh();
@@ -370,12 +404,68 @@ function fmtBytes(bytes) {
   return `${(size / 1024 / 1024).toFixed(1)} MB`;
 }
 
+function inlineText(text) {
+  const fragment = document.createDocumentFragment();
+  const pattern = /(\*\*[^*]+\*\*|`[^`\n]+`)/g;
+  let last = 0;
+  let match;
+  while ((match = pattern.exec(text))) {
+    if (match.index > last) fragment.append(document.createTextNode(text.slice(last, match.index)));
+    const token = match[0];
+    if (token.startsWith('**')) {
+      const strong = document.createElement('strong');
+      strong.textContent = token.slice(2, -2);
+      fragment.append(strong);
+    } else {
+      const code = document.createElement('code');
+      code.textContent = token.slice(1, -1);
+      fragment.append(code);
+    }
+    last = pattern.lastIndex;
+  }
+  if (last < text.length) fragment.append(document.createTextNode(text.slice(last)));
+  return fragment;
+}
+
+function richText(text) {
+  const fragment = document.createDocumentFragment();
+  const parts = String(text || '').split('```');
+  parts.forEach((part, index) => {
+    if (index % 2 === 1) {
+      const pre = document.createElement('pre');
+      pre.className = 'md-code';
+      const code = document.createElement('code');
+      code.textContent = part.replace(/^[a-zA-Z0-9_-]+\n/, '').replace(/\n$/, '');
+      pre.append(code);
+      fragment.append(pre);
+      return;
+    }
+    for (const line of part.split('\n')) {
+      if (!line.trim()) {
+        fragment.append(document.createElement('br'));
+        continue;
+      }
+      const bullet = line.match(/^\s*[-*]\s+(.*)$/);
+      const row = document.createElement('div');
+      if (bullet) {
+        row.className = 'md-li';
+        row.append(document.createTextNode('• '), inlineText(bullet[1]));
+      } else {
+        row.className = 'md-p';
+        row.append(inlineText(line));
+      }
+      fragment.append(row);
+    }
+  });
+  return fragment;
+}
+
 function chatMessageNode(message) {
   const mine = message.role === 'user';
   const error = message.kind === 'error';
   return h('div', { class: `chat-msg ${mine ? 'user' : 'assistant'}` },
     h('div', { class: `chat-bubble${error ? ' error' : ''}` },
-      h('div', { class: 'chat-text' }, message.text || ''),
+      h('div', { class: `chat-text${mine ? '' : ' rich'}` }, mine ? (message.text || '') : richText(message.text)),
       h('div', { class: 'chat-meta' },
         fmtTime(message.at),
         message.model ? ` · ${message.model}` : '',
@@ -460,7 +550,12 @@ function chatNodes() {
     message.role === 'tool' ? toolMessageNode(message) : chatMessageNode(message),
   );
   for (const approval of state.chat.approvals) nodes.push(approvalNode(approval));
-  if (state.chat.pending) {
+  if (state.chat.streaming) {
+    nodes.push(h('div', { class: 'chat-msg assistant' },
+      h('div', { class: 'chat-bubble streaming' }, state.chat.streaming),
+    ));
+  }
+  if (state.chat.pending && !state.chat.streaming) {
     nodes.push(h('div', { class: 'chat-msg assistant' },
       h('div', { class: 'chat-bubble typing' }, h('span', {}), h('span', {}), h('span', {})),
     ));
@@ -497,6 +592,7 @@ async function sendChat() {
   if (!input || state.chat.pending) return;
   const text = input.value.trim();
   if (!text) return toast('说点什么', true);
+  state.chat.streaming = '';
   state.chat.pending = true;
   input.value = '';
   updateChatChrome();
@@ -524,7 +620,6 @@ async function stopChat() {
 
 const views = {
   async assistant() {
-    await refreshTasks().catch(() => {});
     await refreshChat().catch(() => {});
     const input = h('textarea', { id: 'chat-input', rows: '2', placeholder: '和坚果说点什么…' });
     const send = h('button', { id: 'chat-send', class: 'primary', onclick: () => sendChat() }, '发送');
@@ -550,7 +645,11 @@ const views = {
         sendChat();
       }
     });
-    setTimeout(() => input.focus(), 40);
+    setTimeout(() => {
+      input.focus();
+      const list = $('#chat-list');
+      if (list) list.scrollTop = list.scrollHeight;
+    }, 40);
 
     return h('div', { class: 'chat-wrap' },
       h('div', { id: 'chat-list', class: 'chat-list' }, chatNodes()),
@@ -565,14 +664,20 @@ const views = {
           send,
         ),
       ),
-      h('div', { class: 'section-title' },
-        h('h2', {}, '执行记录'),
+    );
+  },
+
+  async tasks() {
+    await refreshTasks();
+    return h('div', {},
+      h('div', { class: 'toolbar' },
+        h('span', { class: 'muted small' }, `共 ${state.tasks.length} 条执行记录`),
         h('span', { class: 'spacer' }),
         h('button', { class: 'ghost sm', onclick: () => render() }, '刷新'),
       ),
       state.tasks.length
-        ? h('div', { class: 'card pad-none' }, taskTable(state.tasks.slice(0, 8)))
-        : h('div', { class: 'card empty', style: 'padding:22px' }, '对话里调用过的任务会出现在这里。'),
+        ? h('div', { class: 'card pad-none' }, taskTable(state.tasks))
+        : h('div', { class: 'card empty' }, h('span', { class: 'big' }, '◈'), '还没有执行记录。对话里调用过的任务会出现在这里。'),
     );
   },
 
@@ -1100,13 +1205,14 @@ function taskTable(tasks) {
     h(
       'table',
       {},
-      h('thead', {}, h('tr', {}, h('th', {}, '状态'), h('th', {}, '任务'), h('th', {}, '设备'), h('th', {}, '时间'))),
+      h('thead', {}, h('tr', {}, h('th', {}, '状态'), h('th', {}, '任务'), h('th', {}, '设备'), h('th', {}, '时间'), h('th', {}, '耗时'))),
       h('tbody', {}, tasks.map((task) =>
         h('tr', { class: 'clickable', onclick: () => openTask(task.id, task.deviceId, Boolean(task.remote)) },
           h('td', {}, badge(task.status)),
           h('td', {}, h('div', { class: 'task-hit' }, h('span', { class: 'title' }, truncate(task.title, 60)), h('span', { class: 'id' }, task.id))),
           h('td', { class: 'muted small' }, deviceName(task.deviceId)),
           h('td', { class: 'muted small' }, fmtTime(task.createdAt)),
+          h('td', { class: 'muted small', style: 'white-space:nowrap' }, fmtDuration(task.createdAt, task.finishedAt)),
         ),
       )),
     ),
@@ -1148,6 +1254,7 @@ async function openTask(id, deviceId, remote) {
   }
 
   const output = h('pre', { class: 'log' }, task.output || (TERMINAL.includes(task.status) ? '(无输出)' : '等待输出…'));
+  const duration = fmtDuration(task.createdAt, task.finishedAt);
   const statusBox = h('div', {}, badge(task.status));
   const headBadge = h('div', {}, badge(task.status));
   state.openTask = { id: task.id, deviceId: task.deviceId, remote: Boolean(remote || task.remote), outputBox: output, statusBox, headBadge };
@@ -1159,6 +1266,17 @@ async function openTask(id, deviceId, remote) {
   if (!TERMINAL.includes(task.status)) {
     actions.append(h('button', { class: 'danger', onclick: async () => { await api(`/api/tasks/${task.id}/cancel${query}`, { method: 'POST' }); toast('已取消'); refreshOpen(); } }, '取消'));
   }
+  actions.append(h('button', {
+    class: 'ghost',
+    onclick: async () => {
+      try {
+        await navigator.clipboard.writeText(task.output || '');
+        toast('输出已复制');
+      } catch {
+        toast('复制失败', true);
+      }
+    },
+  }, '复制输出'));
   actions.append(h('button', { class: 'ghost', onclick: closeModal }, '关闭'));
 
   const body = h(
@@ -1172,18 +1290,22 @@ async function openTask(id, deviceId, remote) {
       h('dt', {}, '执行器'), h('dd', {}, task.executor),
       h('dt', {}, '创建'), h('dd', {}, fmtTime(task.createdAt)),
       ...(task.finishedAt ? [h('dt', {}, '结束'), h('dd', {}, `${fmtTime(task.finishedAt)} · exit ${task.exitCode ?? '-'}`)] : []),
+      h('dt', {}, '耗时'), h('dd', { style: 'font-weight:600' }, duration),
       ...(task.error ? [h('dt', {}, '错误'), h('dd', { style: 'color:var(--red)' }, task.error)] : []),
       ...(task.policy ? [h('dt', {}, '策略'), h('dd', { class: 'muted small' }, `${task.policy} · ${task.policyReason || ''}`)] : []),
       ...(task.command ? [h('dt', {}, '命令'), h('dd', { class: 'mono small' }, task.command)] : []),
       ...(task.prompt ? [h('dt', {}, '提示'), h('dd', { class: 'muted small' }, truncate(task.prompt, 400))] : []),
     ),
     h('div', { class: 'field' }, h('span', {}, '输出'), output),
-    h('div', { class: 'field' }, h('span', {}, '事件'), h('div', { class: 'muted small mono', style: 'white-space:pre-wrap' },
-      (task.events || []).slice(-14).map((event) => `${event.at.slice(11, 19)}  ${event.type}`).join('\n'))),
+    h('div', { class: 'field' }, h('span', {}, '事件'), h('div', { class: 'task-events mono' },
+      (task.events || []).slice(-20).map((event) => {
+        const offset = Math.max(0, Math.round((Date.parse(event.at) - Date.parse(task.createdAt)) / 1000));
+        return `${fmtClock(event.at)}  +${offset}s  ${event.type}`;
+      }).join('\n'))),
   );
 
   openModal(h('div', {},
-    h('div', { class: 'modal-head' }, h('div', { style: 'flex:1' }, h('h3', {}, task.title), h('div', { class: 'muted small mono' }, task.id)), headBadge),
+    h('div', { class: 'modal-head' }, h('div', { style: 'flex:1' }, h('h3', {}, task.title), h('div', { class: 'muted small mono' }, `${task.id} · 耗时 ${duration}`)), headBadge),
     body,
     actions,
   ));
@@ -2308,6 +2430,11 @@ async function finishWizard() {
 window.addEventListener('hashchange', () => {
   const route = location.hash.slice(1) || 'assistant';
   if (route !== state.route) navigate(route, { push: false });
+});
+
+$('#nav').addEventListener('click', (event) => {
+  const button = event.target.closest('button[data-route]');
+  if (button) navigate(button.dataset.route);
 });
 
 window.n0tsDesktop?.onPairLink?.((link) => {

@@ -283,7 +283,7 @@ export async function chatCompletion(options) {
   const payload = {
     model,
     messages: [...(system ? [{ role: 'system', content: system }] : []), ...messages],
-    stream: false,
+    stream: Boolean(options.stream),
     ...(options.maxTokens ? { max_tokens: options.maxTokens } : {}),
     ...(options.temperature !== undefined ? { temperature: options.temperature } : {}),
     ...(options.tools?.length
@@ -299,6 +299,24 @@ export async function chatCompletion(options) {
 
   let lastError = null;
   for (const url of attempts) {
+    if (options.stream) {
+      try {
+        return await streamOpenAI({
+          url,
+          payload,
+          headers: { ...authHeaders(kind, apiKey), 'content-type': 'application/json' },
+          signal,
+          fetchImpl,
+          model,
+          provider,
+          onDelta: options.onDelta,
+        });
+      } catch (err) {
+        if (![404, 405].includes(err.status)) throw err;
+        lastError = err;
+        continue;
+      }
+    }
     const { response, data } = await requestJson(url, {
       method: 'POST',
       headers: { ...authHeaders(kind, apiKey), 'content-type': 'application/json' },
@@ -327,6 +345,106 @@ export async function chatCompletion(options) {
     if (![404, 405].includes(response.status)) throw lastError;
   }
   throw lastError || new N0tsError('模型调用失败', { code: 'model_error' });
+}
+
+/** OpenAI 兼容的流式对话：边读边回调，最后返回完整文本和工具调用。 */
+async function streamOpenAI(options) {
+  const { url, payload, headers, signal, fetchImpl, model, provider, onDelta } = options;
+  const response = await fetchImpl(url, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(payload),
+    signal,
+  });
+  if (!response.ok) {
+    const text = await response.text();
+    let data = null;
+    try {
+      data = text ? JSON.parse(text) : null;
+    } catch {
+      data = { raw: text.slice(0, 500) };
+    }
+    throw explainError(response.status, data);
+  }
+  if (!response.body) throw new N0tsError('供应商没有返回流式响应', { code: 'stream_unavailable', status: 502 });
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  let content = '';
+  let reasoning = '';
+  const pendingCalls = [];
+  let finished = false;
+
+  while (!finished) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    const blocks = buffer.split('\n\n');
+    buffer = blocks.pop() || '';
+    for (const block of blocks) {
+      const line = block
+        .split('\n')
+        .find((item) => item.startsWith('data:'));
+      if (!line) continue;
+      const data = line.slice(5).trim();
+      if (data === '[DONE]') {
+        finished = true;
+        break;
+      }
+      let chunk;
+      try {
+        chunk = JSON.parse(data);
+      } catch {
+        continue;
+      }
+      const delta = chunk.choices?.[0]?.delta || {};
+      if (typeof delta.content === 'string' && delta.content) {
+        content += delta.content;
+        onDelta?.(delta.content);
+      }
+      if (typeof delta.reasoning_content === 'string') reasoning += delta.reasoning_content;
+      if (Array.isArray(delta.tool_calls)) {
+        for (const call of delta.tool_calls) {
+          const index = Number.isInteger(call.index) ? call.index : 0;
+          pendingCalls[index] = pendingCalls[index] || { id: '', name: '', arguments: '' };
+          if (call.id) pendingCalls[index].id = call.id;
+          if (call.function?.name) {
+            pendingCalls[index].name = pendingCalls[index].name
+              ? `${pendingCalls[index].name}${call.function.name}`
+              : call.function.name;
+          }
+          if (call.function?.arguments) pendingCalls[index].arguments += call.function.arguments;
+        }
+      }
+    }
+  }
+
+  const toolCalls = pendingCalls
+    .filter(Boolean)
+    .filter((call) => call.name)
+    .map((call, index) => ({
+      id: call.id || `call_${index}`,
+      name: call.name,
+      arguments: call.arguments || '{}',
+    }));
+  const raw = {
+    role: 'assistant',
+    content: content || '',
+    tool_calls: toolCalls.map((call) => ({
+      id: call.id,
+      type: 'function',
+      function: { name: call.name, arguments: call.arguments },
+    })),
+  };
+  return {
+    text: content || reasoning,
+    toolCalls,
+    raw,
+    usage: null,
+    model,
+    provider: provider.id,
+  };
 }
 
 /** 解析当前 Harness 的默认模型（聊天与记忆抽取共用）。 */
