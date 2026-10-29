@@ -1085,6 +1085,7 @@ const views = {
     const userName = h('input', { id: 'set-user-name', value: identity.userName || '', placeholder: '它该怎么称呼你' });
     const proactiveEnabled = h('input', { type: 'checkbox', checked: proactive.enabled !== false });
     const voiceStatus = await api('/api/voice/status').catch(() => ({ supported: false, enabled: false, wakeWord: '坚果', autoSpeak: true }));
+    const browser = await api('/api/browser/status').catch(() => ({ connected: false, installed: false, running: false }));
     const voiceEnabled = h('input', { type: 'checkbox', checked: voiceStatus.enabled });
     const voiceWake = h('input', { value: voiceStatus.wakeWord || '坚果', placeholder: '唤醒词，例如 坚果、贾维斯' });
     const voiceLang = h('select', {}, [
@@ -1195,6 +1196,57 @@ const views = {
         h('div', { class: 'row' }, h('button', { class: 'primary', onclick: saveHarness }, '保存并同步')),
       ),
       h('p', { class: 'muted small' }, '这些内容存在共享状态里：在任意一台设备修改，几秒内所有设备都会变成同一个助手。'),
+
+      h('div', { class: 'section-title' }, h('h2', {}, '浏览器')),
+      h('div', { class: 'card', style: 'display:grid;gap:12px' },
+        h('div', { class: 'row' },
+          h('span', { class: `browser-state ${browser.connected ? 'ok' : 'off'}` },
+            h('span', { class: 'dot' }),
+            browser.connected
+              ? `已连接${browser.extensionVersion ? ` · 扩展 v${browser.extensionVersion}` : ''}`
+              : browser.running
+                ? '未连接：扩展没有连上'
+                : browser.installed
+                  ? '未连接：Kimi daemon 没有运行'
+                  : '未连接：还没有安装 Kimi 扩展',
+          ),
+          h('span', { class: 'spacer' }),
+          h('button', { class: 'ghost sm', onclick: () => render() }, '重新检测'),
+        ),
+        browser.connected
+          ? h('div', { class: 'hint-box' }, 'Agent 可以通过 Kimi 浏览器扩展操作你当前登录的浏览器；点击、填表、打开页面会先弹审批。')
+          : h('div', { class: 'hint-box', style: 'display:grid;gap:10px' },
+              h('div', {}, '按 Kimi 官方步骤安装并连接扩展：'),
+              h('ol', { style: 'margin:0 0 0 18px;padding:0;display:grid;gap:4px' },
+                h('li', {}, '安装 Kimi 浏览器扩展（Chrome / Edge），并固定到工具栏；'),
+                h('li', {}, '打开扩展，按提示登录并允许连接本机；'),
+                h('li', {}, '如果本机还没有 daemon，先运行下面的官方安装命令；'),
+                h('li', {}, '回到这里点「重新检测」。'),
+              ),
+              h('div', { class: 'row' },
+                h('a', {
+                  href: browser.installUrl || 'https://www.kimi.com/products/kimi-webbridge',
+                  target: '_blank',
+                  rel: 'noreferrer',
+                  class: 'primary',
+                  style: 'text-decoration:none',
+                }, '打开 Kimi 安装页'),
+                h('button', {
+                  class: 'ghost sm',
+                  onclick: async () => {
+                    try {
+                      await navigator.clipboard.writeText(browser.installCommand || 'irm https://cdn.kimi.com/webbridge/install.ps1 | iex');
+                      toast('安装命令已复制');
+                    } catch {
+                      toast('复制失败', true);
+                    }
+                  },
+                }, '复制安装命令'),
+              ),
+              h('pre', { class: 'log', style: 'max-height:none;font-size:11px' },
+                browser.installCommand || 'irm https://cdn.kimi.com/webbridge/install.ps1 | iex'),
+            ),
+      ),
 
       h('div', { class: 'section-title' }, h('h2', {}, '语音')),
       h('div', { class: 'card', style: 'display:grid;gap:12px' },

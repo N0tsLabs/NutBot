@@ -94,6 +94,7 @@ export function createApi(core) {
     ['GET', '/api/voice/status', 'admin', voiceStatus],
     ['PUT', '/api/voice/config', 'admin', updateVoiceConfig],
     ['POST', '/api/voice/arm', 'admin', armVoice],
+    ['GET', '/api/browser/status', 'admin', browserStatus],
     ['GET', '/api/models/catalog', 'admin', modelCatalog],
     ['PUT', '/api/models', 'admin', saveModelProvider],
     ['DELETE', '/api/models', 'admin', removeModelProvider],
@@ -989,6 +990,11 @@ async function modelChat({ core, body }) {
 }
 
 /* ------------------------------- 审计/附件 ------------------------------- */
+
+async function browserStatus({ core }) {
+  assertInitialized(core);
+  return { ok: true, ...(await core.browser.status()) };
+}
 
 function listAudit({ core, url }) {
   assertInitialized(core);

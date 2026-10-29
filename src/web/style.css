@@ -243,6 +243,12 @@ body::before {
 
 .sidebar-foot { display: grid; gap: 10px; padding: 0 4px; }
 .device-pill { display: flex; gap: 8px; align-items: center; padding: 9px 10px; border: 1px solid var(--line-soft); border-radius: 10px; background: rgba(255,255,255,0.02); }
+.browser-state { display: inline-flex; align-items: center; gap: 7px; font-size: 13px; font-weight: 600; }
+.browser-state .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--text-faint); }
+.browser-state.ok .dot { background: var(--green); box-shadow: 0 0 0 3px rgba(90, 200, 140, 0.12); }
+.browser-state.off .dot { background: var(--red); box-shadow: 0 0 0 3px rgba(220, 90, 90, 0.12); }
+.browser-state.ok { color: var(--green); }
+.browser-state.off { color: var(--text-dim); }
 .device-pill .dot { margin-top: 4px; }
 .device-pill > div { min-width: 0; }
 .device-pill #self-device { font-size: 12px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

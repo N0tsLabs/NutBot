@@ -26,6 +26,7 @@ import { ChatService } from './chat.js';
 import { createDeviceTools } from './device-tools.js';
 import { ProactiveService } from './proactive.js';
 import { VoiceService } from './voice.js';
+import { KimiBrowser } from './browser.js';
 import { generateServerCredentials, joinWithPassword, deriveJoinKey } from './join.js';
 import { BlobStore } from '../memory/blobs.js';
 import { MemoryService } from '../memory/service.js';
@@ -303,6 +304,7 @@ export class HarnessCore {
     this.chat = new ChatService({ core: this });
     this.proactive = new ProactiveService({ core: this });
     this.voice = new VoiceService({ core: this });
+    this.browser = new KimiBrowser();
     if (this.state.voice().enabled) this.voice.start();
 
     this.blobs = new BlobStore({ dir: this.paths.blobsDir });

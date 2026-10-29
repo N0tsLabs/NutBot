@@ -34,9 +34,19 @@ irm https://cdn.kimi.com/webbridge/install.ps1 | iex
 
 这说明它确实能控制**用户已登录的真实浏览器**，不是无头浏览器。
 
+## 已内置到 N0tsBot
+
+2026-10-30 已接入：
+
+- 对话工具：`browser_navigate`、`browser_snapshot`、`browser_click`、`browser_fill`、`browser_screenshot`、`browser_close`；
+- 状态接口：`GET /api/browser/status`；
+- 设置页「浏览器」卡片：只显示是否连接成功；未连接时给 Kimi 官方安装页和安装命令；
+- 导航/点击/填表逐次审批，快照/截图只读；
+- 实测：对话里让 Agent 打开 `example.com`，它依次调用 `browser_navigate` → `browser_snapshot` → `browser_close`，返回标题 `Example Domain`。
+
 ## 能不能内置
 
-**能，而且不需要把扩展打进安装包。**
+**已经内置，而且不需要把扩展打进安装包。**
 
 架构：
 
@@ -48,7 +58,7 @@ N0tsBot 对话
   → 用户的 Chrome/Edge 标签页
 ```
 
-建议的工具映射：
+已实现的工具映射：
 
 | N0tsBot 工具 | Kimi action | 审批 |
 |---|---|---|
@@ -57,7 +67,6 @@ N0tsBot 对话
 | `browser_click` | `click` | 是 |
 | `browser_fill` | `fill` | 是 |
 | `browser_screenshot` | `screenshot` | 否 |
-| `browser_evaluate` | `evaluate` | 是（可执行任意 JS） |
 | `browser_close` | `close_session` | 否 |
 
 多设备时，每台电脑各自安装守护进程和扩展，`device` 参数决定在哪台机器上开浏览器；服务器只转发工具调用，不代理浏览器流量。

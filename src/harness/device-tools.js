@@ -174,6 +174,32 @@ export function createDeviceTools({ core }) {
       },
     },
 
+    browser: {
+      description: '通过本机的 Kimi 浏览器扩展操作浏览器（navigate/snapshot/click/fill/screenshot/close_session）。',
+      parameters: {
+        type: 'object',
+        properties: {
+          action: { type: 'string', enum: ['navigate', 'snapshot', 'click', 'fill', 'screenshot', 'close_session'] },
+          args: { type: 'object', description: 'Kimi action 参数' },
+        },
+        required: ['action'],
+        additionalProperties: false,
+      },
+      async run(args, context = {}) {
+        const action = String(args?.action || '');
+        const allowed = ['navigate', 'snapshot', 'click', 'fill', 'screenshot', 'close_session'];
+        if (!allowed.includes(action)) {
+          throw new N0tsError(`不支持的浏览器动作：${action}`, { code: 'tool_bad_args', status: 400 });
+        }
+        if (['navigate', 'click', 'fill'].includes(action) && !context.approved) {
+          return { needsApproval: true, action, reason: '浏览器操作会改变页面状态' };
+        }
+        if (!core.browser) throw new N0tsError('浏览器桥未初始化', { code: 'browser_unavailable', status: 503 });
+        const result = await core.browser.command(action, args?.args || {});
+        return { action, ...result };
+      },
+    },
+
     exists: {
       description: '检查本机某个路径是否存在。',
       parameters: {

@@ -71,6 +71,7 @@ Pi 主包 `@earendil-works/pi-coding-agent` 当前 1.4.0，约 23MB，依赖较�
 
 - **图片支持已落地**：聊天可粘贴/拖拽/选择图片，压缩为 JPEG 后上传 blob；模型以 OpenAI `image_url` content 接收。实测 DeepSeek V4 Flash Vision 能读出红底白字 `IMG-42`。
 - **Kimi 浏览器扩展已安装并实测**：daemon v2.0.27、扩展已连接；`navigate` / `snapshot` / `screenshot` / `close_session` 均通过。接入方案见 [kimi-browser.md](kimi-browser.md)。
+- **Kimi 浏览器工具已内置**：`browser_*` 六个工具 + `GET /api/browser/status` + 设置页连接状态；对话实测可打开页面、读标题、关闭标签页。
 - 这意味着浏览器操作不必等 Pi：Kimi 扩展已经能提供真实登录态浏览器的导航、点击、填表和 ARIA 快照；computer use 的截图也能通过新图片通道喂给视觉模型。
 
 ## 7. 需要决策

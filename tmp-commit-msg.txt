@@ -1,7 +1,8 @@
-feat: 聊天图片输入与视觉模型，Kimi 浏览器扩展评估
+feat: 内置 Kimi 浏览器工具与连接状态
 
-- 支持粘贴/拖拽/选择图片，压缩 JPEG 上传 blob，消息展示缩略图
-- ChatService 以 OpenAI image_url content 发送图片，DeepSeek vision 实测识别 IMG-42
-- 修复 /api/blobs 原始二进制上传（之前被 JSON 解析拦截）并返回正确 MIME
-- 新增图片/blob 测试；docs/kimi-browser.md 记录安装、实测与接入方案
-- 100 个测试；重新打包
+- 新增 browser_navigate/snapshot/click/fill/screenshot/close 六个对话工具
+- 设备侧 browser 工具统一下发 Kimi /command，支持多设备路由
+- 导航/点击/填表需要审批，快照/截图/关闭只读
+- 新增 GET /api/browser/status；设置页只显示连接状态，未连接时给官方安装页和命令
+- 对话实测：打开 example.com、读标题、关闭标签页
+- 105 个测试；重新打包

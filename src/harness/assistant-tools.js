@@ -164,6 +164,126 @@ export function createAssistantTools({ core }) {
       },
     },
 
+    browser_navigate: {
+      description: '用 Kimi 浏览器扩展在某台设备上打开网址。需要用户批准；扩展未连接时不要改用 shell 启动浏览器，提示用户到设置页安装。',
+      approval: true,
+      parameters: {
+        type: 'object',
+        properties: {
+          device: deviceParam,
+          url: { type: 'string', description: '要打开的网址' },
+          newTab: { type: 'boolean', description: '是否新开标签页（默认 true）' },
+        },
+        required: ['url'],
+        additionalProperties: false,
+      },
+      async run(args, context = {}) {
+        const target = await resolveDevice(core, args?.device);
+        return execOn(core, target, 'browser', {
+          action: 'navigate',
+          args: { url: args?.url, newTab: args?.newTab !== false, group_title: 'N0tsBot' },
+        }, Boolean(context.approved));
+      },
+    },
+
+    browser_snapshot: {
+      description: '读取当前浏览器页面的标题和 ARIA 文本树，用来理解页面、定位按钮/输入框。',
+      approval: false,
+      parameters: {
+        type: 'object',
+        properties: {
+          device: deviceParam,
+          format: { type: 'string', enum: ['aria', 'tree'], description: '默认 aria 文本；tree 是结构化树' },
+          maxChars: { type: 'number', description: 'ARIA 文本最大字符数（默认 6000）' },
+        },
+        additionalProperties: false,
+      },
+      async run(args) {
+        const target = await resolveDevice(core, args?.device);
+        return execOn(core, target, 'browser', {
+          action: 'snapshot',
+          args: {
+            ...(args?.format === 'tree' ? {} : { format: 'aria' }),
+            ...(args?.maxChars ? { max_chars: Math.min(12000, Math.max(500, Number(args.maxChars))) } : { max_chars: 6000 }),
+          },
+        });
+      },
+    },
+
+    browser_click: {
+      description: '点击当前浏览器页面里的元素，selector 用 snapshot 返回的 @e 引用或 CSS 选择器。需要用户批准。',
+      approval: true,
+      parameters: {
+        type: 'object',
+        properties: {
+          device: deviceParam,
+          selector: { type: 'string', description: '@e 引用或 CSS 选择器' },
+        },
+        required: ['selector'],
+        additionalProperties: false,
+      },
+      async run(args, context = {}) {
+        const target = await resolveDevice(core, args?.device);
+        return execOn(core, target, 'browser', {
+          action: 'click',
+          args: { selector: args?.selector },
+        }, Boolean(context.approved));
+      },
+    },
+
+    browser_fill: {
+      description: '填写当前浏览器页面的输入框/可编辑区域。需要用户批准。',
+      approval: true,
+      parameters: {
+        type: 'object',
+        properties: {
+          device: deviceParam,
+          selector: { type: 'string', description: '@e 引用或 CSS 选择器' },
+          value: { type: 'string', description: '要填入的文本' },
+        },
+        required: ['selector', 'value'],
+        additionalProperties: false,
+      },
+      async run(args, context = {}) {
+        const target = await resolveDevice(core, args?.device);
+        return execOn(core, target, 'browser', {
+          action: 'fill',
+          args: { selector: args?.selector, value: args?.value },
+        }, Boolean(context.approved));
+      },
+    },
+
+    browser_screenshot: {
+      description: '截取当前浏览器页面，返回本地图片路径和大小。',
+      approval: false,
+      parameters: {
+        type: 'object',
+        properties: { device: deviceParam, format: { type: 'string', enum: ['jpeg', 'png'] } },
+        additionalProperties: false,
+      },
+      async run(args) {
+        const target = await resolveDevice(core, args?.device);
+        return execOn(core, target, 'browser', {
+          action: 'screenshot',
+          args: { format: args?.format === 'png' ? 'png' : 'jpeg', quality: 70 },
+        });
+      },
+    },
+
+    browser_close: {
+      description: '关闭本次会话由 Agent 打开的浏览器标签页。',
+      approval: false,
+      parameters: {
+        type: 'object',
+        properties: { device: deviceParam },
+        additionalProperties: false,
+      },
+      async run(args) {
+        const target = await resolveDevice(core, args?.device);
+        return execOn(core, target, 'browser', { action: 'close_session', args: {} });
+      },
+    },
+
     copy_file: {
       description: '把一台设备上的文件复制到另一台设备。需要用户批准。',
       approval: true,
