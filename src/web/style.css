@@ -66,6 +66,7 @@ body::before {
   scroll-behavior: smooth;
 }
 .chat-list > * { flex: none; }
+.chat-list > *:first-child { margin-top: auto; }
 .chat-msg { display: flex; animation: rise 0.18s ease both; }
 .chat-msg.user { justify-content: flex-end; }
 .chat-bubble {
