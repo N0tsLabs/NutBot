@@ -5,6 +5,11 @@
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <meta name="theme-color" content="#0e1014" />
     <title>坚果助手</title>
+    <script>
+      try {
+        document.documentElement.dataset.theme = localStorage.getItem('n0ts.theme') === 'light' ? 'light' : 'dark';
+      } catch {}
+    </script>
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
     <link rel="stylesheet" href="/style.css" />
   </head>
@@ -53,6 +58,10 @@
         </nav>
 
         <div class="sidebar-foot">
+          <button id="theme-toggle" class="theme-toggle" type="button" title="切换深色 / 浅色主题">
+            <span class="theme-icon" id="theme-icon">☾</span>
+            <span id="theme-label">深色</span>
+          </button>
           <div class="device-pill">
             <span class="dot" id="self-dot"></span>
             <div>

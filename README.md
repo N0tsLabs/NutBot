@@ -5,6 +5,12 @@
 
 ![助手](docs/screenshots/chat.png)
 
+深色 / 浅色两种主题，侧栏一键切换：
+
+| 深色 | 浅色 |
+|---|---|
+| ![深色](docs/screenshots/theme-dark.png) | ![浅色](docs/screenshots/theme-light.png) |
+
 ## 它解决什么问题
 
 大多数 AI 助手是「一台机器上的一个会话」。你换台电脑，它就不认识你了；你让它去另一台电脑拿个文件，它做不到。
@@ -185,6 +191,7 @@ n0ts doctor
 对话优先的整体架构（协调者/设备、会话模型、工具协议、语音）见 [docs/assistant.md](docs/assistant.md)。
 Agent 当前能力实测、Pi/OpenCode 对比与 computer use 选型见 [docs/agent-runtime-eval.md](docs/agent-runtime-eval.md)。
 Kimi 浏览器扩展的安装、实测与接入方案见 [docs/kimi-browser.md](docs/kimi-browser.md)。
+界面 token、primitive 与主题规则见 [docs/ui.md](docs/ui.md)。
 
 - 每条操作带 **HLC**（物理毫秒 + 逻辑计数 + 设备 ID），物理时钟回拨也不会乱序。
 - 标量 key 用 last-write-wins；列表 key 按 HLC 排序、按 op id 去重 —— 两台设备离线各写各的日记，合并后两条都在。

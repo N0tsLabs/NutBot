@@ -52,6 +52,28 @@ const state = {
 const $ = (selector, root = document) => root.querySelector(selector);
 const view = () => $('#view');
 
+/* --------------------------------- 主题 --------------------------------- */
+
+const THEME_KEY = 'n0ts.theme';
+
+function applyTheme(theme, persist = true) {
+  const next = theme === 'light' ? 'light' : 'dark';
+  document.documentElement.dataset.theme = next;
+  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', next === 'light' ? '#f5f5f7' : '#000000');
+  const icon = $('#theme-icon');
+  const label = $('#theme-label');
+  if (icon) icon.textContent = next === 'light' ? '☀' : '☾';
+  if (label) label.textContent = next === 'light' ? '浅色' : '深色';
+  if (persist) localStorage.setItem(THEME_KEY, next);
+}
+
+function toggleTheme() {
+  applyTheme(document.documentElement.dataset.theme === 'light' ? 'dark' : 'light');
+}
+
+applyTheme(localStorage.getItem(THEME_KEY) || 'dark', false);
+$('#theme-toggle')?.addEventListener('click', toggleTheme);
+
 /* --------------------------------- DOM --------------------------------- */
 
 function h(tag, attrs = {}, ...children) {
