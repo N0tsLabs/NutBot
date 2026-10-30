@@ -9,12 +9,16 @@ import { randomId } from '../core/ids.js';
 import { resolveDefaultModel } from './models.js';
 
 const SYSTEM = `你是记忆整理器。从一轮对话中提取关于用户的、长期有效的信息。
-只输出一个 JSON 对象，格式：{"facts":["..."]}
+只输出一个 JSON 对象，格式：
+{"facts":["..."],"profile":{"work":"","interests":[],"hobbies":[],"goals":[],"city":"","preferences":[],"routines":[],"important_people":[]}}
 规则：
-- 只记用户明确说出的长期事实、偏好、称呼、设备/项目、承诺；
-- 不记一次性任务、临时状态、助手的推测；
-- 每条不超过 40 个汉字，用第三人称陈述（例如「用户喜欢简洁的回答」）；
-- 最多 5 条；没有就输出 {"facts":[]}。`;
+- facts 只记用户明确说出的长期事实、偏好、承诺；不记一次性任务、临时状态、助手的推测；
+- profile 只填用户明确说过的内容，没提到就省略该字段，不要猜；
+- work/city 用简短字符串；interests/hobbies/goals/preferences/routines/important_people 用字符串数组；
+- 每条不超过 80 个汉字；
+- facts 最多 5 条；没有就输出 {"facts":[],"profile":{}}。`;
+
+const PROFILE_KEYS = ['work', 'interests', 'hobbies', 'goals', 'city', 'preferences', 'routines', 'important_people'];
 
 function normalize(text) {
   return String(text || '')
@@ -22,20 +26,42 @@ function normalize(text) {
     .replace(/[\s，。！？、,.!?;；:："'“”‘’（）()]/g, '');
 }
 
-function parseFacts(text) {
+function parseJson(text) {
   const raw = String(text || '');
   const start = raw.indexOf('{');
   const end = raw.lastIndexOf('}');
-  if (start < 0 || end <= start) return [];
+  if (start < 0 || end <= start) return null;
   try {
-    const data = JSON.parse(raw.slice(start, end + 1));
-    return (Array.isArray(data?.facts) ? data.facts : [])
-      .map((item) => String(item || '').trim())
-      .filter((item) => item.length >= 2 && item.length <= 120)
-      .slice(0, 5);
+    return JSON.parse(raw.slice(start, end + 1));
   } catch {
-    return [];
+    return null;
   }
+}
+
+function parseFacts(text) {
+  const data = parseJson(text);
+  return (Array.isArray(data?.facts) ? data.facts : [])
+    .map((item) => String(item || '').trim())
+    .filter((item) => item.length >= 2 && item.length <= 120)
+    .slice(0, 5);
+}
+
+function parseProfile(text) {
+  const data = parseJson(text);
+  const raw = data?.profile;
+  if (!raw || typeof raw !== 'object') return {};
+  const profile = {};
+  for (const key of PROFILE_KEYS) {
+    const value = raw[key];
+    if (Array.isArray(value)) {
+      const items = value.map((item) => String(item || '').trim()).filter((item) => item.length >= 2 && item.length <= 120).slice(0, 8);
+      if (items.length) profile[key] = items;
+    } else if (typeof value === 'string') {
+      const text = value.trim();
+      if (text.length >= 2 && text.length <= 120) profile[key] = text;
+    }
+  }
+  return profile;
 }
 
 export class MemoryExtractor {
@@ -61,12 +87,13 @@ export class MemoryExtractor {
         },
       ],
       system: SYSTEM,
-      maxTokens: 300,
+      maxTokens: 400,
       temperature: 0,
     });
 
     const facts = parseFacts(reply.text);
-    if (!facts.length) return [];
+    const profile = parseProfile(reply.text);
+    if (!facts.length && !Object.keys(profile).length) return [];
 
     const existing = new Set(
       this.core.state.memory
@@ -82,7 +109,29 @@ export class MemoryExtractor {
       this.core.state.set(`fact/${randomId('f', 10)}`, fact);
       saved.push({ text: fact, runId });
     }
-    if (saved.length) this.core.kick();
+
+    let profileSaved = 0;
+    const knownProfile = new Map(
+      this.core.state.memory.list({ prefix: 'profile/', limit: 50 }).map((entry) => [entry.key, entry.value]),
+    );
+    for (const [name, value] of Object.entries(profile)) {
+      const key = `profile/${name}`;
+      let next = Array.isArray(value) ? value.join('、') : String(value);
+      if (Array.isArray(value) && knownProfile.has(key)) {
+        const merged = new Set(
+          String(knownProfile.get(key) || '')
+            .split('、')
+            .map((item) => item.trim())
+            .filter(Boolean),
+        );
+        for (const item of value) merged.add(item);
+        next = [...merged].join('、');
+      }
+      if (knownProfile.get(key) === next) continue;
+      this.core.state.set(key, next);
+      profileSaved += 1;
+    }
+    if (saved.length || profileSaved) this.core.kick();
     return saved;
   }
 }

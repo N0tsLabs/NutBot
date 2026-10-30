@@ -58,6 +58,22 @@ test('记忆抽取：容忍 ```json 包裹，忽略无效内容', async () => {
   assert.ok(entries.some((entry) => entry.value === '用户在工作站上写代码'));
 });
 
+test('记忆抽取：结构化 profile 写入 profile/* 并合并数组', async () => {
+  const { core, entries } = stubCore();
+  const chatFn = async () => ({
+    text: JSON.stringify({
+      facts: [],
+      profile: { work: '独立开发者', interests: ['摄影', '开源'], city: '北京' },
+    }),
+  });
+  const extractor = new MemoryExtractor({ core, chatFn });
+  await extractor.extract({ userText: '我做独立开发，喜欢摄影和开源，在北京', assistantText: '记住了' });
+  assert.ok(entries.some((entry) => entry.key === 'profile/work' && entry.value === '独立开发者'));
+  assert.ok(entries.some((entry) => entry.key === 'profile/city' && entry.value === '北京'));
+  assert.ok(entries.some((entry) => entry.key === 'profile/interests' && entry.value.includes('摄影')));
+  assert.equal(entries.filter((entry) => entry.key.startsWith('profile/')).length, 3);
+});
+
 test('记忆抽取：模型输出不是 JSON 时安静失败', async () => {
   const { core, entries } = stubCore();
   const chatFn = async () => ({ text: '抱歉，我不确定。' });
@@ -65,3 +81,23 @@ test('记忆抽取：模型输出不是 JSON 时安静失败', async () => {
   assert.deepEqual(await extractor.extract({ userText: '随便', assistantText: '好' }), []);
   assert.equal(entries.length, 0);
 });
+
+test('记忆抽取：profile 数组去重合并', async () => {
+  const { core, entries } = stubCore();
+  let step = 0;
+  const chatFn = async () => {
+    step += 1;
+    return {
+      text: JSON.stringify({
+        facts: [],
+        profile: { interests: step === 1 ? ['摄影'] : ['摄影', '开源'] },
+      }),
+    };
+  };
+  const extractor = new MemoryExtractor({ core, chatFn });
+  await extractor.extract({ userText: '我喜欢摄影', assistantText: '好' });
+  await extractor.extract({ userText: '也喜欢开源', assistantText: '好' });
+  assert.equal(entries.find((entry) => entry.key === 'profile/interests').value, '摄影、开源');
+});
+
+

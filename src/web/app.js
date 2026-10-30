@@ -31,6 +31,17 @@ const PAGE_META = {
   settings: ['设置', '人格、执行策略与 agent 模板'],
 };
 
+const PROFILE_FIELDS = {
+  work: '工作',
+  interests: '兴趣',
+  hobbies: '爱好',
+  goals: '目标',
+  city: '城市',
+  preferences: '偏好',
+  routines: '作息',
+  important_people: '重要的人',
+};
+
 const state = {
   token: localStorage.getItem('n0ts.token') || '',
   route: 'assistant',
@@ -915,17 +926,42 @@ const views = {
   async memory() {
     const query = new URLSearchParams({ limit: '100' });
     if (state.memoryQuery) query.set('q', state.memoryQuery);
-    const data = await api(`/api/memory?${query}`);
+    const [data, profileData] = await Promise.all([
+      api(`/api/memory?${query}`),
+      api('/api/memory?prefix=profile%2F&limit=50'),
+    ]);
     const search = debounce(() => render({ silent: true }), 260);
+    const knownProfile = Object.fromEntries(
+      (profileData.items || [])
+        .map((item) => [String(item.key || '').replace(/^profile\//, ''), item.value])
+        .filter(([key]) => PROFILE_FIELDS[key]),
+    );
+    const missingCount = Object.keys(PROFILE_FIELDS).filter((key) => !knownProfile[key]).length;
 
     return h(
       'div',
       {},
+      h('div', { class: 'section-title' }, h('h2', {}, '关于你'), h('span', { class: 'spacer' }),
+        h('span', { class: 'muted small' }, missingCount ? `还差 ${missingCount} 项` : '已经比较了解你')),
+      h('div', { class: 'card' },
+        h('div', { class: 'profile-grid' },
+          Object.entries(PROFILE_FIELDS).map(([key, label]) => {
+            const value = knownProfile[key];
+            return h('div', { class: `profile-item${value ? ' known' : ''}` },
+              h('div', { class: 'profile-label' }, label),
+              h('div', { class: 'profile-value' }, value ? truncate(stringify(value), 70) : '还不知道'),
+              h('button', { class: 'ghost sm', onclick: () => openMemoryForm(`profile/${key}`) }, value ? '修改' : '补充'),
+            );
+          }),
+        ),
+        h('div', { class: 'hint-box', style: 'margin-top:14px' }, '助手会在聊天里慢慢问，不会一次填表；你也可以直接补充，所有设备同步。'),
+      ),
+      h('div', { class: 'section-title' }, h('h2', {}, '记忆与事实')),
       h(
         'div',
         { class: 'toolbar' },
         h('input', { id: 'memory-search', placeholder: '搜索记忆…', value: state.memoryQuery, oninput: (event) => { state.memoryQuery = event.target.value; search(); } }),
-        h('button', { class: 'primary', onclick: openMemoryForm }, '＋ 写入记忆'),
+        h('button', { class: 'primary', onclick: () => openMemoryForm() }, '＋ 写入记忆'),
       ),
       h(
         'div',
@@ -1986,8 +2022,8 @@ function editDevice(device) {
   ));
 }
 
-function openMemoryForm() {
-  const key = h('input', { placeholder: 'profile/tone 或 fact/office-address' });
+function openMemoryForm(prefillKey = '') {
+  const key = h('input', { value: prefillKey, placeholder: 'profile/tone 或 fact/office-address' });
   const value = h('textarea', { placeholder: '值：字符串或 JSON' });
   const tags = h('input', { placeholder: '标签，逗号分隔（可选）' });
   const submit = async () => {
@@ -2012,7 +2048,8 @@ function openMemoryForm() {
     ),
     h('div', { class: 'modal-foot' }, h('button', { class: 'ghost', onclick: closeModal }, '取消'), h('button', { class: 'primary', onclick: submit }, '写入')),
   ));
-  key.focus();
+  if (prefillKey) value.focus();
+  else key.focus();
 }
 
 function openScheduleForm() {

@@ -18,6 +18,16 @@ import { toolSchemas } from './tools.js';
 const MAX_STEPS = 8;
 const MAX_TOOL_CHARS = 6000;
 const HISTORY_LIMIT = 12;
+const PROFILE_LABELS = {
+  work: '工作',
+  interests: '兴趣',
+  hobbies: '爱好',
+  goals: '目标',
+  city: '城市',
+  preferences: '偏好',
+  routines: '作息',
+  important_people: '重要的人',
+};
 
 function clamp(text, max = MAX_TOOL_CHARS) {
   const value = String(text ?? '');
@@ -129,6 +139,17 @@ export class ChatService {
 
   emit(event) {
     this.core.events.emit('chat.event', { at: Date.now(), ...event });
+  }
+
+  profileContext() {
+    const entries = this.core.memory?.list?.({ prefix: 'profile/', limit: 50 }) || [];
+    const known = {};
+    for (const entry of entries) {
+      const name = String(entry.key || '').replace(/^profile\//, '');
+      if (PROFILE_LABELS[name] && entry.value !== undefined && entry.value !== '') known[name] = entry.value;
+    }
+    const missing = Object.keys(PROFILE_LABELS).filter((name) => !known[name]);
+    return { known, missing };
   }
 
   /** 把带图片的消息转成模型能吃的 content；没有图片时保持纯字符串。 */
@@ -257,6 +278,11 @@ export class ChatService {
       /* 集群信息拿不到时不影响对话 */
     }
     const memoryText = this.core.memory?.prompt?.(1500) || '';
+    const profile = this.profileContext();
+    const knownProfile = Object.entries(profile.known)
+      .map(([name, value]) => `${PROFILE_LABELS[name]}=${String(value).slice(0, 80)}`)
+      .join('；');
+    const missingProfile = profile.missing.map((name) => PROFILE_LABELS[name]).join('、');
     const system = [
       this.core.state.personaPrompt(),
       '',
@@ -264,6 +290,10 @@ export class ChatService {
       deviceLine,
       identity.userName ? `用户昵称：${identity.userName}。` : '',
       memoryText ? `长期记忆（来自之前的对话）：\n${memoryText}` : '',
+      knownProfile ? `你已经知道的用户资料：${knownProfile}。` : '',
+      missingProfile
+        ? `你还不了解用户的：${missingProfile}。不必每轮都问；如果这轮聊天自然，最多问一个，且一条回复最多一个问号；不要连续追问或像填表，用户不想说就跳过。`
+        : '你对用户已经了解得比较完整，不要为了收集资料而提问。',
       '你在用聊天软件和用户说话：默认一句话一个气泡，一次回复 1-3 句，尽量不超过 80 字。',
       '不要写报告、标题、表格或大段列表；先回应对方，再补一句结论；需要澄清时只问一个问题。',
       '只有用户明确要求详细方案、代码或步骤时才展开，其余时候像朋友聊天一样短。',

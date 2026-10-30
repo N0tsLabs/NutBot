@@ -192,6 +192,7 @@ n0ts doctor
 Agent 当前能力实测、Pi/OpenCode 对比与 computer use 选型见 [docs/agent-runtime-eval.md](docs/agent-runtime-eval.md)。
 Kimi 浏览器扩展的安装、实测与接入方案见 [docs/kimi-browser.md](docs/kimi-browser.md)。
 界面 token、primitive 与主题规则见 [docs/ui.md](docs/ui.md)。
+记忆与知识库的边界、Obsidian 评估见 [docs/knowledge.md](docs/knowledge.md)。
 
 - 每条操作带 **HLC**（物理毫秒 + 逻辑计数 + 设备 ID），物理时钟回拨也不会乱序。
 - 标量 key 用 last-write-wins；列表 key 按 HLC 排序、按 op id 去重 —— 两台设备离线各写各的日记，合并后两条都在。
