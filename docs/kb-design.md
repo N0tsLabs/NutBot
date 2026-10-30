@@ -23,7 +23,7 @@
 | 方案 | 做法 | 优点 | 问题 |
 |---|---|---|---|
 | A. 全部放 op log | `kb/<id>` 存标题+正文 | 跨设备同步最简单 | 单条 64KB 上限；不适合大文档；Obsidian 不能直接打开 |
-| B. 纯本地文件 | `~/.n0ts/kb/*.md` | Obsidian 直接可用 | 跨设备同步要另做；冲突不可控 |
+| B. 纯本地文件 | `<软件目录>/kb/*.md` | Obsidian 直接可用 | 跨设备同步要另做；冲突不可控 |
 | C. 文件 + 元数据 + blob（推荐） | 正文入 blob，元数据入 op log，本地物化成 `.md` | 同步、版本、Obsidian 兼容 | 实现量最大 |
 | D. 直接依赖 Obsidian vault | 读写用户 vault | 零迁移 | 同步/冲突/插件/路径都不可控，不做 |
 
@@ -39,8 +39,8 @@ canonical（同步层）
   }
 
 local mirror（本机层）
-  ~/.n0ts/kb/<slug>.md
-  ~/.n0ts/kb/assets/...
+  <软件目录>/kb/<slug>.md
+  <软件目录>/kb/assets/...
 
 optional vault（Obsidian 层）
   用户指定一个文件夹，导入/导出，不默认改原文件
@@ -233,7 +233,7 @@ Milkdown / TipTap / ProseMirror 级 WYSIWYG：依赖重、样式和 Markdown 往
 ## 10. 需要你决策
 
 1. **存储位置**
-   - A. 托管在 `~/.n0ts/kb`（推荐，简单、同步可控）
+   - A. 托管在 `<软件目录>/kb`（推荐，简单、同步可控）
    - B. 直接指向现有 Obsidian vault（兼容最好，冲突/同步复杂）
    - C. A + 可选导入/导出 Obsidian（推荐组合）
 

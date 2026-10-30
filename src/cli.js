@@ -732,6 +732,7 @@ function printHelp() {
     schedule ls|add|rm|run      定时任务
     doctor                      自检
 
-  ${c.dim('--home <目录>  --json  --port <端口>')}
+  ${c.dim('--home <目录>  默认：桌面=软件目录，CLI/服务器=当前目录')}
+  ${c.dim('--json  --port <端口>')}
 `);
 }

@@ -6,12 +6,44 @@
  * —— 也避免 Chromium 主线程和同步/任务执行抢事件循环。
  */
 const { app, BrowserWindow, Menu, Notification, Tray, dialog, ipcMain, nativeImage, shell, utilityProcess } = require('electron');
-const { existsSync } = require('node:fs');
-const { join } = require('node:path');
+const { cpSync, existsSync, mkdirSync } = require('node:fs');
+const { homedir } = require('node:os');
+const { dirname, join, resolve } = require('node:path');
 
 const APP_ROOT = join(__dirname, '..', '..');
 const ASSETS = join(APP_ROOT, 'assets');
 const isDev = process.argv.includes('--dev');
+
+/**
+ * 本地版的所有数据都必须跟着软件目录走，不能落到用户资料目录。
+ * - 便携版：electron-builder 会把原始 exe 目录放在 PORTABLE_EXECUTABLE_DIR
+ * - 解压版 / 安装版：exe 所在目录
+ * - 开发模式：仓库根目录
+ */
+function resolveAppHome() {
+  if (process.env.N0TS_HOME) return resolve(process.env.N0TS_HOME);
+  if (process.env.PORTABLE_EXECUTABLE_DIR) return resolve(process.env.PORTABLE_EXECUTABLE_DIR);
+  if (process.env.PORTABLE_EXECUTABLE_FILE) return dirname(resolve(process.env.PORTABLE_EXECUTABLE_FILE));
+  return app.isPackaged ? dirname(process.execPath) : APP_ROOT;
+}
+
+const APP_HOME = resolveAppHome();
+for (const dir of [APP_HOME, join(APP_HOME, 'electron'), join(APP_HOME, 'logs'), join(APP_HOME, 'crash')]) {
+  try {
+    mkdirSync(dir, { recursive: true });
+  } catch {
+    /* 目录不可写时由启动阶段的错误提示处理 */
+  }
+}
+// Chromium 的缓存、localStorage、Cookie 也放进软件目录，避免污染 %APPDATA%。
+try {
+  app.setPath('userData', join(APP_HOME, 'electron'));
+  app.setPath('sessionData', join(APP_HOME, 'electron'));
+  app.setPath('logs', join(APP_HOME, 'logs'));
+  app.setPath('crashDumps', join(APP_HOME, 'crash'));
+} catch {
+  /* 旧版 Electron 可能不支持个别 key */
+}
 
 let mainWindow = null;
 let tray = null;
@@ -55,11 +87,11 @@ if (!gotLock) {
 
 async function bootstrap() {
   app.setAppUserModelId('com.n0ts.bot');
+  await migrateLegacyData();
 
-  const { resolveHomeDir } = await import('../core/config.js');
   const { createLogger } = await import('../core/logger.js');
   logger = createLogger('desktop');
-  const home = process.env.N0TS_HOME || resolveHomeDir();
+  const home = APP_HOME;
 
   coreInfo = await startCore(home);
   createWindow();
@@ -69,8 +101,28 @@ async function bootstrap() {
   if (pairLink) deliverPairLink(pairLink);
 }
 
-function startCore(home) {
-  coreProcess = utilityProcess.fork(join(__dirname, 'core-service.cjs'), [], {
+async function migrateLegacyData() {
+  if (process.env.N0TS_HOME || process.env.N0TS_NO_MIGRATE === '1') return;
+  const legacy = join(homedir(), '.n0ts');
+  if (existsSync(join(APP_HOME, 'harness.json')) || !existsSync(join(legacy, 'harness.json'))) return;
+  try {
+    const choice = dialog.showMessageBoxSync({
+      type: 'question',
+      buttons: ['迁移到软件目录', '跳过'],
+      defaultId: 0,
+      cancelId: 1,
+      title: '发现旧版数据',
+      message: '检测到旧版数据在用户资料目录',
+      detail: `旧数据：${legacy}\n新位置：${APP_HOME}\n\n迁移后，整个软件目录可以直接复制到其它电脑。`,
+    });
+    if (choice !== 0) return;
+    cpSync(legacy, APP_HOME, { recursive: true, force: false, errorOnExist: false });
+  } catch (err) {
+    logger.error('旧数据迁移失败', { error: err.message });
+  }
+}
+
+function startCore(home) {  coreProcess = utilityProcess.fork(join(__dirname, 'core-service.cjs'), [], {
     env: { ...process.env, N0TS_HOME: home },
     stdio: 'inherit',
     serviceName: 'N0tsBot Core',
@@ -189,7 +241,7 @@ function refreshTrayMenu() {
       { label: `设备：${coreInfo?.deviceName || '未初始化'}`, enabled: false },
       { type: 'separator' },
       { label: '在浏览器中打开', click: () => shell.openExternal(`http://127.0.0.1:${coreInfo?.port}/`) },
-      { label: '打开数据目录', click: () => shell.openPath(app.getPath('home')) },
+      { label: '打开数据目录', click: () => shell.openPath(APP_HOME) },
       {
         label: '开机自动启动',
         type: 'checkbox',
@@ -233,7 +285,7 @@ function wireIpc() {
     return app.getLoginItemSettings().openAtLogin;
   });
   ipcMain.handle('n0ts:get-auto-launch', () => app.getLoginItemSettings().openAtLogin);
-  ipcMain.handle('n0ts:open-path', (_event, target) => shell.openPath(String(target || app.getPath('home'))));
+  ipcMain.handle('n0ts:open-path', (_event, target) => shell.openPath(String(target || APP_HOME)));
   ipcMain.handle('n0ts:version', () => app.getVersion());
 }
 

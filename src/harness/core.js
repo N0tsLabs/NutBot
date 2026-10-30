@@ -10,7 +10,6 @@
  * 也能把状态同步到服务器上。
  */
 import { EventEmitter } from 'node:events';
-import { homedir } from 'node:os';
 import { PeerManager } from './peers.js';
 import { PeerServer } from './peer-server.js';
 import { ScheduleRunner } from './scheduler.js';
@@ -139,7 +138,7 @@ export class HarnessCore {
       Object.assign(settings, generateServerCredentials(options.password));
       settings.publicUrl = options.publicUrl || '';
     }
-    settings.workdir = homedir();
+    settings.workdir = this.paths.home;
     this.settings = settings;
     this.port = settings.network.port;
     await this.activate({ fresh: true, save: true, name: options.name });
@@ -188,7 +187,7 @@ export class HarnessCore {
     if (!options.code) throw badRequest('请填写配对码');
 
     const provisional = createLocalSettings({ mode: 'peer', port: this.port, deviceName: options.deviceName });
-    provisional.workdir = homedir();
+    provisional.workdir = this.paths.home;
 
     const payload = await joinHarness({
       endpoint,
@@ -218,7 +217,7 @@ export class HarnessCore {
     if (!options.password) throw badRequest('请填写密码');
 
     const provisional = createLocalSettings({ mode: 'client', port: this.port, deviceName: options.deviceName });
-    provisional.workdir = homedir();
+    provisional.workdir = this.paths.home;
 
     const payload = await joinWithPassword({
       serverUrl,

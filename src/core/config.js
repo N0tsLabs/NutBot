@@ -5,12 +5,14 @@
  * 监听端口、UI 令牌。人格、策略、设备列表、技能、定时任务这些属于「这个 Harness」，
  * 存在 op log 里跨设备同步 —— 换一台电脑登录同一个 Harness，看到的就是同一个助手。
  *
- * 目录（默认 `~/.n0ts`）：
+ * 目录（默认是当前软件目录；服务端默认是启动目录）：
  *   harness.json        身份与密钥（务必不要提交到 Git）
  *   data/memory.ops.jsonl   共享状态的操作日志（人格/配置/记忆/设备…）
  *   data/tasks.jsonl        本机任务历史（任务不跨设备复制）
  *   data/audit.jsonl        本机审计
  *   data/blobs/             内容寻址附件
+ *   electron/               Chromium 缓存/localStorage（桌面版）
+ *   logs/                   日志
  */
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { homedir, hostname, networkInterfaces, platform } from 'node:os';
@@ -24,7 +26,9 @@ export const HARNESS_FILE_VERSION = 2;
 
 export function resolveHomeDir(env = process.env) {
   if (env.N0TS_HOME) return resolve(expandHome(env.N0TS_HOME));
-  return join(homedir(), '.n0ts');
+  // 本地版数据跟着软件目录；服务端版数据跟着启动目录。
+  // 桌面壳会显式传 APP_HOME，命令行/服务端默认使用当前工作目录。
+  return resolve(env.N0TS_APP_DIR || process.cwd());
 }
 
 export function expandHome(input) {

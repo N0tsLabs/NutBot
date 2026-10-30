@@ -2,13 +2,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import {
   DEFAULT_PORT,
   createLocalSettings,
   loadLocalSettings,
   n0tsPaths,
   readJson,
+  resolveHomeDir,
   sanitizeDeviceName,
   saveLocalSettings,
   writeJsonAtomic,
@@ -24,6 +25,11 @@ test('目录布局稳定', () => {
   assert.equal(paths.harness, join(home, 'harness.json'));
   assert.equal(paths.oplog, join(home, 'data', 'memory.ops.jsonl'));
   assert.equal(paths.blobsDir, join(home, 'data', 'blobs'));
+});
+
+test('默认数据目录跟当前目录，不落到用户资料目录', () => {
+  assert.equal(resolveHomeDir({}), resolve(process.cwd()));
+  assert.equal(resolveHomeDir({ N0TS_HOME: 'relative-data' }), resolve('relative-data'));
 });
 
 test('readJson 容忍 UTF-8 BOM（Windows 编辑器常见）', () => {

@@ -6,7 +6,7 @@
 
 | 范围 | 方式 |
 |---|---|
-| `/api/*` | `Authorization: Bearer <uiToken>`，token 在 `~/.n0ts/harness.json` |
+| `/api/*` | `Authorization: Bearer <uiToken>`，token 在软件目录（服务端为服务端目录）的 `harness.json` |
 | `/peer/hello`、`/peer/pair` | 公开（pair 需一次性配对码） |
 | `/peer/*` 其它 | HMAC-SHA256 签名 |
 

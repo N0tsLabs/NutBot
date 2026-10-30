@@ -39,7 +39,9 @@ function clamp(text) {
 }
 
 function runShell(command, options = {}) {
-  const cwd = options.cwd ? (isAbsolute(options.cwd) ? options.cwd : resolve(options.cwd)) : homedir();
+  const cwd = options.cwd
+    ? (isAbsolute(options.cwd) ? options.cwd : resolve(options.cwd))
+    : options.fallbackCwd || homedir();
   const timeoutMs = Math.min(900, Math.max(1, Number(options.timeoutSec) || 60)) * 1000;
   return new Promise((resolvePromise) => {
     const started = Date.now();
@@ -162,13 +164,13 @@ export function createDeviceTools({ core }) {
           return { needsApproval: true, reason: decision.reason, command };
         }
 
-        const result = await runShell(command, { cwd: args?.cwd, timeoutSec: args?.timeoutSec });
+        const result = await runShell(command, { cwd: args?.cwd, timeoutSec: args?.timeoutSec, fallbackCwd: core?.paths?.home });
         core?.audit?.append?.({
           actor: 'local',
           action: 'device.run',
           target: command.slice(0, 120),
           ok: result.code === 0,
-          detail: { code: result.code, durationMs: result.durationMs, cwd: args?.cwd || homedir() },
+          detail: { code: result.code, durationMs: result.durationMs, cwd: args?.cwd || core?.paths?.home || homedir() },
         });
         return result;
       },

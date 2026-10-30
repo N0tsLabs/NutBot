@@ -34,6 +34,28 @@ N0tsBot 换了个模型：
 
 服务器部署完整步骤：[docs/server.md](docs/server.md)（systemd / Docker / HTTPS 反代 / 运维）。
 
+## 数据放在哪
+
+所有持久数据都跟着软件目录走，不写用户资料目录：
+
+```
+本地版（便携 exe / 解压目录）
+  <软件目录>/harness.json      身份、密钥、uiToken
+  <软件目录>/data/             op log、记忆、附件、任务、审计
+  <软件目录>/electron/         Chromium 缓存/localStorage
+  <软件目录>/logs/             日志
+
+服务器版
+  <启动目录>/harness.json
+  <启动目录>/data/
+```
+
+- 本地版复制**整个软件目录**到另一台电脑即可继续使用；
+- 服务器版在部署目录执行（例如 `cd /opt/n0ts && node bin/n0ts.js server ...`），复制整个部署目录即可换服务器；
+- `--home <目录>` 或 `N0TS_HOME` 可显式覆盖；
+- 旧版的 `~/.n0ts` 数据不会被继续使用：桌面版首次启动会提示迁移到软件目录，也可以先 `n0ts export --home ~/.n0ts --out ...` 再 `import --home 软件目录`；
+- 不再默认使用 `~/.n0ts`，Chromium 的 `userData` 也重定向到软件目录。
+
 ## 备份与迁移
 
 ```bash
@@ -247,7 +269,7 @@ agent 用命令模板接入，加新 CLI 不用改代码：
 
 - 策略默认 `allowlist`：白名单直接跑，未命中转人工批准，危险模式硬拦截；
 - 配对码一次性、10 分钟过期、按 IP 限流；
-- 共享密钥只存在 `~/.n0ts/harness.json`，配对时加密传输；
+- 共享密钥只存在软件目录的 `harness.json`，配对时加密传输；
 - 每次执行写审计（谁、哪台设备、什么命令、结果），令牌字段自动脱敏；
 - 设备只信签名请求，UI API 用本机令牌。
 
