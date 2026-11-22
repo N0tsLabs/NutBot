@@ -53,13 +53,26 @@ app/
 
 ```bash
 # 需要 JDK 17+、Android SDK（platform 34、build-tools 34）
+# 首次运行 Gradle wrapper 会自动下载 Gradle 8.7
 cd android
 ./gradlew assembleDebug
 # 产物：app/build/outputs/apk/debug/app-debug.apk
 ```
 
-当前机器只有 JDK 和 adb，没有 Android SDK，所以这里**没有编译过**——
-代码是按可直接构建写的，但需要一次 `./gradlew assembleDebug` 验证。
+构建前会自动执行 `scripts/sync-android-assets.mjs`，把 `src/` 同步到
+`android/app/src/main/assets/harness/src`，不再手工复制。
+
+发布签名：复制 `android/keystore.properties.example` 为
+`android/keystore.properties` 并填 keystore（该文件已被 .gitignore 排除）。
+没有 keystore 时 release 保持未签名，debug 不受影响。
+
+```bash
+./gradlew assembleRelease
+# 产物：app/build/outputs/apk/release/app-release.apk
+```
+
+版本号可用环境变量覆盖：`N0TS_VERSION_CODE=8 N0TS_VERSION_NAME=0.1.0 ./gradlew assembleRelease`。
+CI 的 `android` job 会跑 assets 同步校验 + `assembleDebug`。
 
 ## 安全边界
 

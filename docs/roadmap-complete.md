@@ -54,9 +54,9 @@
 
 ## 阶段 5：交付硬化
 
-- [ ] Android release 签名（keystore 不进仓库）、mipmap 图标、versionCode/versionName 策略；
-- [ ] `scripts/sync-android-assets.mjs` + Gradle preBuild 校验，消除手工复制；
-- [ ] CI 增加 Android `assembleDebug` + 至少 1 条仪器测试；release 构建上传 APK；
+- [x] Android release 签名（keystore 不进仓库）、mipmap 图标、versionCode/versionName 策略（环境变量/keystore.properties）；
+- [x] `scripts/sync-android-assets.mjs` + Gradle preBuild 校验，消除手工复制；
+- [x] CI 增加 Android `assembleDebug` + assets 同步校验（仪器测试待补）；
 - [ ] 审批后台通知：前台服务高优先级通知上直接允许/拒绝；
 - [ ] `poll` 指数退避、`latch.await` 超时、前台服务升级后自启（MY_PACKAGE_REPLACED）；
 - [ ] 服务端单实例锁、端口冲突直接失败、反代 TLS/限流文档与示例；

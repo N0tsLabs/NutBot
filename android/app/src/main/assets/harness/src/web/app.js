@@ -1703,6 +1703,7 @@ const SESSION_STATUS = {
   idle: ['排队', 'idle'],
   running: ['进行中', 'run'],
   waiting: ['等你决定', 'wait'],
+  review: ['待验收', 'wait'],
   done: ['已完成', 'done'],
   blocked: ['卡住了', 'bad'],
   cancelled: ['已取消', 'bad'],
@@ -3208,10 +3209,25 @@ const views = {
         options: [{ value: '', label: '跟随大脑（默认）' }, ...devices.map((d) => ({ value: d.id, label: `${d.name}${d.self ? '（本机）' : ''}` }))],
       });
 
+      const primaryEl = h('input', { type: 'checkbox', checked: config?.primary === true });
+      const targetEl = h('input', {
+        value: config?.target || '',
+        placeholder: '群号/频道 ID；webhook 可填主动推送 URL',
+      });
+      rows.push(field('设为主要渠道', primaryEl), field('推送目标', targetEl));
+
       const save = async () => {
         try {
           const name = item.id === 'webhook' ? (inputs.name.value.trim() || 'langbot') : item.id;
-          const body = { name, transport: item.id === 'webhook' ? 'webhook' : 'koishi', platform: item.id, deviceId: device.value, enabled: true };
+          const body = {
+            name,
+            transport: item.id === 'webhook' ? 'webhook' : 'koishi',
+            platform: item.id,
+            deviceId: device.value,
+            enabled: true,
+            primary: primaryEl.checked,
+            target: targetEl.value.trim(),
+          };
           if (item.id === 'webhook') {
             const secret = inputs.secret.value.trim() || (config?.hasSecret ? undefined : '');
             if (!secret && !config?.hasSecret) throw new Error('webhook 需要签名密钥');

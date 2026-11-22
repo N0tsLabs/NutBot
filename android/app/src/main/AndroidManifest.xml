@@ -17,6 +17,8 @@
     <application
         android:extractNativeLibs="true"
         android:allowBackup="false"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher_round"
         android:label="NutBot"
         android:usesCleartextTraffic="true"
         android:supportsRtl="true"
