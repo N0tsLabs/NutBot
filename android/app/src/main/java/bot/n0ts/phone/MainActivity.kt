@@ -1207,6 +1207,60 @@ class MainActivity : AppCompatActivity() {
 
     /* ------------------------------ 设置 ------------------------------ */
 
+    /** 读取本地内核配置（不展示 token）。 */
+    private fun readHarnessConfig(): JSONObject? = runCatching {
+        val file = java.io.File(NodeRuntime.root(this), "home/harness.json")
+        if (!file.exists()) null else JSONObject(file.readText())
+    }.getOrNull()
+
+    private fun showSyncDetails(harnessConfig: JSONObject?) {
+        val mode = when (harnessConfig?.optString("mode").orEmpty()) {
+            "client" -> "client（同步到服务器）"
+            "server" -> "server（本机是服务器）"
+            else -> "peer（本机 / 局域网）"
+        }
+        val server = listOf(
+            harnessConfig?.optString("serverName").orEmpty(),
+            harnessConfig?.optString("serverUrl").orEmpty(),
+        ).filter { it.isNotEmpty() }.joinToString(" · ").ifEmpty { "无" }
+        val message = buildString {
+            appendLine("模式：$mode")
+            appendLine("Harness：${harnessConfig?.optString("harnessId").orEmpty().ifEmpty { "-" }}")
+            appendLine("设备：${harnessConfig?.optJSONObject("device")?.optString("name").orEmpty().ifEmpty { "-" }}")
+            appendLine("数据目录：${NodeRuntime.root(this@MainActivity)}/home")
+            appendLine("服务器：$server")
+            appendLine("端点：${harnessConfig?.optString("endpoint").orEmpty().ifEmpty { "-" }}")
+            appendLine()
+            append("同步：peer 走局域网 /peer/sync；client 走服务器。冲突按 HLC 最后写入合并，暂无手动冲突界面。")
+        }
+        MaterialAlertDialogBuilder(this)
+            .setTitle("同步状态")
+            .setMessage(message)
+            .setPositiveButton("关闭", null)
+            .show()
+    }
+
+    private fun showPrivacyNotice() {
+        val message = """
+            默认：对话、记忆、配置只存在手机私有目录，不会主动上传。
+
+            会联网的情况：
+            • 配了模型 → 对话上下文发给模型供应商
+            • 配了服务器 → 数据同步到该服务器
+            • 配了渠道 → 任务完成/提醒推到对应渠道
+
+            风险：
+            • 局域网/公网 HTTP 是明文，同一 Wi-Fi 上可能被嗅探；公网请用 HTTPS 或 Tailscale
+            • 手机令牌存在 App 私有 SharedPreferences（未加密），root 设备可读
+            • 语音唤醒/按住说话会录音，识别由系统语音服务处理
+        """.trimIndent()
+        MaterialAlertDialogBuilder(this)
+            .setTitle("隐私与网络")
+            .setMessage(message)
+            .setPositiveButton("知道了", null)
+            .show()
+    }
+
     /** 手机已有数据时加入服务器：先推本地状态，再重启内核切 client。 */
     private fun showMergeServerDialog() {
         val address = EditText(this).apply { hint = "服务器地址，如 https://bot.example.com" }
@@ -1380,6 +1434,26 @@ class MainActivity : AppCompatActivity() {
             if (usingLocal()) "本机" else "电脑",
             if (usingLocal()) "ok" else "muted",
         ) { showModeDialog() }
+        val harnessConfig = readHarnessConfig()
+        val syncMode = harnessConfig?.optString("mode").orEmpty()
+        val syncing = syncMode == "client"
+        val serverLabel = harnessConfig?.optString("serverName").orEmpty()
+            .ifEmpty { harnessConfig?.optString("serverUrl").orEmpty() }
+        addSetting(
+            assistantList,
+            "同步状态",
+            if (syncing) "数据同步到服务器：" + serverLabel.ifEmpty { "已连服务器" }
+            else "只在本机；可开局域网 peer 或加入服务器",
+            if (syncing) "已同步" else "本机",
+            if (syncing) "ok" else "muted",
+        ) { showSyncDetails(harnessConfig) }
+        addSetting(
+            assistantList,
+            "隐私与网络",
+            "本地存什么、什么时候联网、明文 HTTP 风险",
+            "查看",
+            "muted",
+        ) { showPrivacyNotice() }
         val insecure = getSharedPreferences("nutbot", MODE_PRIVATE).getBoolean("insecureTls", false)
         addSetting(
             assistantList,

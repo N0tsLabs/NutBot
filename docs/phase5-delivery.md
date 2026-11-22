@@ -86,7 +86,19 @@ CI run [45069637280](https://github.com/n0tssss/N0tsBot/actions/runs/45069637280
 
 ## 待补
 
-- 隐私说明、明文 HTTP 风险提示、token 存储加固；
+- token 存储加固（当前 App 私有 SharedPreferences，未加密）；
 - Android 仪器测试（目前只有 Node 侧测试）。
+
+## 追加：隐私与同步状态
+
+手机设置页新增：
+
+- **同步状态**：显示当前模式（peer/client/server）、Harness、设备、数据目录、服务器、端点，并说明冲突按 HLC 最后写入合并；
+- **隐私与网络**：
+  - 默认数据只存手机私有目录；
+  - 配模型/服务器/渠道时分别会发到对应位置；
+  - 明文 HTTP 嗅探风险、建议 HTTPS/Tailscale；
+  - token 未加密的现状；
+  - 语音录音与系统识别说明。
 
 
