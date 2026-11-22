@@ -12,10 +12,9 @@ class ApprovalReceiver : BroadcastReceiver() {
         val approvalId = intent.getStringExtra("approvalId") ?: return
         val approved = intent.getBooleanExtra("approved", false)
         context.getSystemService(NotificationManager::class.java)?.cancel(APPROVAL_NOTIFY_ID)
-        val prefs = context.getSharedPreferences("nutbot", Context.MODE_PRIVATE)
-        val server = prefs.getString("server", "") ?: ""
-        val phoneId = prefs.getString("phoneId", "") ?: ""
-        val token = prefs.getString("token", "") ?: ""
+        val server = SecurePrefs.get(context, "server")
+        val phoneId = SecurePrefs.get(context, "phoneId")
+        val token = SecurePrefs.get(context, "token")
         if (server.isEmpty() || phoneId.isEmpty() || token.isEmpty()) return
         Thread {
             runCatching {

@@ -10,8 +10,7 @@ object LocalHarness {
 
     private const val BASE = "http://127.0.0.1:17890"
 
-    fun token(context: Context): String =
-        context.getSharedPreferences("nutbot", Context.MODE_PRIVATE).getString("localToken", "") ?: ""
+    fun token(context: Context): String = SecurePrefs.get(context, "localToken")
 
     /** 本地内核初始化后 token 写在 harness.json 里，读出来缓存。 */
     fun ensureToken(context: Context): String {
@@ -24,7 +23,7 @@ object LocalHarness {
     }
 
     fun saveToken(context: Context, value: String) {
-        context.getSharedPreferences("nutbot", Context.MODE_PRIVATE).edit().putString("localToken", value).apply()
+        SecurePrefs.put(context, "localToken", value)
     }
 
     fun get(path: String): String = request("GET", path, null)
@@ -97,10 +96,10 @@ object LocalHarness {
             val phoneId = paired.optString("phoneId")
             val phoneToken = paired.optString("token")
             if (phoneId.isEmpty() || phoneToken.isEmpty()) return false
+            SecurePrefs.put(context, "server", "http://127.0.0.1:17890")
+            SecurePrefs.put(context, "phoneId", phoneId)
+            SecurePrefs.put(context, "token", phoneToken)
             context.getSharedPreferences("nutbot", Context.MODE_PRIVATE).edit()
-                .putString("server", "http://127.0.0.1:17890")
-                .putString("phoneId", phoneId)
-                .putString("token", phoneToken)
                 .putBoolean("useLocal", true)
                 .apply()
             // 旧的轮询服务还连着电脑，先停掉再用本地配置重启

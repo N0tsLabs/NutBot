@@ -88,6 +88,7 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         voiceIO = VoiceIO(this)
+        SecurePrefs.migrate(this)
         WindowCompat.setDecorFitsSystemWindows(window, false)
         loadSession()
         if (token.isNotEmpty()) {
@@ -111,10 +112,9 @@ class MainActivity : AppCompatActivity() {
         Settings.Secure.getString(contentResolver, Settings.Secure.ANDROID_ID) ?: "${Build.MANUFACTURER}-${Build.MODEL}"
 
     private fun loadSession() {
-        val prefs = getSharedPreferences("nutbot", MODE_PRIVATE)
-        server = prefs.getString("server", "") ?: ""
-        phoneId = prefs.getString("phoneId", "") ?: ""
-        token = prefs.getString("token", "") ?: ""
+        server = SecurePrefs.get(this, "server")
+        phoneId = SecurePrefs.get(this, "phoneId")
+        token = SecurePrefs.get(this, "token")
     }
 
     /* ------------------------------ 连接页 ------------------------------ */
@@ -171,11 +171,9 @@ class MainActivity : AppCompatActivity() {
             val ok = result.optBoolean("ok")
             runOnUiThread {
                 if (ok) {
-                    getSharedPreferences("nutbot", MODE_PRIVATE).edit()
-                        .putString("server", used)
-                        .putString("phoneId", result.optString("phoneId"))
-                        .putString("token", result.optString("token"))
-                        .apply()
+                    SecurePrefs.put(this, "server", used)
+                    SecurePrefs.put(this, "phoneId", result.optString("phoneId"))
+                    SecurePrefs.put(this, "token", result.optString("token"))
                     loadSession()
                     PhoneConnectionService.start(this)
                     showShell()
@@ -1251,7 +1249,7 @@ class MainActivity : AppCompatActivity() {
 
             风险：
             • 局域网/公网 HTTP 是明文，同一 Wi-Fi 上可能被嗅探；公网请用 HTTPS 或 Tailscale
-            • 手机令牌存在 App 私有 SharedPreferences（未加密），root 设备可读
+            • 手机令牌已用 Android Keystore AES-GCM 加密存储（旧版本自动迁移）
             • 语音唤醒/按住说话会录音，识别由系统语音服务处理
         """.trimIndent()
         MaterialAlertDialogBuilder(this)
@@ -1967,10 +1965,10 @@ class MainActivity : AppCompatActivity() {
                     toast("连接失败：" + msg)
                     return@runOnUiThread
                 }
+                SecurePrefs.put(this, "server", addr.trimEnd('/'))
+                SecurePrefs.put(this, "phoneId", phoneId)
+                SecurePrefs.put(this, "token", token)
                 getSharedPreferences("nutbot", MODE_PRIVATE).edit()
-                    .putString("server", addr.trimEnd('/'))
-                    .putString("phoneId", phoneId)
-                    .putString("token", token)
                     .putBoolean("useLocal", false)
                     .apply()
                 runCatching { stopService(android.content.Intent(this, PhoneConnectionService::class.java)) }

@@ -41,6 +41,7 @@ class PhoneConnectionService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        SecurePrefs.migrate(this)
         startForeground(NOTIFY_ID, buildNotification())
         if (!running.compareAndSet(false, true)) return
         thread = Thread { loop() }.apply { isDaemon = true; start() }
@@ -56,9 +57,9 @@ class PhoneConnectionService : Service() {
 
     private fun loop() {
         val prefs = getSharedPreferences("nutbot", MODE_PRIVATE)
-        val server = prefs.getString("server", "") ?: ""
-        val phoneId = prefs.getString("phoneId", "") ?: ""
-        val token = prefs.getString("token", "") ?: ""
+        val server = SecurePrefs.get(this, "server")
+        val phoneId = SecurePrefs.get(this, "phoneId")
+        val token = SecurePrefs.get(this, "token")
         if (server.isEmpty() || phoneId.isEmpty() || token.isEmpty()) return
 
         // 本机模式：前台服务顺手把内嵌内核拉起来，App 退到后台也不会断

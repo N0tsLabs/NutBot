@@ -86,8 +86,14 @@ CI run [45069637280](https://github.com/n0tssss/N0tsBot/actions/runs/45069637280
 
 ## 待补
 
-- token 存储加固（当前 App 私有 SharedPreferences，未加密）；
 - Android 仪器测试（目前只有 Node 侧测试）。
+
+## 追加：token 本地加密
+
+- 新增 `SecurePrefs`：Android Keystore AES-GCM 加密 `token/localToken/phoneId/server`；
+- 旧版明文值在 App/前台服务启动时自动迁移；
+- Keystore 不可用时退化为明文，保证 App 仍可用；
+- 真机验证：`shared_prefs/nutbot.xml` 中四个值均为 `enc:v1:<iv>:<cipher>`，App 仍能正常加载聊天（解密成功）。
 
 ## 追加：隐私与同步状态
 
@@ -98,7 +104,6 @@ CI run [45069637280](https://github.com/n0tssss/N0tsBot/actions/runs/45069637280
   - 默认数据只存手机私有目录；
   - 配模型/服务器/渠道时分别会发到对应位置；
   - 明文 HTTP 嗅探风险、建议 HTTPS/Tailscale；
-  - token 未加密的现状；
   - 语音录音与系统识别说明。
 
 

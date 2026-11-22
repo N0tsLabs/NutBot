@@ -64,7 +64,7 @@
 - [x] `poll` 指数退避、`latch.await` 超时、前台服务升级后自启（MY_PACKAGE_REPLACED）；
 - [x] 服务端单实例锁、端口冲突直接失败；
 - [x] 反代 TLS/限流文档与内置登录/加入/配对限流；
-- [x] 隐私说明、明文 HTTP 风险提示（设置页「隐私与网络」）；token 存储加固待做。
+- [x] 隐私说明、明文 HTTP 风险提示（设置页「隐私与网络」）；token 用 Android Keystore 加密存储。
 
 **验收**：release APK 可直接安装给他人；CI 绿；断网/升级/端口冲突不失效。
 
