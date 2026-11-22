@@ -66,7 +66,7 @@ export class HarnessCore {  /**
     this.home = loaded.home;
     this.paths = ensureDirs(loaded.paths);
     this.settings = loaded.settings;
-    this.port = this.settings?.network?.port || DEFAULT_PORT;
+    this.port = Number(options.port) || this.settings?.network?.port || DEFAULT_PORT;
     this.events = new EventEmitter();
     this.codeStore = new PairCodeStore({ logger: this.logger });
     this.nonces = new NonceCache();

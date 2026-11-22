@@ -25,6 +25,7 @@
     "app": "electron .",
     "dev": "electron . --dev",
     "serve": "node bin/n0ts.js serve",
+    "demo:multi": "node scripts/multi-device-demo.mjs",
     "test": "node --test --test-concurrency=1 \"test/*.test.js\"",
     "test:watch": "node --test --watch \"test/*.test.js\"",
     "typecheck": "tsc -p jsconfig.json --noEmit",

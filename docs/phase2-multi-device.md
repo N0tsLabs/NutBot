@@ -38,8 +38,25 @@
 - `tsc`：0 错误
 - 手机真机工具列表：主会话 25 个（含 `spawn_task`/`wait_tasks`/`review_task`/`reject_task`），任务会话 19 个。
 
+## 真实双进程演示
+
+`npm run demo:multi`（`scripts/multi-device-demo.mjs`）：
+
+- A：真实 `startHarness` 服务器（大脑），真实 HTTP、SessionService、工具；
+- B：真实 `joinServer` 客户端 + 独立 `startHarness`（设备 B），本机 18091；
+- 脚本化模型让两个任务分别在 A/B 上执行 `run`（`echo hello-设备A/B`）；
+- `wait_tasks` 等到两个任务进入 `review`，汇总输出：
+
+```text
+双设备回声 · 设备A  device=设备A  output=hello-设备A
+双设备回声 · 设备B  device=设备B  output=hello-设备B
+```
+
+这说明 `devices` 拆分、设备绑定、跨设备 RPC、`wait_tasks` 汇总在真实进程里成立。
+注意：这是两个 Harness 进程的演示，不是两台物理机；物理多机仍可用手机 + 电脑 peer 复现。
+
 ## 待补
 
-- 真实多机演示（电脑 A + 手机 B）：各跑一个任务，主助理 `wait_tasks` 后汇总；
+- 两台物理机演示（当前是双进程）；
 - 任务汇总后的 `review_task` 验收链；
 - `parallel: false` 串行模式（当前 devices 默认并行）。

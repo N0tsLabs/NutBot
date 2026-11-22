@@ -23,7 +23,7 @@
 - [x] `spawn_task` 批量开任务 + `wait_tasks(ids, timeout)`；
 - [x] `wait_tasks` 等任务到待验收/待决策/终态并返回摘要；
 - [x] 活跃任务上限从 3 提升到 8；
-- [ ] 任务汇总：主助理把 A/B/C 的结果合并后验收（`wait_tasks` 已返回摘要，待真实多机演示）；
+- [x] 任务汇总：A/B 双 Harness 真实进程演示（`npm run demo:multi`），各自执行 `echo` 后 `wait_tasks` 汇总；
 - [x] 测试：多设备 spawn / 设备注入 / wait_tasks；真机多机待补。
 
 **验收**：一句话让主助理在 A 取数据、B 处理、C 输出；主助理等全部完成后汇总并汇报。
