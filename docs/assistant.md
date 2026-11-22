@@ -236,6 +236,31 @@ Electron 已有托盘和后台常驻，语音作为可选模块：
 - 第一次开启时引导录入声纹与测试；
 - 无麦克风/被占用时自动回退到文字。
 
+### 5.5 当前实现（2026-11）
+
+桌面端目前是「系统能力优先」：
+
+| 平台 | 唤醒 | 按住说话 | 朗读 | 说明 |
+|---|---|---|---|---|
+| Windows | System.Speech 常驻监听 | `listen.ps1` | System.Speech | 开箱可用；中文需系统语音包 |
+| macOS | ❌ | ❌ | `say` | 识别需配置外部命令 |
+| Linux | ❌ | ❌ | `spd-say` / `espeak` | 识别需配置外部命令 |
+
+非 Windows 接外部命令（`voice.sttCommand` / `voice.speakCommand`）：
+
+```jsonc
+// 例：sherpa-onnx / whisper.cpp 输出每行一句 JSON 或纯文本
+{
+  "sttCommand": "whisper-stream -m ~/models/ggml-base.bin --step 0 -vth 0.6",
+  "sttFormat": "lines",
+  "wakeWord": "坚果,小豆"
+}
+```
+
+- `voice.wake` 解析唤醒词，`voice.ptt`/`voice.speak` 由状态机控制；
+- 能力矩阵在 `/api/voice/status` 如实返回，缺什么就提示缺什么；
+- 手机端是独立实现（系统 `SpeechRecognizer` + TTS，见 `docs/phase4-phone-peer.md`）。
+
 ---
 
 ## 6. 分阶段落地
