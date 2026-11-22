@@ -230,6 +230,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun showPage(page: String) {
         currentPage = page
+        if (page != "chat") stopWakeLoop()
         findViewById<com.google.android.material.navigation.NavigationView>(R.id.nav_view)?.setCheckedItem(
             when (page) {
                 "devices" -> R.id.tab_devices
@@ -287,6 +288,7 @@ class MainActivity : AppCompatActivity() {
                 val chatView = findViewById<View>(R.id.chat_page)
                 chatView?.findViewById<View>(R.id.permission_banner)?.visibility =
                     if (accessibilityEnabled()) View.GONE else View.VISIBLE
+                startWakeLoop()
             }
         }
     }
@@ -294,6 +296,7 @@ class MainActivity : AppCompatActivity() {
     override fun onPause() {
         super.onPause()
         AppState.foreground = false
+        stopWakeLoop()
     }
 
     override fun onDestroy() {
@@ -367,6 +370,7 @@ class MainActivity : AppCompatActivity() {
         startApprovalPolling()
         startMessagePolling()
         startAgentStatusLoop()
+        startWakeLoop()
         flushOutbox()
     }
 
@@ -519,8 +523,31 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
+    private fun wakeEnabled(): Boolean =
+        getSharedPreferences("nutbot", MODE_PRIVATE).getBoolean("wakeWord", false)
+
+    private fun startWakeLoop() {
+        if (currentPage != "chat" || !wakeEnabled()) return
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) return
+        voiceIO?.startWake {
+            runOnUiThread {
+                toast("我在，请说")
+                beginPushToTalk()
+            }
+        }
+    }
+
+    private fun stopWakeLoop() {
+        voiceIO?.stopWake()
+    }
+
+    private fun resumeWakeIfEnabled() {
+        if (wakeEnabled()) startWakeLoop()
+    }
+
     /** 按住麦克风：流式显示识别文字，松手后自动发送；回复会被朗读。 */
     private fun beginPushToTalk() {
+        stopWakeLoop()
         val input = chatInputView ?: return
         val voice = voiceIO ?: return
         voiceReplyPending = true
@@ -532,10 +559,12 @@ class MainActivity : AppCompatActivity() {
         voice.onError = { message ->
             voiceReplyPending = false
             toast(message)
+            resumeWakeIfEnabled()
         }
         voice.onFinal = { text ->
             input.setText(text)
             if (text.isNotEmpty()) sendMessage(input)
+            resumeWakeIfEnabled()
         }
         voice.start()
     }
@@ -547,6 +576,14 @@ class MainActivity : AppCompatActivity() {
                 beginPushToTalk()
             } else {
                 toast("没有麦克风权限，语音输入不可用")
+            }
+        }
+        if (requestCode == 3) {
+            if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) {
+                startWakeLoop()
+            } else {
+                getSharedPreferences("nutbot", MODE_PRIVATE).edit().putBoolean("wakeWord", false).apply()
+                toast("没有麦克风权限，语音唤醒不可用")
             }
         }
     }
@@ -1406,6 +1443,39 @@ class MainActivity : AppCompatActivity() {
             "去设置",
             "muted",
         ) { showMergeServerDialog() }
+        val wakeOn = wakeEnabled()
+        addSetting(
+            assistantList,
+            "语音唤醒（前台）",
+            if (wakeOn) "说「坚果 / 小豆 / 贾维斯」唤醒；只在 App 前台监听" else "关闭（省电）",
+            if (wakeOn) "已开启" else "已关闭",
+            if (wakeOn) "bad" else "muted",
+        ) {
+            MaterialAlertDialogBuilder(this)
+                .setTitle(if (wakeOn) "关闭语音唤醒" else "开启语音唤醒")
+                .setMessage(
+                    if (wakeOn) "关闭后不再后台听唤醒词。"
+                    else "只在 App 前台、聊天页时循环监听唤醒词；会持续使用麦克风并增加耗电。唤醒后自动开始一次按住说话。",
+                )
+                .setPositiveButton(if (wakeOn) "关闭" else "开启") { _, _ ->
+                    if (wakeOn) {
+                        getSharedPreferences("nutbot", MODE_PRIVATE).edit().putBoolean("wakeWord", false).apply()
+                        stopWakeLoop()
+                        toast("语音唤醒已关闭")
+                    } else {
+                        getSharedPreferences("nutbot", MODE_PRIVATE).edit().putBoolean("wakeWord", true).apply()
+                        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                            toast("语音唤醒已开启，说「坚果」试试")
+                            startWakeLoop()
+                        } else {
+                            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 3)
+                        }
+                    }
+                    showSettings()
+                }
+                .setNegativeButton("取消", null)
+                .show()
+        }
         val speechOk = voiceIO?.available() == true
         val ttsOk = voiceIO?.ttsAvailable() == true
         addSetting(

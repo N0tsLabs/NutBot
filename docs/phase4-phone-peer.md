@@ -54,6 +54,20 @@ pushed 11 accepted 11
   - 本机真机结果：识别服务可用、TTS 引擎缺失 → 状态「仅识别」，点击提示「这台手机没有语音朗读引擎（可安装系统 TTS）」；
 - 系统识别服务：`com.tencent.android.qqdownloader` 的 `SpeechService`；本机 `tts_default_synth=null`、无 TTS_SERVICE。
 
+## 追加：手机前台语音唤醒
+
+- 设置页「语音唤醒（前台）」开关，默认关闭；
+- 只在 App 前台、聊天页时循环调用系统 `SpeechRecognizer`；
+- 匹配唤醒词「坚果 / 小豆 / 贾维斯」后：
+  - 自动 toast「我在，请说」；
+  - 自动开始一次按住说话，识别结果直接发送；
+- 离开聊天页/App 退到后台立即停止，避免后台耗电；
+- 真机验证：
+  - 开启后 `cmd appops get bot.n0ts.phone RECORD_AUDIO` → `foreground`
+  - `dumpsys audio` 出现 recording activity
+  - 关闭后 `wakeWord=false`
+- 限制：离线唤醒依赖系统识别服务（本机是腾讯应用宝的 `SpeechService`）；真人说唤醒词未自动化验证。
+
 ## 待做
 
 - 手机本地已有数据时加入服务器的合并/迁移；
