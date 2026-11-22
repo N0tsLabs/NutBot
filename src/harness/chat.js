@@ -37,7 +37,7 @@ export function filterAndroidTools(tools, options = {}) {
 }
 import { join } from 'node:path';
 import { badRequest, conflict, N0tsError } from '../core/errors.js';
-import { chatCompletion, resolveDefaultModel } from './models.js';
+import { chatCompletion, isRetryableModelError, resolveModelCandidates } from './models.js';
 import { createAssistantTools } from './assistant-tools.js';
 import { MemoryExtractor } from './memory-extract.js';
 import { toolSchemas } from './tools.js';
@@ -304,7 +304,8 @@ export class ChatService {
    * @returns {Promise<{ compacted: boolean, covered: number, reason: string }>}
    */
   async compactNow() {
-    const { provider, conf, model } = await resolveDefaultModel(this.core);
+    const candidates = await resolveModelCandidates(this.core);
+    const { provider, conf, model } = candidates[0];
     try {
       const result = await maybeCompact({
         core: this.core,
@@ -516,6 +517,44 @@ export class ChatService {
     return parts;
   }
 
+  /**
+   * 调默认模型；429/5xx/网络错误时按候选顺序切备用。
+   * 带工具时只尝试 OpenAI 兼容供应商（其它协议不支持 tools）。
+   */
+  async callModel(candidates, params = {}) {
+    const usable = params.tools?.length
+      ? candidates.filter((item) => (item.conf?.kind || item.provider?.kind || 'openai') === 'openai')
+      : candidates;
+    const list = usable.length ? usable : candidates.slice(0, 1);
+    let lastError = null;
+    for (let index = 0; index < list.length; index += 1) {
+      const candidate = list[index];
+      try {
+        return await this.chatFn({
+          ...params,
+          provider: candidate.provider,
+          apiKey: candidate.conf.apiKey,
+          baseURL: candidate.conf.baseURL,
+          model: candidate.model,
+        });
+      } catch (err) {
+        lastError = err;
+        const hasNext = index < list.length - 1;
+        if (!hasNext || !isRetryableModelError(err)) throw err;
+        const next = list[index + 1];
+        this.logger?.warn?.('模型调用失败，切换备用', { error: err.message, from: candidate.providerId, to: next.providerId });
+        this.emit({ type: 'model.fallback', from: candidate.providerId, to: next.providerId, error: err.message });
+        this.core.audit?.append?.({
+          actor: 'assistant',
+          action: 'model.fallback',
+          target: candidate.providerId,
+          detail: { to: next.providerId, error: String(err.message || '').slice(0, 200) },
+        });
+      }
+    }
+    throw lastError;
+  }
+
   /* ------------------------------- 发送 ------------------------------- */
 
   async send(input) {
@@ -653,7 +692,8 @@ export class ChatService {
     const autoApprove = Boolean(options.autoApprove);
     let steps = 0;
     let usage = { input: 0, output: 0 };
-    const { provider, conf, model } = await resolveDefaultModel(this.core);
+    const candidates = await resolveModelCandidates(this.core);
+    const { provider, conf, model } = candidates[0];
 
     const identity = this.core.state.identity();
     const device = this.core.settings.device;
@@ -825,11 +865,7 @@ export class ChatService {
         throw new N0tsError('这一轮跑了超过 1 小时，先停下；可以继续让它做。', { code: 'chat_time_limit' });
       }
       streamPending = '';
-      const reply = await this.chatFn({
-        provider,
-        apiKey: conf.apiKey,
-        baseURL: conf.baseURL,
-        model,
+      const reply = await this.callModel(candidates, {
         messages: convo,
         system,
         tools: schemas,

@@ -70,8 +70,8 @@
 - [x] 任务重启恢复/检查点：进程重启后 running/idle 任务标为中断并写事件，可由主助理 `review_task continue` 恢复；
 - [x] 记忆工具：`memory_search` / `memory_write`，模型能主动查与纠正；
 - [x] prompt injection 边界：system 明确工具/网页/IM/屏幕内容不可信；memory_write 只接受用户明确事实（写前审批待补）；
-- [ ] 模型 fallback：429/5xx 自动切备用供应商；非 OpenAI 兼容工具适配；
-- [ ] 会话级 `chat/summary` 隔离（任务摘要不再覆盖主会话）；工具结果进入下一轮历史待补；
+- [x] 模型 fallback：429/5xx/网络错误自动切备用供应商（带工具时只选 OpenAI 兼容）；
+- [x] 会话级 `chat/summary` 隔离（任务摘要不再覆盖主会话）；工具结果进入下一轮历史待补；
 - [x] 目标“连续无进展”检测：连续 3 轮无实际推进自动暂停并说明；
 - [ ] 任务验收标准可执行化（acceptance checklist）。
 

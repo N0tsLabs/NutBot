@@ -38,12 +38,19 @@
 - `test/goal.test.js`：连续 3 轮无进展自动暂停
 - 全量测试 + 类型检查后提交。
 
+## 追加：模型 fallback
+
+- `resolveModelCandidates(core)`：默认模型 + 已配置 Key 的备用供应商，最多 4 个；
+- `ChatService.callModel`：默认失败（429 / 5xx / fetch failed / timeout）时按顺序切备用；
+- 带工具时只尝试 OpenAI 兼容供应商，避免切到不支持 tools 的协议；
+- 401/403/400 不重试，直接报错；
+- 切换写 `model.fallback` 事件 + 审计；`test/model-fallback.test.js` 覆盖 429 切换、401 不重试、带工具跳过非 OpenAI。
+
 ## 待补
 
-- 记忆写入前审批（当前只靠 system 规则约束）
-- 模型 429/5xx fallback
 - 工具结果进入下一轮历史
 - acceptance checklist 可执行化
+- 记忆写入前审批（当前只靠 system 规则约束）
 
 ## 追加：记忆工具 + 注入边界
 

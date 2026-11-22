@@ -500,8 +500,50 @@ export async function resolveDefaultModel(core) {
   return { config, provider, conf, model: config.default.model, providerId };
 }
 
-/** 给 UI 的脱敏视图。 */
-export function maskProvider(config) {
+/**
+ * 默认模型 + 备用模型候选：默认失败（429/5xx/网络）时自动切下一个。
+ * 只选已配置 API Key 的供应商，最多 4 个候选。
+ */
+export async function resolveModelCandidates(core) {
+  const base = await resolveDefaultModel(core);
+  const { catalog } = await loadCatalog({
+    cacheFile: core.paths.catalog,
+    logger: core.logger,
+    allowRefresh: false,
+  });
+  const providers = mergeProviders(catalog, base.config);
+  const candidates = [base];
+  const seen = new Set([`${base.providerId}:${base.model}`]);
+  for (const provider of providers) {
+    if (provider.id === base.providerId) continue;
+    const conf = base.config.providers[provider.id] || {};
+    if (!conf.apiKey) continue;
+    const model = conf.models?.[0]?.id || provider.models?.[0]?.id || '';
+    if (!model) continue;
+    const key = `${provider.id}:${model}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    candidates.push({ config: base.config, provider, conf, model, providerId: provider.id });
+    if (candidates.length >= 4) break;
+  }
+  return candidates;
+}
+
+/** 这些错误值得换备用模型重试；400/401/403 换也没用。 */
+export function isRetryableModelError(err) {
+  const status = Number(err?.status);
+  if (status === 429 || (status >= 500 && status <= 599)) return true;
+  const code = String(err?.code || '');
+  if (['model_rate_limited', 'model_timeout'].includes(code)) return true;
+  const message = String(err?.message || '').toLowerCase();
+  return message.includes('fetch failed')
+    || message.includes('timeout')
+    || message.includes('econnreset')
+    || message.includes('enotfound')
+    || message.includes('socket hang up');
+}
+
+/** 给 UI 的脱敏视图。 */export function maskProvider(config) {
   const key = String(config.apiKey || '');
   return {
     ...config,
