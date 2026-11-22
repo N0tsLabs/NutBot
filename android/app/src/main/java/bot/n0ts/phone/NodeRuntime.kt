@@ -23,6 +23,10 @@ object NodeRuntime {
     @Volatile
     private var starting: Boolean = false
 
+    /** 重启中：避免 UI 和前台服务同时拉内核。 */
+    @Volatile
+    private var restarting: Boolean = false
+
     fun root(context: Context): File = File(context.filesDir, "runtime")
 
     /** node 与依赖库由 APK 的 lib 目录提供（只有那里能 exec）。 */
@@ -148,12 +152,30 @@ object NodeRuntime {
     /** 以本地模式启动 harness（127.0.0.1:17890）。 */
     @Synchronized
     fun startHarness(context: Context): Boolean {
-        if (running || starting) return true
+        if (running || starting || restarting) return true
         starting = true
         try {
             return startHarnessLocked(context)
         } finally {
             starting = false
+        }
+    }
+
+    /** 切换局域网访问后重启内核；调用方负责等端口释放。 */
+    @Synchronized
+    fun restartHarness(context: Context): Boolean {
+        if (restarting) return false
+        restarting = true
+        try {
+            stop()
+            try {
+                Thread.sleep(600)
+            } catch (err: InterruptedException) {
+                Thread.currentThread().interrupt()
+            }
+            return startHarnessLocked(context)
+        } finally {
+            restarting = false
         }
     }
 
@@ -171,6 +193,7 @@ object NodeRuntime {
             "TMPDIR" to home.absolutePath,
             "N0TS_HOME" to home.absolutePath,
             "N0TS_PORT" to "17890",
+            "N0TS_HOST" to if (context.getSharedPreferences("nutbot", Context.MODE_PRIVATE).getBoolean("lanAccess", false)) "0.0.0.0" else "127.0.0.1",
             // 某些网络会做 TLS 拦截，Node 自带根证书不认；用户在设置里显式允许时才关闭校验
             // 内嵌 Node 用 Termux 的 OpenSSL，自带证书路径在手机上不存在，指到系统 CA 包
             "SSL_CERT_FILE" to ensureCaBundle(context).absolutePath,

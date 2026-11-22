@@ -6,7 +6,8 @@ import { startHarness } from './src/harness/server.js';
 
 const home = process.env.N0TS_HOME || process.env.HOME;
 const port = Number(process.env.N0TS_PORT || 17890);
-const host = '127.0.0.1';
+// 默认只听 127.0.0.1；用户在设置里显式开启局域网访问时才绑 0.0.0.0。
+const host = process.env.N0TS_HOST || '127.0.0.1';
 
 process.on('uncaughtException', (err) => {
   console.log('FATAL uncaught', err && err.stack ? err.stack : String(err));

@@ -389,6 +389,26 @@ class MainActivity : AppCompatActivity() {
         ).apply { marginEnd = dp(8) })
     }
 
+    /** 手机在 Wi-Fi 下的 IPv4，用于设置页展示局域网地址。 */
+    private fun lanAddress(): String = try {
+        val interfaces = java.net.NetworkInterface.getNetworkInterfaces()
+        var found = "手机IP"
+        while (interfaces.hasMoreElements()) {
+            val addresses = interfaces.nextElement().inetAddresses
+            while (addresses.hasMoreElements()) {
+                val address = addresses.nextElement()
+                if (!address.isLoopbackAddress && address is java.net.Inet4Address) {
+                    found = address.hostAddress ?: found
+                    break
+                }
+            }
+            if (found != "手机IP") break
+        }
+        found
+    } catch (err: Exception) {
+        "手机IP"
+    }
+
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 
     private fun switchSession(id: String, title: String) {
@@ -1233,6 +1253,70 @@ class MainActivity : AppCompatActivity() {
             if (LocalHarness.ensureToken(this).isEmpty()) "bad" else "ok",
         ) {
             promptLocalModel(LocalHarness.get("/api/health"))
+        }
+        val lanAccess = getSharedPreferences("nutbot", MODE_PRIVATE).getBoolean("lanAccess", false)
+        addSetting(
+            assistantList,
+            "局域网访问（实验）",
+            if (lanAccess) "内核对同一 Wi-Fi 开放：http://${lanAddress()}:17890" else "只允许手机本机访问内核",
+            if (lanAccess) "已开启" else "已关闭",
+            if (lanAccess) "bad" else "muted",
+        ) {
+            MaterialAlertDialogBuilder(this)
+                .setTitle(if (lanAccess) "关闭局域网访问" else "开启局域网访问")
+                .setMessage(
+                    "开启后，同一 Wi-Fi 下的设备可以用手机令牌访问手机内核（17890）。" +
+                        "只在可信网络使用；重启内核约 2 秒，期间对话会短暂中断。",
+                )
+                .setPositiveButton(if (lanAccess) "关闭" else "开启") { _, _ ->
+                    getSharedPreferences("nutbot", MODE_PRIVATE)
+                        .edit()
+                        .putBoolean("lanAccess", !lanAccess)
+                        .apply()
+                    toast("正在重启内核…")
+                    Thread {
+                        val ok = NodeRuntime.restartHarness(this)
+                        if (ok) Thread.sleep(1500)
+                        runOnUiThread {
+                            toast(if (ok) "内核已重启" else "重启失败，请重试")
+                            showSettings()
+                        }
+                    }.start()
+                }
+                .setNegativeButton("取消", null)
+                .show()
+        }
+        if (lanAccess) {
+            addSetting(
+                assistantList,
+                "把手机加为电脑",
+                "在电脑「设备 → 配对」输入配对码，加入同一 Harness 并同步数据",
+                "生成",
+                "muted",
+            ) {
+                Thread {
+                    val result = runCatching {
+                        JSONObject(LocalHarness.postWithToken(this, "/api/pair/start", JSONObject()))
+                    }.getOrDefault(JSONObject())
+                    val code = result.optString("code")
+                    runOnUiThread {
+                        if (code.isEmpty()) {
+                            toast("生成失败，先确认本地内核在运行")
+                        } else {
+                            MaterialAlertDialogBuilder(this)
+                                .setTitle("配对码  $code")
+                                .setMessage(
+                                    "电脑地址：http://${lanAddress()}:17890\n\n" +
+                                        "电脑上打开「设备 → 配对一台新电脑」，输入这个配对码。\n" +
+                                        "10 分钟内有效；配对后两台设备的记忆、会话会双向同步。",
+                                )
+                                .setPositiveButton("复制地址") { _, _ -> copyToClipboard("http://${lanAddress()}:17890") }
+                                .setNegativeButton("关闭", null)
+                                .show()
+                        }
+                    }
+                }.start()
+            }
         }
         addSetting(
             assistantList,
