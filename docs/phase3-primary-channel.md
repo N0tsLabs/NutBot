@@ -1,0 +1,53 @@
+# 阶段 3：主要沟通渠道与主动推送（进行中）
+
+> 2026-11-23。目标 `goal-4f58c250`。
+> 当前完成：主要渠道唯一配置、webhook/Koishi 出站、任务事件路由、proactive 推送、UI 选择。
+
+## 设计
+
+### 主要渠道
+
+- `channel.primary` 标记，最多一个；设置新的会自动清掉旧的；
+- `channel.target` 保存出站目标：
+  - Koishi：群号/频道 ID；
+  - webhook：主动推送 URL（也可放 `options.outboundUrl`）；
+- `state.primaryChannel()` + `ChannelService.primaryChannel()`（只在本机负责该渠道时推送）。
+
+### 出站
+
+`ChannelService.outbound(text, meta)`：
+
+- webhook：POST 到 `target` / `options.outboundUrl`，body `{ text, source, ...meta, at }`；
+  带 `x-n0ts-timestamp` + `x-n0ts-signature`（和入站同一套 HMAC），接收方可验签；
+- Koishi：在 `ctx.bots` 里找同平台在线 bot，`bot.sendMessage(target, text)`；
+- 没有主要渠道 / 渠道停用 / 绑在别的设备：安全返回 `{ ok:false, reason }`，不抛错。
+
+### 路由
+
+- 任务进入 `review / blocked / needs_decision / cancelled`：`notifyMain` 同时推主要渠道；
+- 验收通过：推“《任务》已完成”；
+- proactive 主动消息：推主要渠道；
+- 软件内记录不受影响。
+
+### 设置
+
+桌面「渠道」页每个渠道增加：
+
+- 「设为主要渠道」复选框；
+- 「推送目标」输入框。
+
+## 验证
+
+- `test/channels-primary.test.js`
+  - 主要渠道唯一性（设置第二个会自动取消第一个）
+  - webhook 主动推送内容 + HMAC 验签
+  - 停用/无主渠道返回 `no_primary`
+  - Koishi `sendMessage(target)` 单测
+- `test/sessions.test.js`：任务提交验收/验收通过推送到主要渠道
+- 手写 `state.upsertChannel` 保留旧 secret（编辑渠道不丢密钥）
+
+## 待补
+
+- 定时任务的独立结果推送到主要渠道；
+- 失败重试（网络/5xx）、去重、渠道不可用回退；
+- 真实飞书/QQ 渠道联调（需要用户提供已接入的机器人）。

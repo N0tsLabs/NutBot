@@ -173,6 +173,7 @@ export class ProactiveService {
       this.core.kick();
       this.core.events.emit('chat.event', { type: 'message', message });
       this.core.events.emit('chat.event', { type: 'run.end', runId: null, ok: true, proactive: true });
+      this.core.channels?.notifyPrimary?.(parsed.text, { source: 'proactive' });
       return message;
     } finally {
       this.running = false;

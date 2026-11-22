@@ -30,13 +30,14 @@
 
 ## 阶段 3：主要沟通渠道与主动推送
 
-- [ ] `config/channels` 增加 `primary`（渠道名 + 目标会话）；
-- [ ] `ChannelService.outbound(text, meta)`，支持 webhook / Koishi；
-- [ ] 任务事件（done/blocked/needs_decision）按策略推到主要渠道；
-- [ ] 主动提醒/定时任务结果推到主要渠道；
+- [x] `config/channels` 增加 `primary`（渠道名 + 目标会话）；
+- [x] `ChannelService.outbound(text, meta)`，支持 webhook / Koishi；
+- [x] 任务事件（done/blocked/needs_decision）按策略推到主要渠道；
+- [x] 主动提醒推到主要渠道（proactive）；
+- [ ] 定时任务结果推到主要渠道（任务完成事件已覆盖，独立结果待补）；
 - [ ] 失败重试、去重、渠道不可用回退到软件内；
-- [ ] 设置页/桌面 UI 选择主要渠道；
-- [ ] 测试：本地 webhook 接收器验证推送内容与重试。
+- [x] 设置页/桌面 UI 选择主要渠道；
+- [x] 测试：本地 webhook 接收器验证推送内容与签名；Koishi `sendMessage` 单测。
 
 **验收**：设置飞书/QQ 为主要渠道后，任务完成消息真实到达该渠道。
 

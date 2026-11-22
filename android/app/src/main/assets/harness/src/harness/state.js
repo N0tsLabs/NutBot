@@ -299,6 +299,11 @@ export class HarnessState {
     return this.get(`channel/${name}`, null);
   }
 
+  /** 当前主要沟通渠道（最多一个，用于任务完成/主动消息推送）。 */
+  primaryChannel() {
+    return this.channels().find((channel) => channel.primary === true && channel.enabled !== false) || null;
+  }
+
   /**
    * 渠道配置。
    * transport=webhook：通用签名回调，任何网关都能接；
@@ -308,6 +313,8 @@ export class HarnessState {
     if (!channel?.name) throw badRequest('渠道缺少 name');
     if (!/^[A-Za-z0-9._-]{1,32}$/.test(channel.name)) throw badRequest('渠道名只允许字母、数字、. _ -');
     const transport = channel.transport === 'koishi' ? 'koishi' : 'webhook';
+    const primary = channel.primary === true;
+    const existing = this.channel(channel.name);
     const next = {
       name: channel.name,
       transport,
@@ -317,13 +324,24 @@ export class HarnessState {
       enabled: channel.enabled !== false,
       description: String(channel.description || '').slice(0, 200),
       /** webhook：签名密钥；koishi：适配器所需凭据（token/appid 等） */
-      secret: String(channel.secret || '').slice(0, 200),
+      secret: String(channel.secret !== undefined ? channel.secret : (existing?.secret || '')).slice(0, 200),
       open: channel.open === true,
       allow: Array.isArray(channel.allow) ? channel.allow.map(String).slice(0, 50) : [],
       options: channel.options && typeof channel.options === 'object' ? channel.options : {},
+      /** 主要沟通渠道：最多一个；主动消息与任务通知推到这里。 */
+      primary,
+      /** 出站目标：Koishi 的 channelId / 群号；webhook 可留空用 options.outboundUrl。 */
+      target: String(channel.target !== undefined ? channel.target : (existing?.target || '')).slice(0, 160),
       updatedAt: new Date().toISOString(),
     };
     if (transport === 'webhook' && !next.secret) throw badRequest('webhook 渠道需要 secret');
+    if (primary) {
+      for (const other of this.channels()) {
+        if (other.name !== next.name && other.primary) {
+          this.set(`channel/${other.name}`, { ...other, primary: false, updatedAt: new Date().toISOString() });
+        }
+      }
+    }
     this.set(`channel/${channel.name}`, next);
     return next;
   }

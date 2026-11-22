@@ -399,6 +399,7 @@ export class SessionService {
       });
       this.appendEvent(sid, { type: 'progress', summary: `验收通过：${note || '符合验收标准'}`, consumed: true });
       this.emitUpdated(sid);
+      this.notifyPrimary(`《${task.title}》已完成：${note || '验收通过'}`);
       return updated;
     }
     if (['rework', 'reject', 'redo'].includes(action)) {
@@ -440,6 +441,13 @@ export class SessionService {
     this.core.events.emit('chat.event', { type: 'session.updated', sessionId: sid, session });
   }
 
+  /** 主要渠道推送：没有主要渠道或绑定在别的设备时静默跳过。 */
+  notifyPrimary(text) {
+    const channels = this.core.channels;
+    if (!channels?.outbound) return;
+    void channels.outbound(String(text || '').slice(0, 2000), { source: 'task' });
+  }
+
   /** 往主会话插一张卡片；主会话空闲就让助理读事件并做管理决策。 */
   notifyMain(task, payload) {
     const main = this.main;
@@ -471,6 +479,7 @@ export class SessionService {
     };
     main.append(message);
     main.emit({ type: 'message', message });
+    this.notifyPrimary(headline);
     if (main.active) return;
 
     const events = this.pendingEvents(8).map((event) => {

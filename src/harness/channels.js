@@ -133,6 +133,65 @@ export class ChannelService {
     };
   }
 
+  /** 当前主要沟通渠道；绑定在别的设备上时本机不推。 */
+  primaryChannel() {
+    const channel = this.core.state?.primaryChannel?.() || null;
+    if (!channel || channel.enabled === false) return null;
+    return this.owns(channel) ? channel : null;
+  }
+
+  /**
+   * 主动出站：任务完成/卡住/主动提醒推到主要渠道。
+   * webhook 走 options.outboundUrl；koishi 走 bot.sendMessage(channel.target)。
+   */
+  async outbound(text, meta = {}) {
+    const channel = this.primaryChannel();
+    if (!channel) return { ok: false, reason: 'no_primary' };
+    const body = String(text || '').slice(0, 4000);
+    if (!body) return { ok: false, reason: 'empty' };
+    try {
+      if (channel.transport === 'koishi') {
+        if (!this.koishi) throw new Error('Koishi 宿主未启动');
+        return await this.koishi.send(channel, body, meta);
+      }
+      return await this.sendWebhook(channel, body, meta);
+    } catch (err) {
+      this.logger?.warn?.('主渠道推送失败', { channel: channel.name, error: err.message });
+      return { ok: false, reason: err.message };
+    }
+  }
+
+  /** 通用 webhook 出站：和入站用同一套 HMAC 签名，接收方可验签。 */
+  async sendWebhook(channel, text, meta = {}) {
+    const url = String(channel.options?.outboundUrl || channel.target || '').trim();
+    if (!url) throw new Error('webhook 渠道没有配置 outboundUrl');
+    const raw = JSON.stringify({ text, source: 'n0ts', ...meta, at: new Date().toISOString() });
+    const timestamp = Math.floor(Date.now() / 1000);
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 10_000);
+    timer.unref?.();
+    try {
+      const response = await fetch(url, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-n0ts-timestamp': String(timestamp),
+          'x-n0ts-signature': signWebhook(channel.secret, timestamp, Buffer.from(raw)),
+        },
+        body: raw,
+        signal: controller.signal,
+      });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      return { ok: true, channel: channel.name, status: response.status };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  notifyPrimary(text, meta = {}) {
+    void this.outbound(text, { source: 'task', ...meta });
+  }
+
   /** 入站：验签 → 解析 → 白名单 → 交给大脑 → 等待回复。 */
   async inbound(name, { headers = {}, raw = Buffer.alloc(0) } = {}) {
     const channel = this.channel(name);

@@ -1,0 +1,100 @@
+/**
+ * 主要渠道：唯一性、webhook 主动推送、签名、无主渠道/停用回退。
+ */
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { startHarness } from '../src/harness/server.js';
+import { createLogger } from '../src/core/logger.js';
+import { verifyWebhook } from '../src/harness/channels.js';
+import { KoishiHost } from '../src/harness/channels-koishi.js';
+
+const silent = createLogger('test', { level: 'silent' });
+const SECRET = 'primary-channel-secret';
+
+async function receiver() {
+  const messages = [];
+  const server = createServer((req, res) => {
+    let raw = '';
+    req.on('data', (chunk) => { raw += chunk; });
+    req.on('end', () => {
+      messages.push({ headers: req.headers, raw });
+      res.writeHead(200, { 'content-type': 'text/plain' });
+      res.end('ok');
+    });
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const port = server.address().port;
+  return {
+    url: `http://127.0.0.1:${port}/push`,
+    messages,
+    close: () => new Promise((resolve) => server.close(resolve)),
+  };
+}
+
+test('主要渠道：唯一、webhook 主动推送带签名', { timeout: 30_000 }, async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'n0ts-primary-'));
+  const sink = await receiver();
+  const server = await startHarness({ home, port: 0, host: '127.0.0.1', logger: silent, init: { name: '坚果', deviceName: '本机' } });
+  t.after(async () => {
+    await server.close();
+    await sink.close();
+    rmSync(home, { recursive: true, force: true });
+  });
+  const core = server.core;
+
+  core.state.upsertChannel({ name: 'hook', transport: 'webhook', secret: SECRET, primary: true, target: sink.url });
+  assert.equal(core.state.primaryChannel().name, 'hook');
+
+  const pushed = await core.channels.outbound('任务完成：A/B/C 都已跑完', { taskId: 't1' });
+  assert.equal(pushed.ok, true);
+  assert.equal(sink.messages.length, 1);
+  const message = sink.messages[0];
+  assert.match(message.raw, /任务完成/);
+  const checked = verifyWebhook(SECRET, {
+    'x-n0ts-timestamp': message.headers['x-n0ts-timestamp'],
+    'x-n0ts-signature': message.headers['x-n0ts-signature'],
+  }, Buffer.from(message.raw));
+  assert.equal(checked.ok, true);
+
+  core.state.upsertChannel({ name: 'hook2', transport: 'webhook', secret: SECRET, primary: true, target: sink.url });
+  assert.equal(core.state.channel('hook').primary, false);
+  assert.equal(core.state.primaryChannel().name, 'hook2');
+
+  core.state.upsertChannel({ name: 'hook2', transport: 'webhook', secret: SECRET, primary: true, enabled: false, target: sink.url });
+  const skipped = await core.channels.outbound('不应发出');
+  assert.equal(skipped.ok, false);
+  assert.equal(skipped.reason, 'no_primary');
+});
+
+test('主要渠道：没有配置时 outbound 安全返回', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'n0ts-primary-empty-'));
+  const server = await startHarness({ home, port: 0, host: '127.0.0.1', logger: silent, init: { name: '坚果', deviceName: '本机' } });
+  try {
+    const result = await server.core.channels.outbound('hello');
+    assert.equal(result.ok, false);
+    assert.equal(result.reason, 'no_primary');
+  } finally {
+    await server.close();
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('主要渠道：Koishi bot 出站走 sendMessage(target)', async () => {
+  const sent = [];
+  const host = new KoishiHost({ core: {}, channels: { localChannels: () => [] } });
+  host.ctx = {
+    bots: [{
+      platform: 'qq',
+      status: 1,
+      async sendMessage(target, text) { sent.push({ target, text }); },
+    }],
+  };
+  const result = await host.send({ name: 'qq', platform: 'qq', target: 'group-42' }, '任务完成了');
+  assert.equal(result.ok, true);
+  assert.deepEqual(sent, [{ target: 'group-42', text: '任务完成了' }]);
+  await assert.rejects(() => host.send({ name: 'qq', platform: 'qq', target: '' }, 'x'), /target/);
+});

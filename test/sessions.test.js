@@ -75,6 +75,13 @@ function stubCore(options = {}) {
       };
     },
     deviceTools: {},
+    pushed: [],
+    channels: {
+      async outbound(text) {
+        core.pushed.push(text);
+        return { ok: true };
+      },
+    },
     entries,
     replies,
   };
@@ -328,4 +335,17 @@ test('wait_tasks 等任务到待决策状态并返回摘要', async () => {
   assert.equal(waited.timedOut, false);
   assert.equal(waited.tasks.length, 2);
   assert.ok(waited.tasks.every((task) => task.status === 'waiting'));
+});
+
+test('任务提交验收/验收通过会推送到主要渠道', async () => {
+  const core = stubCore();
+  const task = core.sessions.createTask({ title: '渠道通知', objective: '做一件事' });
+  const chat = core.sessions.chat(task.id);
+  await new Promise((resolve) => setTimeout(resolve, 250));
+  await chat.tools.finish_task.run({ status: 'done', note: '初版完成' });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.ok(core.pushed.some((text) => text.includes('提交验收')));
+  await core.sessions.main.tools.review_task.run({ id: task.id, decision: 'accept', note: '通过' });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.ok(core.pushed.some((text) => text.includes('已完成')));
 });

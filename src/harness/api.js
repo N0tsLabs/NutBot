@@ -1470,6 +1470,8 @@ function channelView(channel, core = null) {
     open: channel.open === true,
     allow: channel.allow || [],
     hasSecret: Boolean(channel.secret),
+    primary: channel.primary === true,
+    target: channel.target || '',
     updatedAt: channel.updatedAt,
   };
 }

@@ -155,6 +155,17 @@ export class KoishiHost {
     return this.status();
   }
 
+  async send(channel, text, meta = {}) {
+    const target = String(channel.target || channel.options?.target || '').trim();
+    if (!target) throw new Error('Koishi 渠道没有配置 target（群号/频道）');
+    const bots = Array.isArray(this.ctx?.bots) ? this.ctx.bots : [];
+    const bot = bots.find((item) => item.platform === channel.platform && item.status === 1)
+      || bots.find((item) => item.platform === channel.platform);
+    if (!bot) throw new Error(`Koishi ${channel.platform} 没有在线 bot`);
+    await bot.sendMessage(target, text);
+    return { ok: true, channel: channel.name, platform: channel.platform, target, meta };
+  }
+
   async stop() {
     if (!this.ctx) return;
     try {
