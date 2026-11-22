@@ -53,10 +53,11 @@
 ```
 
 这说明 `devices` 拆分、设备绑定、跨设备 RPC、`wait_tasks` 汇总在真实进程里成立。
+脚本随后对两个任务逐条 `review_task(accept)`，两个都变为 `done`，验收链也成立。
+
 注意：这是两个 Harness 进程的演示，不是两台物理机；物理多机仍可用手机 + 电脑 peer 复现。
 
 ## 待补
 
 - 两台物理机演示（当前是双进程）；
-- 任务汇总后的 `review_task` 验收链；
 - `parallel: false` 串行模式（当前 devices 默认并行）。

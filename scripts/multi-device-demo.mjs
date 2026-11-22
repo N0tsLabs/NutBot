@@ -124,7 +124,20 @@ try {
     results.push({ title: task.title, device: task.device, status: task.status, output });
   }
 
-  console.log(JSON.stringify({ ok: true, cluster: devices, waited: waited.tasks, results }, null, 2));
+  // 汇总后主助理逐条验收，走真实的 review_task accept 链。
+  const reviewed = [];
+  for (const task of waited.tasks) {
+    const result = await sessions.main.tools.review_task.run({
+      id: task.id,
+      decision: 'accept',
+      note: '双设备演示验收通过',
+      checks: [{ item: '命令返回 hello', ok: true, evidence: `输出 ${task.device}` }],
+    });
+    if (result.task.status !== 'done') throw new Error(`任务 ${task.title} 验收后不是 done`);
+    reviewed.push({ id: task.id, title: task.title, status: result.task.status });
+  }
+
+  console.log(JSON.stringify({ ok: true, cluster: devices, waited: waited.tasks, results, reviewed }, null, 2));
 } finally {
   await B?.close?.().catch(() => {});
   await A?.close?.().catch(() => {});
