@@ -233,6 +233,33 @@ test('对话：工具失败会作为错误结果回传', async (t) => {
   assert.match(tool.result.error, /不存在/);
 });
 
+test('对话：上一轮工具结果会作为不可信数据带回下一轮', async () => {
+  const { core } = stubCore();
+  let captured = null;
+  const chatFn = async (options) => {
+    if (!captured) captured = options;
+    return { text: '好', toolCalls: [], raw: null };
+  };
+  const service = new ChatService({ core, chatFn, replyDelayMs: 0 });
+  service.append({
+    id: 'tool_prev',
+    role: 'tool',
+    kind: 'tool',
+    tool: 'read_file',
+    text: '读取 12 字节',
+    result: { path: '/tmp/a.txt', bytes: 12 },
+    at: new Date().toISOString(),
+  });
+  await service.send({ text: '继续' });
+  assert.ok(await waitFor(() => Boolean(captured)));
+  const text = captured.messages
+    .map((message) => (typeof message.content === 'string' ? message.content : ''))
+    .join('\n');
+  assert.match(text, /之前工具结果/);
+  assert.match(text, /不可信数据/);
+  assert.match(text, /读取 12 字节/);
+});
+
 test('对话：不再有 8 步上限，连续 10 次工具调用后仍能收尾', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'n0ts-chat-loop-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
