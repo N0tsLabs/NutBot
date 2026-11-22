@@ -43,7 +43,7 @@ import { MemoryExtractor } from './memory-extract.js';
 import { toolSchemas } from './tools.js';
 import { DEFAULT_COMPACT_THRESHOLD, estimateTokens, maybeCompact, selectWindow, summaryKeyFor, summaryMessage } from './compaction.js';
 import { advanceGoalRound, continuationPrompt, goalPrompt, readGoal } from './goal.js';
-import { sessionDirectory } from './sessions.js';
+import { acceptanceItems, sessionDirectory } from './sessions.js';
 
 // 不再限制步数：一直执行到模型不再调用工具（参考 DSH 的 agent loop）。
 // 只保留时间/调用次数上限，防止死循环把机器拖垮。
@@ -389,11 +389,15 @@ export class ChatService {
         `你正在任务会话《${task.title}》里（${task.rounds}/${task.maxRounds} 轮）。`,
         `任务目标：${task.objective}`,
         task.acceptance ? `验收标准：${task.acceptance}` : '',
+        (() => {
+          const checklist = acceptanceItems(task.acceptance);
+          return checklist.length ? `验收清单：\n${checklist.map((item, index) => `${index + 1}. ${item}`).join('\n')}` : '';
+        })(),
         task.device ? `目标设备：${task.device}。带 device 参数的工具默认落到这台设备，除非任务明确要求另一台。` : '',
         '专注这件任务；不要顺手做别的无关事情。',
         '每完成一个阶段调用 report_progress（type=progress）上报一句。',
         '需要用户决定时调用 report_progress（type=needs_decision）说明，然后停下，不要自己猜。',
-        '完成后调用 finish_task（status=done）提交验收，主助理验收通过才算真正完成。',
+        '完成后调用 finish_task（status=done），checks 必须逐条覆盖验收清单并写 evidence；主助理验收通过才算完成。',
       ].filter(Boolean).join('\n');
     }
     const directory = sessionDirectory(this.core, { currentId: this.sessionId });
@@ -412,7 +416,7 @@ export class ChatService {
       '每轮先看下面的「待处理会话事件」，逐条决策：',
       '- progress：判断是否需要干预，通常让它继续；',
       '- needs_decision / blocked：决定继续、打回，还是告诉用户卡在哪；',
-      '- done：按任务的验收标准检查。达标调用 review_task（decision=accept）；不达标调用 reject_task 并写清要改什么，让它继续做。',
+      '- done：按任务的验收标准检查。达标调用 review_task（decision=accept，checks 逐条对应验收项并写 evidence）；不达标调用 reject_task 并写清要改什么，让它继续做。',
       '处理完用一句话向用户汇报结论，不要把事件细节全部倒出来。',
       '用户的原始诉求优先于任务管理：先回应人，再谈任务。',
       pendingLines.length ? `待处理会话事件：\n${pendingLines.join('\n')}` : '',

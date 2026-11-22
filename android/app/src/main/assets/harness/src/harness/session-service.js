@@ -9,8 +9,10 @@
  */
 import { ChatService } from './chat.js';
 import { randomId } from '../core/ids.js';
+import { N0tsError } from '../core/errors.js';
 import {
   MAIN_SESSION,
+  acceptanceItems,
   appendSessionEvent,
   bumpRound,
   consumeSessionEvents,
@@ -394,7 +396,7 @@ export class SessionService {
   }
 
   /** 任务做完，提交主助理验收（不是直接 done）。 */
-  submitForReview(sid, note = '') {
+  submitForReview(sid, note = '', checks = []) {
     const session = readSession(this.core, sid);
     if (!session) throw new Error('会话不存在');
     const summary = String(note || '任务提交验收').slice(0, 200);
@@ -402,8 +404,12 @@ export class SessionService {
       status: 'review',
       unread: (session.unread || 0) + 1,
       lastLine: summary,
+      acceptanceChecks: checks,
     });
-    this.appendEvent(sid, { type: 'done', summary });
+    this.appendEvent(sid, {
+      type: 'done',
+      summary: checks.length ? `${summary}（自检 ${checks.filter((item) => item?.ok).length}/${checks.length} 项）` : summary,
+    });
     this.emitUpdated(sid);
     this.notifyMain(updated, {});
     return updated;
@@ -428,20 +434,38 @@ export class SessionService {
    * 主助理验收：accept 通过、rework 打回重做、continue 让它继续。
    * 打回时如果预算已用完，额外给 5 轮，避免“刚打回就超预算”。
    */
-  review(sid, decision = 'accept', note = '') {
+  review(sid, decision = 'accept', note = '', checks = []) {
     const task = readSession(this.core, sid);
     if (!task) throw new Error('任务不存在');
     const action = String(decision || '').toLowerCase();
+    const incoming = Array.isArray(checks) ? checks : [];
+    const effectiveChecks = incoming.length ? incoming : (task.acceptanceChecks || []);
     if (['accept', 'approve', 'done', 'pass'].includes(action)) {
+      const items = acceptanceItems(task.acceptance);
+      if (items.length) {
+        const byItem = new Map(effectiveChecks.map((check) => [String(check?.item || ''), check]));
+        const missing = items.filter((item) => {
+          const hit = byItem.get(item);
+          return !hit?.ok;
+        });
+        if (missing.length) {
+          throw new N0tsError(`还有 ${missing.length} 条验收项没有通过：${missing.slice(0, 4).join('；')}`, {
+            code: 'acceptance_incomplete',
+            status: 400,
+          });
+        }
+      }
       this.consumeEvents(sid);
+      const passed = items.length ? `${items.length}/${items.length} 项通过` : '验收通过';
       const updated = updateSession(this.core, sid, {
         status: 'done',
         unread: 0,
-        lastLine: String(note || '验收通过').slice(0, 200),
+        lastLine: String(note || passed).slice(0, 200),
+        acceptanceChecks: effectiveChecks,
       });
-      this.appendEvent(sid, { type: 'progress', summary: `验收通过：${note || '符合验收标准'}`, consumed: true });
+      this.appendEvent(sid, { type: 'progress', summary: `验收通过：${note || passed}`, consumed: true });
       this.emitUpdated(sid);
-      this.notifyPrimary(`《${task.title}》已完成：${note || '验收通过'}`);
+      this.notifyPrimary(`《${task.title}》已完成：${note || passed}`);
       return updated;
     }
     if (['rework', 'reject', 'redo'].includes(action)) {
@@ -455,6 +479,7 @@ export class SessionService {
         unread: 0,
         lastLine: `打回：${reason}`,
         maxRounds,
+        acceptanceChecks: effectiveChecks,
       });
       this.appendEvent(sid, { type: 'progress', summary: `主助理打回：${reason}`, consumed: true });
       this.emitUpdated(sid);
@@ -544,17 +569,19 @@ export class SessionService {
 }
 
 function buildTaskPrompt(session) {
+  const checklist = acceptanceItems(session.acceptance);
   return [
     `你现在在一个独立的任务会话里，任务是《${session.title}》。`,
     `目标：${session.objective}`,
     session.acceptance ? `验收标准：${session.acceptance}` : '',
+    checklist.length ? `验收清单：\n${checklist.map((item, index) => `${index + 1}. ${item}`).join('\n')}` : '',
     session.workdir ? `工作目录：${session.workdir}` : '',
     session.device ? `目标设备：${session.device}。带 device 参数的工具默认落到这台设备，除非任务明确要求另一台。` : '',
     `预算：最多 ${session.maxRounds} 轮。`,
     '规则：专注把这件事做完；不要处理其它无关请求。',
     '每完成一个阶段，调用 report_progress（type=progress）上报一句进展。',
     '需要用户决定时，调用 report_progress（type=needs_decision）说明，然后停下；不要自己猜。',
-    '完成后调用 finish_task（status=done）提交验收；主助理验收通过才算真正完成。',
+    '完成后调用 finish_task（status=done）提交验收；checks 必须逐条覆盖验收清单，ok 表示是否通过，evidence 写证据。',
     '做不下去调用 finish_task（status=blocked）说明卡在哪。',
   ]
     .filter(Boolean)

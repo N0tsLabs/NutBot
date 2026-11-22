@@ -168,13 +168,47 @@ test('会话：finish_task 提交验收，主助理 accept 后才 done', async (
   await new Promise((resolve) => setTimeout(resolve, 300));
   assert.equal(readSession(core, task.id).status, 'waiting');
 
-  await taskChat.tools.finish_task.run({ status: 'done', note: '文档写好了' });
+  await taskChat.tools.finish_task.run({
+    status: 'done',
+    note: '文档写好了',
+    checks: [{ item: '文档存在且可读', ok: true, evidence: 'doc.md 已写入' }],
+  });
   assert.equal(readSession(core, task.id).status, 'review');
   assert.equal(readSession(core, task.id).lastLine, '文档写好了');
 
   const reviewed = await core.sessions.main.tools.review_task.run({ id: task.id, decision: 'accept', note: '验收通过' });
   assert.equal(reviewed.task.status, 'done');
   assert.equal(readSession(core, task.id).status, 'done');
+});
+
+test('验收清单：缺项不能 accept，补齐后才通过', async () => {
+  const core = stubCore();
+  const task = core.sessions.createTask({ title: '清单任务', objective: '做两件事', acceptance: '第一件事完成\n第二件事完成' });
+  const chat = core.sessions.chat(task.id);
+  await new Promise((resolve) => setTimeout(resolve, 250));
+
+  await chat.tools.finish_task.run({
+    status: 'done',
+    note: '只做了一件',
+    checks: [{ item: '第一件事完成', ok: true, evidence: '已做' }],
+  });
+  await assert.rejects(
+    () => core.sessions.main.tools.review_task.run({ id: task.id, decision: 'accept' }),
+    /还有 1 条验收项/,
+  );
+  assert.equal(readSession(core, task.id).status, 'review');
+
+  await chat.tools.finish_task.run({
+    status: 'done',
+    note: '两件都做了',
+    checks: [
+      { item: '第一件事完成', ok: true, evidence: '已做' },
+      { item: '第二件事完成', ok: true, evidence: '已做' },
+    ],
+  });
+  const accepted = await core.sessions.main.tools.review_task.run({ id: task.id, decision: 'accept', note: '通过' });
+  assert.equal(accepted.task.status, 'done');
+  assert.equal(accepted.task.acceptanceChecks.length, 2);
 });
 
 test('会话：finish_task 只能任务会话用', async () => {
@@ -245,14 +279,23 @@ test('会话验收：打回后继续，再次提交并通过', async () => {
   const chat = core.sessions.chat(task.id);
   await new Promise((resolve) => setTimeout(resolve, 250));
 
-  await chat.tools.finish_task.run({ status: 'done', note: '初版' });
+  await chat.tools.finish_task.run({
+    status: 'done',
+    note: '初版',
+    checks: [{ item: '结果正确', ok: false, evidence: '还缺边界情况' }],
+  });
   assert.equal(readSession(core, task.id).status, 'review');
 
   const rejected = await core.sessions.main.tools.reject_task.run({ id: task.id, reason: '缺少边界情况' });
   assert.equal(rejected.task.status, 'running');
-  assert.equal(pendingSessionEvents(core).length, 0);  await new Promise((resolve) => setTimeout(resolve, 250));
+  assert.equal(pendingSessionEvents(core).length, 0);
+  await new Promise((resolve) => setTimeout(resolve, 250));
 
-  await chat.tools.finish_task.run({ status: 'done', note: '补上边界情况' });
+  await chat.tools.finish_task.run({
+    status: 'done',
+    note: '补上边界情况',
+    checks: [{ item: '结果正确', ok: true, evidence: '边界用例已补' }],
+  });
   assert.equal(readSession(core, task.id).status, 'review');
   const accepted = await core.sessions.main.tools.review_task.run({ id: task.id, decision: 'accept', note: '通过' });
   assert.equal(accepted.task.status, 'done');

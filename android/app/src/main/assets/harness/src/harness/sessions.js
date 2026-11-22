@@ -34,6 +34,7 @@ function normalizeSession(value, sid) {
     owner: value.owner === 'user' ? 'user' : 'assistant',
     objective: String(value.objective || ''),
     acceptance: String(value.acceptance || ''),
+    acceptanceChecks: Array.isArray(value.acceptanceChecks) ? value.acceptanceChecks.slice(0, 20) : [],
     workdir: String(value.workdir || ''),
     device: String(value.device || ''),
     notify: value.notify !== false,
@@ -113,8 +114,16 @@ export function sessionDirectory(core, { limit = 10, currentId = MAIN_SESSION } 
   return lines.join('\n') + more;
 }
 
-export function createTask(core, input = {}) {
-  const objective = String(input.objective || '').trim();
+/** 把验收标准文本拆成可勾选条目：换行/分号分隔，去掉序号和列表符号。 */
+export function acceptanceItems(acceptance = '') {
+  return String(acceptance || '')
+    .split(/[\n;；]+/)
+    .map((item) => String(item).replace(/^\s*(?:[-*•]|\d+[.)、])\s*/, '').trim())
+    .filter(Boolean)
+    .slice(0, 12);
+}
+
+export function createTask(core, input = {}) {  const objective = String(input.objective || '').trim();
   if (!objective) throw badInput('任务要有目标');
   const title = String(input.title || objective).trim().slice(0, 40) || '未命名任务';
   if (activeTaskCount(core) >= MAX_ACTIVE_TASKS) {
@@ -156,6 +165,16 @@ export function updateSession(core, sid, patch = {}) {
   if (patch.maxRounds !== undefined) next.maxRounds = Math.min(120, Math.max(1, Number(patch.maxRounds) || next.maxRounds));
   if (patch.notify !== undefined) next.notify = Boolean(patch.notify);
   if (patch.device !== undefined) next.device = String(patch.device).slice(0, 120);
+  if (patch.acceptanceChecks !== undefined) {
+    next.acceptanceChecks = Array.isArray(patch.acceptanceChecks)
+      ? patch.acceptanceChecks.slice(0, 20).map((item) => ({
+        item: String(item?.item || '').slice(0, 200),
+        ok: item?.ok === true,
+        evidence: String(item?.evidence || '').slice(0, 500),
+        at: item?.at || new Date().toISOString(),
+      })).filter((item) => item.item)
+      : [];
+  }
   if (patch.archived !== undefined) next.archived = Boolean(patch.archived);
   return saveSession(core, next);
 }

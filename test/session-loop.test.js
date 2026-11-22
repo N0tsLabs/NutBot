@@ -77,7 +77,15 @@ function stubCore(chatFn) {
           if (taskCalls === 3) {
             return {
               text: '',
-              toolCalls: [{ id: 'f1', name: 'finish_task', arguments: JSON.stringify({ status: 'done', note: '全部完成' }) }],
+              toolCalls: [{
+                id: 'f1',
+                name: 'finish_task',
+                arguments: JSON.stringify({
+                  status: 'done',
+                  note: '全部完成',
+                  checks: [{ item: '两步都完成', ok: true, evidence: '两轮都执行了' }],
+                }),
+              }],
               raw: null,
             };
           }
@@ -150,7 +158,7 @@ test('双层闭环：任务上报进展 → 自动续轮 → 提交验收 → �
 
   const events = core.sessions.events(task.id);
   assert.ok(events.some((event) => event.type === 'progress' && event.summary === '完成第一步'));
-  assert.ok(events.some((event) => event.type === 'done' && event.summary === '全部完成'));
+  assert.ok(events.some((event) => event.type === 'done' && event.summary.includes('全部完成')));
 
   const mainTexts = core.sessions.main.messages(30).messages.map((message) => message.text || '');
   assert.ok(mainTexts.some((text) => text.includes('任务已验收通过')));

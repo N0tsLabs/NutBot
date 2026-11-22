@@ -912,7 +912,14 @@ export function createAssistantTools({ core, sessionId = 'main' }) {
         const messages = chat.messages(Math.min(30, Math.max(1, Number(args.limit) || 10))).messages;
         const events = core.sessions.events(task.id, { limit: 10 });
         return {
-          task: { id: task.id, title: task.title, status: task.status, objective: task.objective, acceptance: task.acceptance },
+          task: {
+            id: task.id,
+            title: task.title,
+            status: task.status,
+            objective: task.objective,
+            acceptance: task.acceptance,
+            acceptanceChecks: task.acceptanceChecks || [],
+          },
           events: events.map((event) => ({ type: event.type, summary: event.summary, at: event.at, consumed: event.consumed })),
           messages: messages.map((message) => ({
             role: message.role === 'tool' ? 'tool' : message.role,
@@ -971,6 +978,19 @@ export function createAssistantTools({ core, sessionId = 'main' }) {
           id: { type: 'string', description: '任务 id 或任务名' },
           decision: { type: 'string', enum: ['accept', 'rework', 'continue'] },
           note: { type: 'string', description: '验收结论或打回原因' },
+          checks: {
+            type: 'array',
+            description: '逐条验收结果：item 对应任务验收标准原文，ok 是否通过，evidence 证据',
+            items: {
+              type: 'object',
+              properties: {
+                item: { type: 'string' },
+                ok: { type: 'boolean' },
+                evidence: { type: 'string' },
+              },
+              required: ['item', 'ok'],
+            },
+          },
         },
         required: ['id', 'decision'],
         additionalProperties: false,
@@ -978,7 +998,7 @@ export function createAssistantTools({ core, sessionId = 'main' }) {
       async run(args = {}) {
         if (inTask) throw new N0tsError('review_task 只能在主会话里用', { code: 'tool_wrong_session', status: 400 });
         const task = resolveTask(core, args.id);
-        const updated = core.sessions.review(task.id, args.decision, args.note);
+        const updated = core.sessions.review(task.id, args.decision, args.note, args.checks);
         return { ok: true, task: updated };
       },
     },
@@ -1012,6 +1032,19 @@ export function createAssistantTools({ core, sessionId = 'main' }) {
         properties: {
           status: { type: 'string', enum: ['done', 'blocked'] },
           note: { type: 'string', description: '一句话结论；blocked 时说明卡在哪' },
+          checks: {
+            type: 'array',
+            description: '提交验收时逐条自检：item 对应验收标准，ok 是否通过，evidence 证据',
+            items: {
+              type: 'object',
+              properties: {
+                item: { type: 'string' },
+                ok: { type: 'boolean' },
+                evidence: { type: 'string' },
+              },
+              required: ['item', 'ok'],
+            },
+          },
         },
         required: ['status'],
         additionalProperties: false,
@@ -1024,7 +1057,7 @@ export function createAssistantTools({ core, sessionId = 'main' }) {
           const task = core.sessions.failTask(sessionId, note || '任务卡住了');
           return { ok: true, status, note: task?.lastLine || note };
         }
-        const task = core.sessions.submitForReview(sessionId, note || '任务提交验收');
+        const task = core.sessions.submitForReview(sessionId, note || '任务提交验收', args.checks);
         return { ok: true, status: 'review', note: task?.lastLine || note };
       },
     },

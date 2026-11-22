@@ -54,9 +54,17 @@
 - 这样长任务/压缩后不会「刚查过的内容下一轮就忘」，同时保留“工具输出不可信”的边界；
 - 测试 `test/chat.test.js`：上一轮 `read_file` 结果会出现在下一轮请求里。
 
+## 追加：acceptance checklist
+
+- `acceptanceItems()`：把 `acceptance` 文本按换行/分号拆成最多 12 条清单；
+- 任务提示词展示编号清单；`finish_task` 必须带 `checks: [{item, ok, evidence}]`；
+- `review_task(accept)` 校验每条验收项都有 `ok:true`，缺项直接 400 `acceptance_incomplete`，不能只靠模型一句“做完了”；
+- 打回时保留 checks，重做后可再次提交；
+- `read_task` 返回 acceptance 与 acceptanceChecks，主助理能看到证据；
+- 测试：缺 1 项不能 accept，补齐后通过；双层闭环测试同步更新。
+
 ## 待补
 
-- acceptance checklist 可执行化
 - 记忆写入前审批（当前只靠 system 规则约束）
 
 ## 追加：记忆工具 + 注入边界
