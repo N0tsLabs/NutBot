@@ -52,10 +52,31 @@
 
 CI run [45069637280](https://github.com/n0tssss/N0tsBot/actions/runs/45069637280)：**check + android 全绿**。
 
+## 本次继续完成（可靠性）
+
+### 6. 后台审批通知
+
+- `ApprovalReceiver`：通知栏「允许 / 拒绝」直接调用 `/api/phone/panel approve`；
+- `PhoneConnectionService` 每 10 秒查所有会话的待批准调用（含任务会话）；
+- 高优先级通知通道 `nutbot-approval`，前台时自动收起，60 秒最多重复一次；
+- 修了任务会话审批不可见：`SessionService.listApprovals/approve`，面板现在能看到并批准任务审批；
+- 真机证据：`dumpsys notification` 显示 `channel=nutbot-approval`、`title=需要批准：run`、`actions=2`；
+  点「允许」后任务恢复运行，通知消失。
+
+### 7. 断连 / 超时 / 升级
+
+- `PhoneApi.poll` 失败指数退避（最多 30s），不再空转；
+- `latch.await(15s)` 超时，无障碍无响应会报错而不是永久卡死；
+- `BootReceiver` 同时处理 `MY_PACKAGE_REPLACED`，覆盖安装后前台服务自启。
+
+### 8. 服务端单实例与严格端口
+
+- `startHarness` 在 home 写 `n0ts.lock`（PID），同目录第二个实例报 `already_running`；stale lock 自动接管；
+- `n0ts server` 使用 `strictPort`，端口被占用直接报 `port_in_use`，不再静默 +1。
+- 测试 `test/server-hardening.test.js` 覆盖单实例锁、关闭后重启、严格端口。
+
 ## 待补
 
-- 审批后台通知（前台服务高优先级通知上直接允许/拒绝）；
-- `poll` 指数退避、`latch.await` 超时、升级后自启（MY_PACKAGE_REPLACED）；
-- 服务端单实例锁、端口冲突直接失败；
-- TLS/限流部署示例、隐私说明、token 存储加固；
+- 反代 TLS/限流部署示例、隐私说明、token 存储加固；
 - Android 仪器测试（目前只有 Node 侧测试）。
+

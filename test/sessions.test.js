@@ -349,3 +349,19 @@ test('任务提交验收/验收通过会推送到主要渠道', async () => {
   await new Promise((resolve) => setTimeout(resolve, 20));
   assert.ok(core.pushed.some((text) => text.includes('已完成')));
 });
+
+test('任务会话的审批也能被手机面板看到和批准', async () => {
+  const core = stubCore();
+  const task = core.sessions.createTask({ title: '审批任务', objective: '要权限' });
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  const chat = core.sessions.chat(task.id);
+  const pending = chat.requestApproval({ tool: 'run', args: { command: 'echo hi' } });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  const list = core.sessions.listApprovals();
+  const item = list.find((entry) => entry.sessionId === task.id);
+  assert.ok(item, '任务审批应该出现在列表里');
+  assert.equal(item.tool, 'run');
+  assert.equal(core.sessions.approve(item.id, true), task.id);
+  const decision = await pending;
+  assert.equal(decision.approved, true);
+});

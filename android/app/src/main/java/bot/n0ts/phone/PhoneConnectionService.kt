@@ -3,9 +3,11 @@ package bot.n0ts.phone
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.graphics.drawable.Icon
 import android.os.Build
 import android.os.IBinder
 import org.json.JSONObject
@@ -33,6 +35,9 @@ class PhoneConnectionService : Service() {
     }
 
     private var thread: Thread? = null
+    private var lastApprovalCheck = 0L
+    private var lastApprovalKey = ""
+    private var lastApprovalAt = 0L
 
     override fun onCreate() {
         super.onCreate()
@@ -63,6 +68,7 @@ class PhoneConnectionService : Service() {
 
         var lastMessageCheck = 0L
         var lastHarnessCheck = 0L
+        var pollFailures = 0
         while (running.get()) {
             // 内核看门狗：挂了自己拉回来（30 秒一次）
             val nowMs = System.currentTimeMillis()
@@ -78,12 +84,27 @@ class PhoneConnectionService : Service() {
                 lastMessageCheck = now
                 checkNewMessages(server, phoneId, token)
             }
+            if (now - lastApprovalCheck > 10_000) {
+                lastApprovalCheck = now
+                checkApprovals(server, phoneId, token)
+            }
             // 看门狗：无障碍被系统摘掉时，用一次性授权的 WRITE_SECURE_SETTINGS 写回去
             if (PhoneAccessibilityService.instance == null) {
                 val healed = AccessibilityHealer.ensure(this)
                 if (healed) Thread.sleep(1500)
             }
             val response = PhoneApi.poll(server, phoneId, token)
+            if (!response.optBoolean("ok", true)) {
+                pollFailures += 1
+                val delayMs = kotlin.math.min(30_000L, 1_000L shl kotlin.math.min(pollFailures, 5))
+                try {
+                    Thread.sleep(delayMs)
+                } catch (err: InterruptedException) {
+                    break
+                }
+                continue
+            }
+            pollFailures = 0
             val command = response.optJSONObject("command")
             if (command == null) continue
             val id = command.optString("id")
@@ -169,7 +190,10 @@ class PhoneConnectionService : Service() {
                 latch.countDown()
             }
         }
-        latch.await()
+        latch.await(15, java.util.concurrent.TimeUnit.SECONDS)
+        if (latch.count > 0) {
+            throw IllegalStateException("操作超时：无障碍服务没有响应，先切回 NutBot 再试一次")
+        }
         error?.let { throw it }
         return out
     }
@@ -260,6 +284,82 @@ class PhoneConnectionService : Service() {
                 .setSmallIcon(android.R.drawable.stat_notify_chat)
                 .setContentIntent(pending)
                 .setAutoCancel(true)
+                .build(),
+        )
+    }
+
+    /** 后台有待批准的工具调用时，发一条带「允许/拒绝」按钮的高优先级通知。 */
+    private fun checkApprovals(server: String, phoneId: String, token: String) {
+        val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        if (AppState.foreground) {
+            manager.cancel(ApprovalReceiver.APPROVAL_NOTIFY_ID)
+            lastApprovalKey = ""
+            return
+        }
+        val data = runCatching {
+            PhoneApi.panel(server, phoneId, token, "approvals")
+        }.getOrNull() ?: return
+        val approvals = data.optJSONArray("approvals") ?: return
+        if (approvals.length() == 0) {
+            manager.cancel(ApprovalReceiver.APPROVAL_NOTIFY_ID)
+            lastApprovalKey = ""
+            return
+        }
+        val item = approvals.optJSONObject(0) ?: return
+        val id = item.optString("id")
+        val tool = item.optString("tool").ifEmpty { "工具调用" }
+        if (id.isEmpty()) return
+        val key = "$id:$tool"
+        val now = System.currentTimeMillis()
+        if (key == lastApprovalKey && now - lastApprovalAt < 60_000) return
+        lastApprovalKey = key
+        lastApprovalAt = now
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            manager.createNotificationChannel(
+                NotificationChannel("nutbot-approval", "工具审批", NotificationManager.IMPORTANCE_HIGH)
+            )
+        }
+        val content = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val contentPending = PendingIntent.getActivity(
+            this, 0, content,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        fun action(approved: Boolean, label: String): Notification.Action {
+            val intent = Intent(this, ApprovalReceiver::class.java).apply {
+                putExtra("approvalId", id)
+                putExtra("approved", approved)
+            }
+            val pending = PendingIntent.getBroadcast(
+                this,
+                id.hashCode() + if (approved) 1 else 2,
+                intent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+            return Notification.Action.Builder(
+                Icon.createWithResource(this, android.R.drawable.ic_menu_edit),
+                label,
+                pending,
+            ).build()
+        }
+        val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            Notification.Builder(this, "nutbot-approval")
+        } else {
+            Notification.Builder(this)
+        }
+        manager.notify(
+            ApprovalReceiver.APPROVAL_NOTIFY_ID,
+            builder
+                .setContentTitle("需要批准：$tool")
+                .setContentText("电脑上的助理请求操作手机；点允许或拒绝，也可以打开 NutBot 处理")
+                .setSmallIcon(android.R.drawable.stat_notify_sync)
+                .setPriority(Notification.PRIORITY_HIGH)
+                .setContentIntent(contentPending)
+                .setAutoCancel(true)
+                .addAction(action(true, "允许"))
+                .addAction(action(false, "拒绝"))
                 .build(),
         )
     }

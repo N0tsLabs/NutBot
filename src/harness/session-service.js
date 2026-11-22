@@ -94,6 +94,28 @@ export class SessionService {
     return consumeSessionEvents(this.core, events);
   }
 
+  /** 所有会话里等待批准的调用（手机后台通知/审批卡用）。 */
+  listApprovals() {
+    const items = [];
+    for (const [sid, chat] of this.chats.entries()) {
+      for (const item of chat.listApprovals?.() || []) {
+        items.push({ ...item, sessionId: sid, title: readSession(this.core, sid)?.title || sid });
+      }
+    }
+    return items;
+  }
+
+  /** 按 approval id 找到对应会话并批准；返回 sessionId，找不到返回空串。 */
+  approve(id, approved, scope = 'once') {
+    for (const [sid, chat] of this.chats.entries()) {
+      if ((chat.listApprovals?.() || []).some((item) => item.id === id)) {
+        chat.approve(id, approved, scope);
+        return sid;
+      }
+    }
+    return '';
+  }
+
   /**
    * 等一组任务跑到「需要主助理决策」（review/waiting）或终态。
    * 不等待 review→done，否则主助理自己会被 wait_tasks 占住、无法验收。

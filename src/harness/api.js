@@ -1158,7 +1158,7 @@ async function phonePanel({ core, body }) {
 
   // 授权确认：手机也能批准/拒绝需要确认的工具调用
   if (action === 'approvals') {
-    return { ok: true, approvals: core.chat.listApprovals() };
+    return { ok: true, approvals: core.sessions?.listApprovals?.() || core.chat.listApprovals() };
   }
 
   if (action === 'messages') {
@@ -1285,9 +1285,10 @@ async function phonePanel({ core, body }) {
   if (action === 'approve') {
     const approved = Boolean(body?.approved);
     const scope = body?.scope === 'session' ? 'session' : 'once';
-    core.chat.approve(body?.id, approved, scope);
+    const sid = core.sessions?.approve?.(body?.id, approved, scope) || '';
+    if (!sid) core.chat.approve(body?.id, approved, scope);
     core.audit.append({ actor: 'phone', action: 'phone.approve', target: String(body?.id), ok: approved });
-    return { ok: true, approved, scope };
+    return { ok: true, approved, scope, sessionId: sid || 'main' };
   }
 
   throw badRequest(`不支持的手机面板操作：${action}`);

@@ -139,6 +139,7 @@ const commands = {
       host: values.host || '0.0.0.0',
       password: values.password,
       resetPassword: Boolean(values['reset-password']),
+      strictPort: true,
       init: {
         mode: 'server',
         password: values.password,

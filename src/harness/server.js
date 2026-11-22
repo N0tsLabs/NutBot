@@ -6,6 +6,8 @@
  * （比如同一台机器上做测试）也不会互相打架。
  */
 import { createServer } from 'node:http';
+import { existsSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { readBody, sendJson } from './http.js';
 import { HarnessCore } from './core.js';
 import { createApi, serveStatic } from './api.js';
@@ -17,11 +19,13 @@ const PEER_BODY_LIMIT = 32 * 1024 * 1024;
 const API_BODY_LIMIT = 8 * 1024 * 1024;
 
 /**
- * @param {{ home?: string, port?: number, host?: string, logger?: any, init?: any, password?: string, resetPassword?: boolean }} [options]
+ * @param {{ home?: string, port?: number, host?: string, logger?: any, init?: any, password?: string, resetPassword?: boolean, strictPort?: boolean, lock?: boolean }} [options]
  */
 export async function startHarness(options = {}) {
   const logger = options.logger || createLogger('app');
   const core = new HarnessCore({ home: options.home, logger });
+  // 同一个数据目录只允许一个进程写，避免 PM2 双开/重复启动写坏 oplog。
+  const releaseLock = options.lock === false ? null : acquireLock(core.paths.home);
   // 桌面版没有控制台，日志必须落盘；CLI/服务器模式同样受益。
   initFileLogging(core.paths.logsDir);
   const api = createApi(core);
@@ -54,7 +58,7 @@ export async function startHarness(options = {}) {
   const desiredPort = requestedPort === undefined || requestedPort === null || requestedPort === ''
     ? DEFAULT_PORT
     : Number(requestedPort);
-  const { port } = await listenWithFallback(server, host, desiredPort);
+  const { port } = await listenWithFallback(server, host, desiredPort, { strict: options.strictPort });
   core.updatePort(port);
 
   try {
@@ -82,6 +86,7 @@ export async function startHarness(options = {}) {
   } catch (err) {
     // 监听已经建立：初始化失败时必须释放端口，否则进程会挂着一个空服务器不退出。
     await new Promise((resolve) => server.close(resolve));
+    releaseLock?.();
     throw err;
   }
 
@@ -98,6 +103,7 @@ export async function startHarness(options = {}) {
       force.unref?.();
       await new Promise((resolve) => server.close(resolve));
       clearTimeout(force);
+      releaseLock?.();
     })();
     return closing;
   }
@@ -184,9 +190,80 @@ function extractBearer(req) {
   return '';
 }
 
-function listenWithFallback(server, host, preferred) {
+function listenWithFallback(server, host, preferred, options = {}) {
+  if (options.strict) {
+    return new Promise((resolve, reject) => {
+      const onError = (err) => {
+        server.off('listening', onListening);
+        if (err?.code === 'EADDRINUSE') {
+          reject(new N0tsError(`端口 ${preferred} 已被占用；服务器模式请换端口或先停掉占用的进程`, {
+            code: 'port_in_use',
+            status: 409,
+          }));
+        } else {
+          reject(err);
+        }
+      };
+      const onListening = () => {
+        server.off('error', onError);
+        resolve();
+      };
+      server.once('error', onError);
+      server.once('listening', onListening);
+      server.listen(preferred, host);
+    }).then(() => {
+      const address = server.address();
+      return { port: typeof address === 'object' && address ? address.port : preferred };
+    });
+  }
   const candidates = [preferred, ...[1, 2, 3, 4, 5, 6, 7, 8, 9].map((delta) => preferred + delta), 0];
   return tryListen(server, host, candidates, 0);
+}
+
+const activeHomes = new Set();
+
+/** 同一个数据目录只允许一个进程；崩溃留下的 stale lock 会被接管。 */
+function acquireLock(home) {
+  if (activeHomes.has(home)) {
+    throw new N0tsError(`这个数据目录已经有实例在跑：${home}`, { code: 'already_running', status: 409 });
+  }
+  const file = join(home, 'n0ts.lock');
+  if (existsSync(file)) {
+    let pid = 0;
+    try {
+      pid = Number(readFileSync(file, 'utf8').trim()) || 0;
+    } catch {
+      /* 锁文件不可读就当作 stale */
+    }
+    if (pid && pid !== process.pid) {
+      let alive = false;
+      try {
+        process.kill(pid, 0);
+        alive = true;
+      } catch (err) {
+        alive = err?.code === 'EPERM';
+      }
+      if (alive) {
+        throw new N0tsError(`这个数据目录已经有实例在跑（PID ${pid}）：${home}`, {
+          code: 'already_running',
+          status: 409,
+        });
+      }
+    }
+  }
+  writeFileSync(file, String(process.pid));
+  activeHomes.add(home);
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    activeHomes.delete(home);
+    try {
+      unlinkSync(file);
+    } catch {
+      /* 已经没了 */
+    }
+  };
 }
 
 async function tryListen(server, host, candidates, index) {
