@@ -27,6 +27,21 @@ PC 访问 http://192.168.1.132:17890/peer/pair → 400（可到达，不是 403/
 - 加入后走既有 `/peer/sync` 双向同步（HLC + last-write-wins）；
 - 真机生成示例：`M9SZ-MYSJ`，endpoint `http://192.168.1.132:17890`。
 
+### 3. 真实 peer 双向同步验证
+
+用临时设备（`审计电脑`，临时 home）加入手机 Harness：
+
+```text
+initialized_before false
+joined 坚果 memory 9
+pushed 11 accepted 11
+```
+
+- 加入时从手机拉到了 9 条记忆；
+- 在临时设备写入 `fact/audit/sync-test`（「来自审计电脑的同步测试」），推 11 条 op，手机接受 11 条；
+- 在手机上查 `/api/memory?q=同步测试`，返回 `fact/audit/sync-test`，说明双向同步成立；
+- 测试后删除了手机上的测试记忆、临时设备与临时 home，局域网访问已关回默认。
+
 ## 待做
 
 - 手机本地已有数据时加入服务器（不是 peer，而是 service client）的合并/迁移；
