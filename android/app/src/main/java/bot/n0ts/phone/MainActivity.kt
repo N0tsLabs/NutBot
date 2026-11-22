@@ -82,9 +82,12 @@ class MainActivity : AppCompatActivity() {
         if (!spoken.isNullOrBlank()) chatInputView?.setText(spoken)
     }
     private var chatInputView: EditText? = null
+    private var voiceIO: VoiceIO? = null
+    private var voiceReplyPending = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        voiceIO = VoiceIO(this)
         WindowCompat.setDecorFitsSystemWindows(window, false)
         loadSession()
         if (token.isNotEmpty()) {
@@ -293,6 +296,12 @@ class MainActivity : AppCompatActivity() {
         AppState.foreground = false
     }
 
+    override fun onDestroy() {
+        voiceIO?.destroy()
+        voiceIO = null
+        super.onDestroy()
+    }
+
     private fun container(): FrameLayout = findViewById(R.id.content)
 
     private fun inflate(layout: Int): View =
@@ -319,7 +328,23 @@ class MainActivity : AppCompatActivity() {
         val input = view.findViewById<EditText>(R.id.input)
         chatInputView = input
         view.findViewById<ImageButton>(R.id.send).setOnClickListener { sendMessage(input) }
-        view.findViewById<ImageButton>(R.id.mic).setOnClickListener { startVoiceInput() }
+        view.findViewById<ImageButton>(R.id.mic).setOnTouchListener { _, event ->
+            when (event.action) {
+                android.view.MotionEvent.ACTION_DOWN -> {
+                    if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                        requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 2)
+                    } else {
+                        beginPushToTalk()
+                    }
+                    true
+                }
+                android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL -> {
+                    voiceIO?.stop()
+                    true
+                }
+                else -> false
+            }
+        }
         view.findViewById<ImageButton>(R.id.pick_image).setOnClickListener { chooseImageSource() }
         view.findViewById<ImageButton>(R.id.menu_button).setOnClickListener {
             drawer.openDrawer(androidx.core.view.GravityCompat.START)
@@ -494,6 +519,38 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
+    /** 按住麦克风：流式显示识别文字，松手后自动发送；回复会被朗读。 */
+    private fun beginPushToTalk() {
+        val input = chatInputView ?: return
+        val voice = voiceIO ?: return
+        voiceReplyPending = true
+        voice.onPartial = { text ->
+            input.setText(text)
+            input.setSelection(text.length)
+        }
+        voice.onState = { state -> if (state.isNotEmpty()) toast(state) }
+        voice.onError = { message ->
+            voiceReplyPending = false
+            toast(message)
+        }
+        voice.onFinal = { text ->
+            input.setText(text)
+            if (text.isNotEmpty()) sendMessage(input)
+        }
+        voice.start()
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == 2) {
+            if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) {
+                beginPushToTalk()
+            } else {
+                toast("没有麦克风权限，语音输入不可用")
+            }
+        }
+    }
+
     private fun startVoiceInput() {
         val intent = Intent(android.speech.RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE_MODEL, android.speech.RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
@@ -524,6 +581,10 @@ class MainActivity : AppCompatActivity() {
                         showTyping(false)
                         adapter?.submit(list)
                         recycler?.post { recycler?.scrollToPosition((adapter?.itemCount ?: 1) - 1) }
+                        if (voiceReplyPending) {
+                            voiceReplyPending = false
+                            voiceIO?.speak(list.last().text)
+                        }
                     }
                     return true
                 }
@@ -1345,6 +1406,18 @@ class MainActivity : AppCompatActivity() {
             "去设置",
             "muted",
         ) { showMergeServerDialog() }
+        val speechOk = voiceIO?.available() == true
+        val ttsOk = voiceIO?.ttsAvailable() == true
+        addSetting(
+            assistantList,
+            "语音朗读测试",
+            "点一下让手机读出测试句；聊天里按住麦克风可语音输入",
+            if (ttsOk) "可用" else if (speechOk) "仅识别" else "不可用",
+            if (ttsOk) "ok" else if (speechOk) "muted" else "bad",
+        ) {
+            val spoke = voiceIO?.speak("你好，我是坚果，这是语音朗读测试。") == true
+            toast(if (spoke) "正在朗读测试句" else "这台手机没有语音朗读引擎（可安装系统 TTS）")
+        }
         if (lanAccess) {
             addSetting(
                 assistantList,

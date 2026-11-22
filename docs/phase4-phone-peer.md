@@ -42,6 +42,18 @@ pushed 11 accepted 11
 - 在手机上查 `/api/memory?q=同步测试`，返回 `fact/audit/sync-test`，说明双向同步成立；
 - 测试后删除了手机上的测试记忆、临时设备与临时 home，局域网访问已关回默认。
 
+## 追加：手机语音 PTT
+
+- `VoiceIO.kt`：系统 `SpeechRecognizer` 流式识别（partial results）+ 系统 TTS；
+- 聊天页麦克风改为**按住说话**：
+  - 按下开始识别，partial 实时填进输入框；
+  - 松手 stopListening，final 结果自动发送；
+  - 回复到达后自动朗读（如果有 TTS 引擎）；
+- 首次使用请求 `RECORD_AUDIO` 权限；
+- 设置页「语音朗读测试」显示状态：
+  - 本机真机结果：识别服务可用、TTS 引擎缺失 → 状态「仅识别」，点击提示「这台手机没有语音朗读引擎（可安装系统 TTS）」；
+- 系统识别服务：`com.tencent.android.qqdownloader` 的 `SpeechService`；本机 `tts_default_synth=null`、无 TTS_SERVICE。
+
 ## 待做
 
 - 手机本地已有数据时加入服务器的合并/迁移；
