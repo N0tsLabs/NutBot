@@ -1,0 +1,976 @@
+/**
+ * 对话服务：把「一句话」变成一次有工具的模型回合。
+ *
+ * 流程：
+ *   用户消息 → 组装人格/身份/最近对话 → 模型（带工具）
+ *   → 有 tool_call 就执行、写回工具结果 → 模型继续
+ *   → 最终文本写回 thread/main，整个过程通过 chat.event 推给界面。
+ *
+ * P0 只做本机只读工具；多设备工具、审批、流式 token 是下一步。
+ */
+import { randomId } from '../core/ids.js';
+import { mkdirSync, writeFileSync } from 'node:fs';
+
+/** 手机内核上可用的工具白名单：phone_* 全部保留，其余只留文件/run/人格/定时/发图。 */
+const ANDROID_KEEP_TOOLS = new Set([
+  'list_dir', 'read_file', 'write_file', 'copy_file', 'run',
+  'update_persona', 'manage_schedule', 'send_photo',
+]);
+
+/** 主会话的任务管理工具；任务会话只保留上报与提交验收。 */
+const ANDROID_MAIN_TASK_TOOLS = new Set([
+  'spawn_task', 'list_tasks', 'read_task', 'message_task', 'cancel_task', 'review_task', 'reject_task',
+]);
+const ANDROID_TASK_TOOLS = new Set(['finish_task', 'report_progress']);
+
+/** 手机内核没有浏览器/子进程/跨设备任务，过滤掉模型根本调不动的工具。 */
+export function filterAndroidTools(tools, options = {}) {
+  const keepTaskTools = options.task === true;
+  const kept = {};
+  for (const [name, tool] of Object.entries(tools || {})) {
+    const taskTool = keepTaskTools ? ANDROID_TASK_TOOLS.has(name) : ANDROID_MAIN_TASK_TOOLS.has(name);
+    const allowed = name.startsWith('phone_') || ANDROID_KEEP_TOOLS.has(name) || taskTool;
+    if (allowed) kept[name] = tool;
+  }
+  return kept;
+}
+import { join } from 'node:path';
+import { badRequest, conflict, N0tsError } from '../core/errors.js';
+import { chatCompletion, resolveDefaultModel } from './models.js';
+import { createAssistantTools } from './assistant-tools.js';
+import { MemoryExtractor } from './memory-extract.js';
+import { toolSchemas } from './tools.js';
+import { DEFAULT_COMPACT_THRESHOLD, SUMMARY_KEY, estimateTokens, maybeCompact, selectWindow, summaryMessage } from './compaction.js';
+import { advanceGoalRound, continuationPrompt, goalPrompt, readGoal } from './goal.js';
+import { sessionDirectory } from './sessions.js';
+
+// 不再限制步数：一直执行到模型不再调用工具（参考 DSH 的 agent loop）。
+// 只保留时间/调用次数上限，防止死循环把机器拖垮。
+const MAX_TOOL_CALLS = 300;
+const RUN_TIMEOUT_MS = 60 * 60 * 1000;
+
+/** 单个工具的执行上限；没有列出的工具用默认值。参考 DSH 的 tool-call-timeout-policy。 */
+const TOOL_TIMEOUTS = {
+  run: 120_000,
+  browser_navigate: 45_000,
+  browser_snapshot: 45_000,
+  browser_click: 45_000,
+  browser_fill: 45_000,
+  browser_screenshot: 45_000,
+  copy_file: 120_000,
+  read_file: 30_000,
+  write_file: 30_000,
+  list_dir: 15_000,
+};
+const DEFAULT_TOOL_TIMEOUT = 60_000;
+
+/** 超时后不硬杀工具（它可能不支持取消），只是把这轮调用标记为失败，让模型自己换方法。 */
+async function withToolTimeout(name, promise, limits = /** @type {Record<string, number>} */ (TOOL_TIMEOUTS)) {
+  const limit = limits[name] || DEFAULT_TOOL_TIMEOUT;
+  let timer = null;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise((_, reject) => {
+        timer = setTimeout(() => {
+          reject(new N0tsError(`${name} 超过 ${Math.round(limit / 1000)} 秒没有返回，先当作失败`, { code: 'tool_timeout', status: 504 }));
+        }, limit);
+        timer.unref?.();
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+/** 重复调用提醒阈值：同一工具 + 同一参数连续第 3/5/8 次时提醒一次。 */
+const REPEAT_THRESHOLDS = [3, 5, 8];
+
+function argsSignature(name, args) {
+  const sorted = Object.keys(args || {}).sort().map((key) => [key, args[key]]);
+  return `${name}:${JSON.stringify(sorted).slice(0, 500)}`;
+}
+const MAX_TOOL_CHARS = 6000;
+const HISTORY_LIMIT = 12;
+const PROFILE_LABELS = {
+  work: '工作',
+  interests: '兴趣',
+  hobbies: '爱好',
+  goals: '目标',
+  city: '城市',
+  preferences: '偏好',
+  routines: '作息',
+  important_people: '重要的人',
+};
+
+function clamp(text, max = MAX_TOOL_CHARS) {
+  const value = String(text ?? '');
+  return value.length > max ? `${value.slice(0, max)}\n…（已截断）` : value;
+}
+
+/** 把一段回复切成「一句一个气泡」；代码块整体保留，不拆行。 */
+export function splitChatText(text, maxChars = 140) {
+  const input = String(text || '').trim();
+  if (!input) return [];
+  const codeBlocks = [];
+  const protectedText = input.replace(/```[\s\S]*?```/g, (block) => {
+    codeBlocks.push(block);
+    return `\u0000${codeBlocks.length - 1}\u0000`;
+  });
+  const segments = [];
+  const push = (value) => {
+    const item = String(value || '').trim();
+    if (item) segments.push(item);
+  };
+  const splitLong = (value) => {
+    let rest = String(value);
+    while (rest.length > maxChars) {
+      let cut = rest.lastIndexOf('，', maxChars);
+      if (cut < maxChars * 0.45) cut = rest.lastIndexOf(',', maxChars);
+      if (cut < maxChars * 0.45) cut = rest.lastIndexOf(' ', maxChars);
+      if (cut < maxChars * 0.3) cut = maxChars;
+      push(rest.slice(0, cut + 1));
+      rest = rest.slice(cut + 1);
+    }
+    push(rest);
+  };
+
+  for (const paragraph of protectedText.split(/\n{2,}/)) {
+    if (!paragraph.trim()) continue;
+    for (const line of paragraph.split(/\n+/)) {
+      const code = line.match(/^\u0000(\d+)\u0000$/);
+      if (code) {
+        push(codeBlocks[Number(code[1])]);
+        continue;
+      }
+      const sentences = line
+        .split(/(?<=[。！？!?；;])\s*|(?<=[.!?])\s+/)
+        .map((sentence) => sentence.trim())
+        .filter(Boolean);
+      for (const sentence of sentences.length ? sentences : [line]) {
+        if (sentence.length > maxChars) splitLong(sentence);
+        else push(sentence);
+      }
+    }
+  }
+  return segments;
+}
+
+function delay(ms, signal) {
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, ms);
+    signal?.addEventListener('abort', () => {
+      clearTimeout(timer);
+      resolve();
+    }, { once: true });
+  });
+}
+
+/**
+ * 跨设备排序：优先用 HLC（物理毫秒 + 逻辑计数，时钟回拨也不会乱序），
+ * 老消息没有 HLC 时退回时间戳。两台电脑时钟不一致也能得到同一顺序。
+ */
+function compareMessages(a, b) {
+  if (a?.hlc && b?.hlc) {
+    if (a.hlc !== b.hlc) return a.hlc < b.hlc ? -1 : 1;
+    return String(a.at || '').localeCompare(String(b.at || ''));
+  }
+  return String(a?.at || '').localeCompare(String(b?.at || ''));
+}
+
+function summarizeTool(name, result) {
+  if (!result || typeof result !== 'object') return '完成';
+  if (result.needsApproval) return '等待批准';
+  if (name === 'list_dir') return `列出 ${result.entries?.length || 0} 项`;
+  if (name === 'read_file') return `读取 ${result.bytes || 0} 字节`;
+  if (name === 'write_file') return `写入 ${result.bytes || 0} 字节`;
+  if (name === 'run') return result.timedOut ? '执行超时' : `命令退出码 ${result.code ?? '-'}`;
+  if (name === 'copy_file') return `复制 ${result.bytes || 0} 字节（${result.from} → ${result.to}）`;
+  if (name === 'list_devices') return `${result.devices?.length || 0} 台设备`;
+  return '完成';
+}
+
+export class ChatService {
+  /**
+   * @param {{ core: any, sessionId?: string, chatFn?: Function, autoApprove?: boolean, replyDelayMs?: number, toolTimeouts?: Record<string, number>, compactThreshold?: number, logger?: any }} options
+   */
+  constructor(options) {
+    this.core = options.core;
+    /** 这个实例负责的会话；主会话 id 固定为 main。 */
+    this.sessionId = options.sessionId || 'main';
+    this.chatFn = options.chatFn || chatCompletion;
+    this.tools = createAssistantTools({ core: this.core, sessionId: this.sessionId });
+    // 手机内核：只给模型能真正执行的工具，避免它反复调用不存在的浏览器/任务/MCP。
+    // 任务会话额外保留 finish_task，否则模型无法把任务标成 done/blocked。
+    if (process.platform === 'android') {
+      this.tools = filterAndroidTools(this.tools, { task: this.sessionId !== 'main' });
+    }
+    this.memory = new MemoryExtractor({ core: this.core, chatFn: this.chatFn });
+    this.active = null;
+    this.pendingApprovals = new Map();
+    /** approval id -> { id, tool, args, at }，给手机端轮询展示 */
+    this.pendingMeta = new Map();
+    this.autoApprove = options.autoApprove ?? process.env.N0TS_CHAT_AUTO_APPROVE === '1';
+    /** 单轮「完全权限」：只对当前这一轮生效，不改全局设置。 */
+    this.runAutoApprove = false;
+    this.replyDelayMs = options.replyDelayMs ?? 420;
+    this.toolTimeouts = options.toolTimeouts || TOOL_TIMEOUTS;
+    this.compactThreshold = options.compactThreshold ?? DEFAULT_COMPACT_THRESHOLD;
+    this.logger = options.logger || null;
+    if (process.platform === 'android') {
+      this.logger?.info?.('Android 工具裁剪', { tools: Object.keys(this.tools).sort() });
+    }
+    this.failed = false;
+    /** 本次会话里已被「都允许」授权过的工具名 */
+    this.sessionAllowed = new Set();
+  }
+
+  /* ------------------------------- 线程 ------------------------------- */
+
+  /** 所有消息（不受「清空对话」影响），给日志镜像用。 */
+  rawMessages(limit = 80) {
+    const entries = this.core.state.memory.list({ prefix: 'thread/msg/', limit: 2000, includeDeleted: false });
+    return entries
+      .map((entry) => entry.value)
+      .filter(Boolean)
+      // 老消息没有 sessionId，归主会话。
+      .filter((message) => (message.sessionId || 'main') === this.sessionId)
+      .sort(compareMessages)
+      .slice(-limit);
+  }
+
+  /** 清空对话的时间点（也用于「历史分页」的下界）。 */
+  clearedAt() {
+    const marker = this.core.state?.get ? this.core.state.get(`thread/${this.sessionId}`, null) : null;
+    return marker?.clearedAt || '';
+  }
+
+  /**
+   * 最近的消息。`before` 用于向上翻页：只取早于该时间的消息。
+   * @param {number} [limit]
+   * @param {{ before?: string }} [options]
+   */
+  messages(limit = 80, options = {}) {
+    const clearedAt = this.clearedAt();
+    const before = options.before || '';
+    const all = this.rawMessages(2000).filter((message) => !clearedAt || String(message.at || '') > clearedAt);
+    const filtered = before ? all.filter((message) => String(message.at || '') < before) : all;
+    return { messages: filtered.slice(-limit), hasMore: filtered.length > limit, clearedAt };
+  }
+
+  append(message) {
+    // 同时打上 HLC：跨设备合并后，所有设备看到的顺序一致。
+    const hlc = this.core.memory?.clock?.tick?.() || '';
+    const withSession = { ...message, sessionId: this.sessionId };
+    const stored = hlc ? { ...withSession, hlc } : withSession;
+    this.core.state.set(`thread/msg/${message.id}`, stored);
+    // 会话列表靠 lastLine / updatedAt 显示摘要，这里顺手更新。
+    if (this.core.sessions) {
+      const line = message.role === 'user' ? `你：${message.text || ''}` : String(message.text || '');
+      this.core.sessions.touch(this.sessionId, { lastLine: line.slice(0, 120) });
+    }
+    this.core.kick();
+    return stored;
+  }
+
+  /** 清空界面上的对话（记忆与 op log 保留）。 */
+  clear() {
+    const marker = { clearedAt: new Date().toISOString() };
+    this.core.state.set(`thread/${this.sessionId}`, marker);
+    this.core.kick();
+    return marker;
+  }
+
+  emit(event) {
+    this.core.events.emit('chat.event', { at: Date.now(), sessionId: this.sessionId, ...event });
+  }
+
+  profileContext() {
+    const entries = this.core.memory?.list?.({ prefix: 'profile/', limit: 50 }) || [];
+    const known = {};
+    for (const entry of entries) {
+      const name = String(entry.key || '').replace(/^profile\//, '');
+      if (PROFILE_LABELS[name] && entry.value !== undefined && entry.value !== '') known[name] = entry.value;
+    }
+    const missing = Object.keys(PROFILE_LABELS).filter((name) => !known[name]);
+    return { known, missing };
+  }
+
+  /**
+   * /compact：手动压缩一次。
+   * @returns {Promise<{ compacted: boolean, covered: number, reason: string }>}
+   */
+  async compactNow() {
+    const { provider, conf, model } = await resolveDefaultModel(this.core);
+    try {
+      const result = await maybeCompact({
+        core: this.core,
+        chatFn: this.chatFn,
+        provider,
+        apiKey: conf?.apiKey,
+        baseURL: conf?.baseURL,
+        model,
+        messages: this.messages(200).messages,
+        threshold: 0,
+        force: true,
+      });
+      if (result.summary) {
+        this.emit({ type: 'compacted', summary: result.summary });
+        return { compacted: true, covered: result.summary.covered, reason: result.reason };
+      }
+      return { compacted: false, covered: 0, reason: result.reason };
+    } catch (err) {
+      this.logger?.warn?.('手动压缩失败', { error: err.message });
+      return { compacted: false, covered: 0, reason: err.code || 'failed' };
+    }
+  }
+
+  /**
+   * 立即开始/继续推进目标（新建目标、从暂停恢复时调用）。
+   * 已经在跑的时候不打断。
+   */
+  startGoalRound() {
+    const goal = readGoal(this.core);
+    if (!goal || goal.status !== 'active') return false;
+    if (this.active) return false;
+    void this.send({ text: continuationPrompt(goal), internal: true }).catch(() => {});
+    return true;
+  }
+
+  /**
+   * 目标续行：一轮跑完、目标还 active 时，自动再来一轮。
+   * 用户手动发消息、或者目标完成/暂停/超轮数时不会触发。
+   */
+  scheduleGoalContinuation() {
+    // 目标只属于主会话；任务会话不能推进/覆盖主目标轮次。
+    if (this.sessionId !== 'main') return;
+    const goal = readGoal(this.core);
+    if (!goal || goal.status !== 'active') return;
+    if (this.failed) return;
+    const { goal: next, continue: shouldContinue } = advanceGoalRound(this.core);
+    this.emit({ type: 'goal.updated', goal: next });
+    if (!shouldContinue) {
+      this.emit({ type: 'message', message: this.append({
+        id: randomId('msg', 12),
+        role: 'assistant',
+        kind: 'text',
+        text: `目标已经跑满 ${next.maxRounds} 轮，先停在这里。要继续就新建一个目标。`,
+        at: new Date().toISOString(),
+        deviceId: this.core.deviceId,
+      }) });
+      return;
+    }
+    setTimeout(() => {
+      if (this.active) return;
+      if (readGoal(this.core)?.status !== 'active') return;
+      void this.send({ text: continuationPrompt(next), internal: true }).catch(() => {});
+    }, 600);
+  }
+
+  /**
+   * 会话感知：主会话知道有哪些任务在跑；任务会话知道自己的目标。
+   * 只放摘要，细节留给 list_tasks / read_task。
+   */
+  sessionPrompt() {
+    if (!this.core.sessions) return '';
+    if (this.sessionId !== 'main') {
+      const task = this.core.sessions.get(this.sessionId);
+      if (!task) return '';
+      return [
+        `你正在任务会话《${task.title}》里（${task.rounds}/${task.maxRounds} 轮）。`,
+        `任务目标：${task.objective}`,
+        task.acceptance ? `验收标准：${task.acceptance}` : '',
+        '专注这件任务；不要顺手做别的无关事情。',
+        '每完成一个阶段调用 report_progress（type=progress）上报一句。',
+        '需要用户决定时调用 report_progress（type=needs_decision）说明，然后停下，不要自己猜。',
+        '完成后调用 finish_task（status=done）提交验收，主助理验收通过才算真正完成。',
+      ].filter(Boolean).join('\n');
+    }
+    const directory = sessionDirectory(this.core, { currentId: this.sessionId });
+    const pending = this.core.sessions.pendingEvents?.(8) || [];
+    const pendingLines = pending.map((event) => {
+      const owner = this.core.sessions.get(event.sessionId);
+      return `- [${event.type}] ${owner?.title || event.sessionId}：${event.summary}`;
+    });
+    return [
+      '你是用户唯一的助理，也是所有任务会话的管理者。',
+      '什么时候开任务：预计要调很多次工具、要写文件/跑命令、可能持续几分钟、有明确产物，'
+        + '或者和当前话题无关时，调用 spawn_task 开一个任务，然后一句话告诉用户「我开个任务去做」。',
+      '什么时候不要开：一句话能答的、只要查一次工具就能回答的、用户只是在追问澄清的，直接在当前对话里做完。',
+      '任务会通过 session-event 主动上报进展、待决策和提交验收；不要空转轮询，但收到事件必须处理。',
+      '每轮先看下面的「待处理会话事件」，逐条决策：',
+      '- progress：判断是否需要干预，通常让它继续；',
+      '- needs_decision / blocked：决定继续、打回，还是告诉用户卡在哪；',
+      '- done：按任务的验收标准检查。达标调用 review_task（decision=accept）；不达标调用 reject_task 并写清要改什么，让它继续做。',
+      '处理完用一句话向用户汇报结论，不要把事件细节全部倒出来。',
+      '用户的原始诉求优先于任务管理：先回应人，再谈任务。',
+      pendingLines.length ? `待处理会话事件：\n${pendingLines.join('\n')}` : '',
+      directory ? `当前任务会话：\n${directory}` : '',
+    ].filter(Boolean).join('\n');
+  }
+
+  /** 计划模式：先出计划、等用户批准再动手。 */
+  planModePrompt() {    if (!this.core.state.get('chat/planMode', false)) return '';
+    return [
+      '你现在处于计划模式：先探索（读文件、看目录、查资料），不要直接修改任何东西。',
+      '探索完调用 present_plan 提交计划：写清要做哪几步、改哪些文件、有什么风险。',
+      '提交后等用户批准；被拒绝就按反馈继续规划，不要偷偷开始执行。',
+    ].join('\n');
+  }
+
+  /**
+   * 长对话压缩：历史超过阈值时，让模型把较早的部分写成摘要。
+   * 失败不影响本轮对话（只是不压缩）。
+   * @returns {Promise<{ text: string, upToId: string } | null>}
+   */
+  async compactIfNeeded({ provider, conf, model }) {
+    const threshold = this.compactThreshold || DEFAULT_COMPACT_THRESHOLD;
+    if (threshold <= 0) return this.core.state.get(SUMMARY_KEY, null);
+    try {
+      const messages = this.messages(200).messages;
+      const result = await maybeCompact({
+        core: this.core,
+        chatFn: this.chatFn,
+        provider,
+        apiKey: conf?.apiKey,
+        baseURL: conf?.baseURL,
+        model,
+        messages,
+        threshold,
+      });
+      if (result.summary) {
+        this.logger?.info?.('对话已压缩', { covered: result.summary.covered });
+        this.emit({ type: 'compacted', summary: result.summary });
+      }
+      return result.summary || this.core.state.get(SUMMARY_KEY, null);
+    } catch (err) {
+      this.logger?.warn?.('压缩失败，继续用原文', { error: err.message });
+      return this.core.state.get(SUMMARY_KEY, null);
+    }
+  }
+
+  /** 把最近消息里引用的图片从集群取回本地（最多取 budget 张）。 */
+  async ensureImages(budget = 3) {
+    if (!this.core.fetchBlobFromCluster || !this.core.blobs) return 0;
+    const messages = this.messages(30).messages.filter((message) => Array.isArray(message.images) && message.images.length);
+    let fetched = 0;
+    for (const message of messages) {
+      for (const sha of message.images.slice(0, 3)) {
+        if (fetched >= budget) return fetched;
+        if (this.core.blobs.has(sha)) continue;
+        fetched += 1;
+        try {
+          await this.core.fetchBlobFromCluster(sha);
+        } catch {
+          /* 拉不到就跳过，不影响对话 */
+        }
+      }
+    }
+    return fetched;
+  }
+
+  /** 把带图片的消息转成模型能吃的 content；没有图片时保持纯字符串。 */
+  /** @returns {any} */
+  /** 当前默认模型是否声明支持看图（手机内核里很多模型没有）。 */
+  modelHasVision() {
+    const config = this.core.state?.models?.() || {};
+    const def = config.default || {};
+    const provider = config.providers?.[def.provider] || {};
+    const model = (provider.models || []).find((item) => item.id === def.model);
+    return Boolean(model?.vision);
+  }
+
+  toModelContent(message, imageBudget = 0) {
+    const images = (message.images || []).slice(0, Math.max(0, Math.min(3, imageBudget)));
+    const attachmentText = (message.files || []).length
+      ? `\n\n[附件]\n${message.files.map((file) => `- ${file.name} → ${file.path}`).join('\n')}`
+      : '';
+    const text = `${message.text || ''}${attachmentText}`;
+    if (!images.length) return text;
+    // 手机内核 + 无视觉模型：不要塞 image_url，否则模型侧直接 400
+    if (process.platform === 'android' && !this.modelHasVision()) {
+      return `${text}\n\n[图片已保存到本地；当前模型不支持看图，请用 phone_tree 的文字信息判断界面]`;
+    }
+    const parts = /** @type {any[]} */ ([{ type: 'text', text: text || '（用户发来一张图片）' }]);
+    for (const sha of images) {
+      try {
+        const buffer = this.core.blobs.read(sha);
+        const mime = buffer[0] === 0x89 && buffer[1] === 0x50 ? 'image/png' : 'image/jpeg';
+        parts.push({ type: 'image_url', image_url: { url: `data:${mime};base64,${buffer.toString('base64')}` } });
+      } catch {
+        /* 图片被清理时忽略 */
+      }
+    }
+    return parts;
+  }
+
+  /* ------------------------------- 发送 ------------------------------- */
+
+  async send(input) {
+    if (this.active) throw conflict('上一条还在执行，等它完成或先停止');
+    const text = String(input?.text || '').trim();
+    const images = (Array.isArray(input?.images) ? input.images : [])
+      .map((sha) => String(sha))
+      .filter((sha) => /^[a-f0-9]{64}$/.test(sha) && this.core.blobs?.has(sha))
+      .slice(0, 4);
+    const files = (Array.isArray(input?.files) ? input.files : [])
+      .map((item) => ({ sha: String(item?.sha || ''), name: String(item?.name || 'file').slice(0, 120) }))
+      .filter((item) => /^[a-f0-9]{64}$/.test(item.sha) && this.core.blobs?.has(item.sha))
+      .slice(0, 6);
+    if (!text && !images.length && !files.length) throw badRequest('说点什么，或者发一张图片/文件');
+    if (text.length > 8000) throw badRequest('一次说太多了，控制在 8000 字以内');
+
+    // 落盘到 data/uploads，模型用普通路径就能读（read_file / read_base64）。
+    const savedFiles = [];
+    if (files.length && this.core.paths?.uploadsDir) {
+      mkdirSync(this.core.paths.uploadsDir, { recursive: true });
+      for (const file of files) {
+        const safe = file.name.replace(/[\\/:*?"<>|]/g, '_').slice(0, 80) || 'file';
+        const target = join(this.core.paths.uploadsDir, `${file.sha.slice(0, 8)}-${safe}`);
+        writeFileSync(target, this.core.blobs.read(file.sha));
+        savedFiles.push({ ...file, path: target });
+      }
+    }
+    const attachmentNote = savedFiles.map((file) => `[附件] ${file.name} → ${file.path}`).join('\n');
+    const promptText = [text, attachmentNote].filter(Boolean).join('\n\n');
+
+    const userMessage = this.append({
+      id: randomId('msg', 12),
+      role: 'user',
+      kind: 'text',
+      text,
+      ...(images.length ? { images } : {}),
+      ...(savedFiles.length ? { files: savedFiles.map(({ name, path: filePath }) => ({ name, path: filePath })) } : {}),
+      at: new Date().toISOString(),
+      deviceId: this.core.deviceId,
+      ...(input?.internal ? { internal: true } : {}),
+    });
+    // 内部续行（目标轮次）不进聊天流，只进模型历史。
+    if (!input?.internal) this.emit({ type: 'message', message: userMessage });
+
+    const runId = randomId('run', 10);
+    const abort = new AbortController();
+    this.active = { runId, abort };
+    this.failed = false;
+    this.runAutoApprove = Boolean(input?.autoApprove);
+    this.emit({ type: 'run.start', runId });
+
+    void this.run(runId, promptText, abort.signal, { autoApprove: Boolean(input?.autoApprove) })
+      .catch((err) => {
+        const stopped = abort.signal.aborted;
+        this.failed = !stopped;
+        const message = this.append({
+          id: randomId('msg', 12),
+          role: 'assistant',
+          kind: stopped ? 'text' : 'error',
+          text: stopped ? '已停止。' : `出错了：${err.message}`,
+          at: new Date().toISOString(),
+          runId,
+          deviceId: this.core.deviceId,
+          runMs: this.runStartedAt ? Date.now() - this.runStartedAt : null,
+        });
+        this.emit({ type: 'message', message });
+        this.emit({ type: 'run.end', runId, ok: false, stopped, error: stopped ? null : err.message });
+      })
+      .finally(() => {
+        if (this.active?.runId === runId) this.active = null;
+        this.runAutoApprove = false;
+        this.scheduleGoalContinuation();
+      });
+
+    return { runId, userMessage };
+  }
+
+  stop() {
+    if (!this.active) return false;
+    this.active.abort.abort();
+    for (const resolve of [...this.pendingApprovals.values()]) resolve({ approved: false, scope: 'once' });
+    this.pendingMeta.clear();
+    this.pendingApprovals.clear();
+    return true;
+  }
+
+  /**
+   * 用户对一次需要批准的工具调用做出决定。
+   * @param {string} id
+   * @param {boolean} approved
+   * @param {'once'|'session'} [scope] 本次会话内同类工具都允许
+   */
+  approve(id, approved, scope = 'once') {
+    const resolve = this.pendingApprovals.get(String(id));
+    if (!resolve) throw new N0tsError('这个批准已经失效', { code: 'approval_expired', status: 404 });
+    resolve({ approved: Boolean(approved), scope: scope === 'session' ? 'session' : 'once' });
+    return true;
+  }
+
+  /** @returns {Promise<{ approved: boolean, scope: 'once'|'session' }>} */
+  requestApproval({ tool, args }) {
+    const id = randomId('apr', 10);
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        this.pendingApprovals.delete(id);
+        this.pendingMeta.delete(id);
+        this.emit({ type: 'approval.resolved', id, approved: false, reason: 'timeout' });
+        resolve({ approved: false, scope: 'once' });
+      }, 5 * 60 * 1000);
+      this.pendingMeta.set(id, { id, tool, args, at: new Date().toISOString() });
+      this.pendingApprovals.set(id, (decision) => {
+        clearTimeout(timer);
+        this.pendingApprovals.delete(id);
+        this.pendingMeta.delete(id);
+        this.emit({ type: 'approval.resolved', id, approved: decision.approved, scope: decision.scope });
+        resolve(decision);
+      });
+      // 先登记再广播：同步的批准者（渠道、自动化）收到事件时立刻 approve 也能命中。
+      this.emit({ type: 'approval', id, tool, args });
+    });
+  }
+
+  /** 当前等待批准的调用（手机端轮询用）。 */
+  listApprovals() {
+    return [...this.pendingMeta.values()];
+  }
+
+  stopAll() {
+    this.stop();
+  }
+
+  /* ------------------------------- 回合 ------------------------------- */
+
+  async run(runId, text, signal, options = {}) {
+    const autoApprove = Boolean(options.autoApprove);
+    let steps = 0;
+    let usage = { input: 0, output: 0 };
+    const { provider, conf, model } = await resolveDefaultModel(this.core);
+
+    const identity = this.core.state.identity();
+    const device = this.core.settings.device;
+    let deviceLine = '';
+    try {
+      const cluster = await this.core.cluster();
+      const online = (cluster.devices || []).filter((item) => item.online !== false);
+      if (online.length) {
+        deviceLine = `可用设备：${online
+          .map((item) => `${item.name}${item.id === this.core.deviceId ? '（本机）' : ''}`)
+          .join('、')}。`;
+      }
+    } catch {
+      /* 集群信息拿不到时不影响对话 */
+    }
+    // 按这句话召回：相关的旧事实优先，而不是只塞最近更新的那几条。
+    const memoryText = this.core.memory?.recall?.(text, { maxChars: 1500 })
+      || this.core.memory?.prompt?.(1500)
+      || '';
+    const profile = this.profileContext();
+    const knownProfile = Object.entries(profile.known)
+      .map(([name, value]) => `${PROFILE_LABELS[name]}=${String(value).slice(0, 80)}`)
+      .join('；');
+    const missingProfile = profile.missing.map((name) => PROFILE_LABELS[name]).join('、');
+    const system = [
+      this.core.state.personaPrompt(),
+      '',
+      `当前执行设备：${device.name}（${device.platform}），工作目录 ${process.cwd()}。`,
+      deviceLine,
+      identity.userName ? `用户昵称：${identity.userName}。` : '',
+      memoryText ? `长期记忆（来自之前的对话）：\n${memoryText}` : '',
+      knownProfile ? `你已经知道的用户资料：${knownProfile}。` : '',
+      missingProfile
+        ? `你还不了解用户的：${missingProfile}。不必每轮都问；如果这轮聊天自然，最多问一个，且一条回复最多一个问号；不要连续追问或像填表，用户不想说就跳过。`
+        : '你对用户已经了解得比较完整，不要为了收集资料而提问。',
+      '你在用聊天软件和用户说话：默认一句话一个气泡，一次回复 1-3 句，尽量不超过 80 字。',
+      '不要写报告、标题、表格或大段列表；先回应对方，再补一句结论；需要澄清时只问一个问题。',
+      '只有用户明确要求详细方案、代码或步骤时才展开，其余时候像朋友聊天一样短。',
+      '你可以调用工具查看和操作设备。需要事实时先调用工具，不要编造文件内容或命令输出。',
+      process.platform === 'android'
+        ? '这台手机的内核只提供 phone_* 操作手机、文件读写、run、update_persona、manage_schedule、send_photo；没有浏览器、任务、MCP、技能工具，不要声称能用。'
+        : '需要操作其它电脑时，把工具的 device 参数设成对应设备名；不确定有哪些设备就先调用 list_devices。',
+      '需要写文件或执行命令时直接调用工具，不要只给方案、也不要先问“要不要我做”；审批由客户端自动处理，用户拒绝时你会收到错误。',
+      '用户要你改名、改性格/说话风格，或指定以后怎么称呼他时，必须调用 update_persona 写下来；只在对话里答应不会保存，换台设备就丢。',
+      '只有明确要求「以后都这样」时才改人格；随口一句「你今天有点冷淡」不要当成改配置。改完自然回应一句，不要重复确认。',
+      process.platform === 'android'
+        ? 'manage_schedule 可以建定时任务；用户说「以后每周五提醒我」时直接做，不要只给步骤。'
+        : '你也能管理自己：manage_skills 存技能、manage_schedule 建定时任务、manage_mcp 接 MCP。用户说「把这个做成技能」「以后每周五提醒我」「接一下这个 MCP」时直接做，不要只给步骤。',
+      '能力要与工具一致：没接的 MCP、没配的模型不要声称能用；做不到就说清楚缺什么。',
+      process.platform === 'android'
+        ? 'run 在这台手机上执行的是 Android shell 命令；命令失败时先读错误再换写法重试，不要直接放弃。'
+        : 'Windows 上 run 默认用 PowerShell；命令失败时先读错误再换写法重试，不要直接放弃。',
+      process.platform === 'android'
+        ? ''
+        : '浏览器操作优先用 browser_* 工具（Kimi 浏览器扩展）；如果返回未连接，提示用户到设置页安装/连接 Kimi 扩展，不要改用 run 启动浏览器代替。',
+      '需要操作安卓手机时用 phone_* 工具（先 phone_status 看是否在线，再 phone_tree 看界面）；手机没配对就提示用户到设置页「手机控制」生成配对码。',
+      '手机界面读不到文字（phone_tree 返回很少节点或带 suggestion）时，改用 phone_screenshot：截图会作为图片给你看，再按坐标点击。',
+      '手机上遇到登录墙、验证码、支付确认，必须停下来让用户自己处理，绝不代替用户登录或付款。',
+      '回答简洁、直接；涉及路径时使用你实际读到的路径。',
+      this.sessionId === 'main' ? goalPrompt(readGoal(this.core)) : '',
+      this.planModePrompt(),
+      this.sessionPrompt(),
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+    // 别的电脑发的图片先拉到本地，否则换设备就「看不到图」。
+    await this.ensureImages();
+
+    // 长对话：先压缩较早的历史，再取最近的原文。
+    const summary = await this.compactIfNeeded({ provider, conf, model });
+    const allMessages = this.messages(200).messages
+      .filter((message) => message.role === 'user' || (message.role === 'assistant' && message.kind === 'text'));
+    const afterSummary = summary?.upToId
+      ? allMessages.slice(allMessages.findIndex((message) => message.id === summary.upToId) + 1 || 0)
+      : allMessages;
+
+    // 压缩后只带「摘要 + 装得下的最近原文」，所以上下文不会无限增长。
+    const budget = Math.max(500, (this.compactThreshold || DEFAULT_COMPACT_THRESHOLD) - estimateTokens(summary?.text || ''));
+    const window = selectWindow(afterSummary, budget, HISTORY_LIMIT);
+    let imageBudget = 6;
+    const history = [
+      ...(summary ? [summaryMessage(summary)] : []),
+      ...window.kept.map((message) => {
+        const content = this.toModelContent(message, imageBudget);
+        imageBudget -= Math.min(3, message.images?.length || 0);
+        return { role: message.role, content };
+      }),
+    ];
+
+    const convo = history;
+    // 这一轮从开始到结束的墙钟时间，用于界面上「用时」。
+    const runStartedAt = Date.now();
+    this.runStartedAt = runStartedAt;
+    // 内置工具 + 本机 MCP + 其它设备上的 MCP（服务器当大脑时），每轮取一次快照。
+    const mcpTools = this.core.mcp?.asTools?.() || {};
+    const remoteMcpTools = (await this.core.remoteMcpTools?.()) || {};
+    const tools = process.platform === 'android'
+      ? filterAndroidTools({ ...this.tools, ...mcpTools, ...remoteMcpTools }, { task: this.sessionId !== 'main' })
+      : { ...this.tools, ...mcpTools, ...remoteMcpTools };
+    const schemas = toolSchemas(tools);
+    let calls = 0;
+
+    // 流式：模型每吐出一句，就落成一条独立消息（界面上一句一个气泡）。
+    let streamPending = '';
+    let saidAnything = false;
+    let partNo = 0;
+    let lastAssistant = null;
+    const emitPart = (value, { final = false, usage: use = null, model: usedModel = model } = {}) => {
+      const pieces = splitChatText(String(value || '').trim());
+      pieces.forEach((piece, index) => {
+        const isLast = final && index === pieces.length - 1;
+        const assistantMessage = this.append({
+          id: randomId('msg', 12),
+          role: 'assistant',
+          kind: 'text',
+          text: piece,
+          at: new Date(Date.now() + index).toISOString(),
+          runId,
+          deviceId: this.core.deviceId,
+          ...(isLast ? {} : { compact: true }),
+          ...(final ? { partIndex: index, partCount: pieces.length } : {}),
+          ...(isLast
+            ? {
+                usage: use || null,
+                model: usedModel,
+                // 界面上「已完成 · 用时 12 秒 · 5 步」就用这几个字段。
+                runMs: Date.now() - runStartedAt,
+                steps,
+                toolCount: calls,
+              }
+            : {}),
+        });
+        lastAssistant = assistantMessage;
+        this.emit({ type: 'message', message: assistantMessage });
+        saidAnything = true;
+      });
+      partNo += pieces.length;
+    };
+
+    /**
+     * 流式正好停在句末时，最后一句不会再走一次 emitPart，
+     * 于是用量/用时/步数就没地方放。这里补到最后一条消息上。
+     */
+    const finalizeLast = (use, usedModel) => {
+      if (!lastAssistant) return;
+      const updated = {
+        ...lastAssistant,
+        usage: use || null,
+        model: usedModel,
+        runMs: Date.now() - runStartedAt,
+        steps,
+        toolCount: calls,
+      };
+      this.core.state.set(`thread/msg/${updated.id}`, updated);
+      lastAssistant = updated;
+      this.emit({ type: 'message.updated', message: updated });
+    };
+
+    const startedAt = Date.now();
+    let lastSignature = '';
+    let repeatCount = 0;
+    for (let step = 0; ; step += 1) {
+      if (signal.aborted) throw new N0tsError('已停止', { code: 'chat_aborted' });
+      if (Date.now() - startedAt > RUN_TIMEOUT_MS) {
+        throw new N0tsError('这一轮跑了超过 1 小时，先停下；可以继续让它做。', { code: 'chat_time_limit' });
+      }
+      streamPending = '';
+      const reply = await this.chatFn({
+        provider,
+        apiKey: conf.apiKey,
+        baseURL: conf.baseURL,
+        model,
+        messages: convo,
+        system,
+        tools: schemas,
+        maxTokens: 1200,
+        stream: true,
+        signal,
+        // 同一个 Harness 用同一个会话 id：OpenCode Go 用它做路由与缓存。
+        sessionId: this.core.harnessId || this.core.deviceId || 'n0tsbot',
+        onDelta: (chunk) => {
+          streamPending += chunk;
+          // 每遇到句末标点就结算成一个气泡，剩余半句留在 buffer 里。
+          for (;;) {
+            const match = streamPending.match(/^[\s\S]*?[。！？!?；;]/);
+            if (!match) break;
+            const sentence = match[0].trim();
+            streamPending = streamPending.slice(match[0].length);
+            if (sentence) emitPart(sentence, {});
+          }
+        },
+      });
+      steps += 1;
+      usage = addUsage(usage, reply.usage);
+
+      if (reply.toolCalls?.length) {
+        const rawCalls = reply.raw?.tool_calls || reply.toolCalls.map((call) => ({
+          id: call.id,
+          type: 'function',
+          function: { name: call.name, arguments: call.arguments },
+        }));
+        convo.push({ role: 'assistant', content: reply.text || '', tool_calls: rawCalls });
+
+        for (const call of reply.toolCalls) {
+          if (signal.aborted) throw new N0tsError('已停止', { code: 'chat_aborted' });
+          if (calls >= MAX_TOOL_CALLS) throw new N0tsError(`工具调用超过 ${MAX_TOOL_CALLS} 次，先停一下；可以继续让它做。`, { code: 'chat_tool_limit' });
+          calls += 1;
+
+          let args = {};
+          try {
+            args = JSON.parse(call.arguments || '{}');
+          } catch {
+            args = { raw: call.arguments };
+          }
+          this.emit({ type: 'tool.start', runId, name: call.name, args });
+          // 重复调用检测：连续用同样的参数调同一个工具时，提醒模型换方法（不阻断）。
+          const signature = argsSignature(call.name, args);
+          repeatCount = signature === lastSignature ? repeatCount + 1 : 1;
+          lastSignature = signature;
+          const reminder = REPEAT_THRESHOLDS.includes(repeatCount)
+            ? `你已连续 ${repeatCount} 次用相同参数调用 ${call.name}。先看看上一次的结果，换个方法，或者结束并说明卡在哪。`
+            : '';
+          const tool = tools[call.name];
+          let result;
+          let ok = true;
+          let approved = false;
+          const toolStartedAt = Date.now();
+          try {
+            if (!tool) throw new N0tsError(`不认识这个工具：${call.name}`, { code: 'tool_unknown' });
+            const needsApproval = typeof tool.approval === 'function' ? Boolean(tool.approval()) : Boolean(tool.approval);
+            if (needsApproval) {
+              if (this.autoApprove || this.runAutoApprove || this.sessionAllowed.has(call.name)) {
+                approved = true;
+              } else {
+                const decision = await this.requestApproval({ tool: call.name, args });
+                approved = decision.approved;
+                if (approved && decision.scope === 'session') this.sessionAllowed.add(call.name);
+              }
+              if (!approved) throw new N0tsError('用户拒绝了这次操作', { code: 'approval_denied', status: 403 });
+            }
+            // 批准后重新广播一次，界面继续显示「正在做什么」。
+            this.emit({ type: 'tool.start', runId, name: call.name, args });
+            result = await withToolTimeout(call.name, tool.run(args, { approved }), this.toolTimeouts);
+          } catch (err) {
+            ok = false;
+            result = { error: err.message };
+          }
+          const safeResult = result && typeof result === 'object' ? { ...result } : { value: result };
+          if (typeof safeResult.text === 'string') safeResult.text = clamp(safeResult.text);
+          // 截图这类工具会把图片一起回传：图只进模型上下文，不进 op log。
+          const attachImage = typeof safeResult.dataUrl === 'string' && /^data:image\//.test(safeResult.dataUrl)
+            ? safeResult.dataUrl
+            : '';
+          if (attachImage) delete safeResult.dataUrl;
+
+          const toolMessage = this.append({
+            id: randomId('msg', 12),
+            role: 'tool',
+            kind: 'tool',
+            tool: call.name,
+            args,
+            ok,
+            ms: Date.now() - toolStartedAt,
+            step,
+            result: safeResult,
+            text: ok ? summarizeTool(call.name, safeResult) : safeResult.error,
+            at: new Date().toISOString(),
+            runId,
+            deviceId: this.core.deviceId,
+          });
+          this.emit({ type: 'message', message: toolMessage });
+          this.emit({ type: 'tool', runId, ok, name: call.name, args, result: safeResult });
+
+          convo.push({
+            role: 'tool',
+            tool_call_id: call.id,
+            content: clamp(JSON.stringify(safeResult), MAX_TOOL_CHARS),
+          });
+          if (attachImage) {
+            // 图片作为一条 user 消息紧跟工具结果，模型下一步就能"看到"画面。
+            convo.push({
+              role: 'user',
+              content: [
+                { type: 'text', text: `（这是 ${call.name} 刚拿到的手机截图）` },
+                { type: 'image_url', image_url: { url: attachImage } },
+              ],
+            });
+          }
+          if (reminder) {
+            // 用 user 角色：Anthropic/Google 会丢弃中途的 system 消息，user 则都保留。
+            convo.push({ role: 'user', content: `[系统提醒] ${reminder}` });
+          }
+        }
+        continue;
+      }
+
+      const finalText = String(reply.text || '').trim() || '（模型没有返回内容）';
+      if (signal.aborted) {
+        this.emit({ type: 'run.end', runId, ok: false, stopped: true, steps, tools: calls, usage });
+        return;
+      }
+      const rest = streamPending.trim();
+      if (rest) {
+        // 最后半句补齐并带上本轮的元信息
+        emitPart(rest, { final: true, usage: reply.usage, model: reply.model || model });
+      } else if (!saidAnything) {
+        // 非流式供应商（Anthropic / Google）没有 delta，一次性拆段
+        emitPart(finalText, { final: true, usage: reply.usage, model: reply.model || model });
+      } else {
+        // 正好停在句末：把用量和用时补到最后一条上，保证每轮都有「已完成 · 用时」。
+        finalizeLast(reply.usage, reply.model || model);
+      }
+      this.emit({ type: 'run.end', runId, ok: true, steps, tools: calls, usage });
+      void this.memory
+        .extract({ userText: text, assistantText: finalText, runId })
+        .catch(() => {});
+      return;
+    }
+
+    // for (;;) 不会走到这里；保留一个明确的错误而不是静默失败。
+    throw new N0tsError('回合意外结束', { code: 'chat_loop_exit' });
+  }
+}
+
+/** 把不同供应商的 usage 归一成 { input, output }。 */
+function addUsage(total, usage) {
+  if (!usage || typeof usage !== 'object') return total;
+  const input = Number(usage.prompt_tokens ?? usage.input_tokens ?? usage.promptTokenCount ?? 0) || 0;
+  const output = Number(usage.completion_tokens ?? usage.output_tokens ?? usage.candidatesTokenCount ?? 0) || 0;
+  return { input: total.input + input, output: total.output + output };
+}

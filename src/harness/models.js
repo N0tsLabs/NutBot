@@ -32,6 +32,9 @@ export function bundledCatalog() {
  * 读取目录：优先用未过期的缓存；缓存过期时先返回旧数据并在后台刷新；
  * 没有缓存就尝试拉取，失败则用内置目录。
  */
+/**
+ * @param {{ fetchImpl?: typeof fetch, cacheFile?: string, logger?: any, allowRefresh?: boolean, timeoutMs?: number }} [options]
+ */
 export async function loadCatalog(options = {}) {
   const { cacheFile, logger, fetchImpl = fetch, allowRefresh = true } = options;
   const memoKey = cacheFile || 'bundled';
@@ -65,6 +68,9 @@ export async function loadCatalog(options = {}) {
   return result;
 }
 
+/**
+ * @param {{ cacheFile?: string, logger?: any, fetchImpl?: typeof fetch, timeoutMs?: number }} [options]
+ */
 export async function refreshCatalog({ cacheFile, logger, fetchImpl = fetch, timeoutMs = 20_000 } = {}) {
   const response = await fetchImpl('https://models.dev/api.json', { signal: AbortSignal.timeout(timeoutMs) });
   if (!response.ok) throw new N0tsError(`models.dev 返回 ${response.status}`, { code: 'catalog_fetch_failed' });
@@ -144,6 +150,27 @@ function authHeaders(kind, apiKey) {
   return { authorization: `Bearer ${apiKey}` };
 }
 
+/** 我们自己的 UA；OpenCode Go 这类网关明确要求客户端自报身份，不能用通用 SDK 名。 */
+const CLIENT_UA = 'n0tsbot/0.0.1';
+
+/**
+ * OpenCode Go 要求每个会话带稳定的 `x-opencode-session`，否则返回 400
+ * （Request is missing x-opencode-session...）。其它网关忽略这个头，无害。
+ */
+export function isOpenCodeGateway(provider, baseURL) {
+  const text = `${provider?.id || ''} ${provider?.name || ''} ${baseURL || ''} ${provider?.api || ''}`.toLowerCase();
+  return text.includes('opencode');
+}
+
+export function gatewayHeaders(provider, baseURL, sessionId) {
+  const headers = { 'user-agent': CLIENT_UA };
+  if (isOpenCodeGateway(provider, baseURL)) {
+    headers['x-opencode-session'] = String(sessionId || 'n0tsbot-session').slice(0, 128);
+    headers['x-opencode-client'] = CLIENT_UA;
+  }
+  return headers;
+}
+
 function openaiEndpoint(base, path) {
   if (/\/v\d+$/i.test(base)) return `${base}${path}`;
   return `${base}/v1${path}`;
@@ -171,7 +198,7 @@ function explainError(status, data) {
 
 /**
  * 测试连接：先试 /models（OpenAI 系），不行再用一次极小的对话请求。
- * @param {{ provider: any, apiKey: string, baseURL?: string, model?: string, fetchImpl?: typeof fetch }} options
+ * @param {{ provider: any, apiKey: string, baseURL?: string, model?: string, fetchImpl?: typeof fetch, cacheFile?: string, logger?: any, sessionId?: string }} options
  */
 export async function testProvider(options) {
   const { provider, apiKey, model, fetchImpl = fetch } = options;
@@ -184,7 +211,7 @@ export async function testProvider(options) {
   if (kind === 'openai') {
     try {
       const { response, data } = await requestJson(openaiEndpoint(base, '/models'), {
-        headers: authHeaders(kind, apiKey),
+        headers: { ...authHeaders(kind, apiKey), ...gatewayHeaders(provider, base, options.sessionId) },
         signal: AbortSignal.timeout(15_000),
       }, fetchImpl);
       if (response.ok) {
@@ -218,7 +245,7 @@ export async function testProvider(options) {
 
 /**
  * 统一对话调用。
- * @param {{ provider: any, apiKey: string, baseURL?: string, model: string, messages: any[], system?: string, temperature?: number, maxTokens?: number, timeoutMs?: number, fetchImpl?: typeof fetch }} options
+ * @param {{ provider: any, apiKey: string, baseURL?: string, model: string, messages: any[], system?: string, temperature?: number, maxTokens?: number, timeoutMs?: number, fetchImpl?: typeof fetch, signal?: AbortSignal, tools?: any[], toolChoice?: any, stream?: boolean, onDelta?: (text: string) => void, sessionId?: string }} options
  */
 export async function chatCompletion(options) {
   const { provider, apiKey, model, messages = [], system } = options;
@@ -246,7 +273,7 @@ export async function chatCompletion(options) {
     };
     const { response, data } = await requestJson(`${base}/v1/messages`, {
       method: 'POST',
-      headers: { ...authHeaders(kind, apiKey), 'content-type': 'application/json' },
+      headers: { ...authHeaders(kind, apiKey), 'content-type': 'application/json', ...gatewayHeaders(provider, base, options.sessionId) },
       body: JSON.stringify(body),
       signal,
     }, fetchImpl);
@@ -304,7 +331,7 @@ export async function chatCompletion(options) {
         return await streamOpenAI({
           url,
           payload,
-          headers: { ...authHeaders(kind, apiKey), 'content-type': 'application/json' },
+          headers: { ...authHeaders(kind, apiKey), 'content-type': 'application/json', ...gatewayHeaders(provider, base, options.sessionId) },
           signal,
           fetchImpl,
           model,
@@ -319,7 +346,7 @@ export async function chatCompletion(options) {
     }
     const { response, data } = await requestJson(url, {
       method: 'POST',
-      headers: { ...authHeaders(kind, apiKey), 'content-type': 'application/json' },
+      headers: { ...authHeaders(kind, apiKey), 'content-type': 'application/json', ...gatewayHeaders(provider, base, options.sessionId) },
       body: JSON.stringify(payload),
       signal,
     }, fetchImpl);

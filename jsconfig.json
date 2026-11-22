@@ -3,11 +3,30 @@
     "target": "ES2023",
     "module": "NodeNext",
     "moduleResolution": "NodeNext",
-    "checkJs": false,
-    "strict": true,
+    "checkJs": true,
+    "strict": false,
+    "noImplicitAny": false,
+    "strictNullChecks": false,
     "allowJs": true,
-    "noEmit": true
+    "noEmit": true,
+    "skipLibCheck": true,
+    "resolveJsonModule": true,
+    "baseUrl": ".",
+    "paths": {
+      "events": ["node_modules/@types/node/events.d.ts"]
+    }
   },
-  "include": ["src/**/*.js", "test/**/*.js"],
-  "exclude": ["node_modules", "data"]
+  "include": [
+    "src/core/**/*.js",
+    "src/memory/**/*.js",
+    "src/harness/**/*.js",
+    "src/harness/**/*.cjs",
+    "src/desktop/**/*.cjs"
+  ],
+  "exclude": [
+    "node_modules",
+    "data",
+    "release",
+    "dist"
+  ]
 }

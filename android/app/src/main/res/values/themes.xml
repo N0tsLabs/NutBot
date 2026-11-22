@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 与桌面端同一套色板：黑底、#161617 面、#2997ff 强调 -->
+    <style name="Theme.NutBot" parent="Theme.Material3.Dark.NoActionBar">
+        <item name="colorPrimary">#2997ff</item>
+        <item name="colorOnPrimary">#ffffff</item>
+        <item name="colorPrimaryContainer">#0a2a44</item>
+        <item name="colorOnPrimaryContainer">#cfe6ff</item>
+        <item name="android:colorBackground">#000000</item>
+        <item name="colorSurface">#161617</item>
+        <item name="colorOnSurface">#f5f5f7</item>
+        <item name="colorSurfaceVariant">#1d1d1f</item>
+        <item name="colorOnSurfaceVariant">#a1a1a6</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar">false</item>
+    </style>
+
+    <!-- 底部导航的文字：比默认小一号，别霸占屏幕 -->
+    <style name="NutBotNavLabel" parent="TextAppearance.Material3.LabelSmall">
+        <item name="android:textSize">10sp</item>
+        <item name="android:letterSpacing">0.02</item>
+    </style>
+</resources>

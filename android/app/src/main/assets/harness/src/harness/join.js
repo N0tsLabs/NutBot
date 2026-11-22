@@ -1,0 +1,235 @@
+/**
+ * 密码加入（服务器模式）。
+ *
+ * 场景：用户在一台有公网/常开的机器上跑 `n0ts server --password xxx`，
+ * 之后每台电脑只需要填「服务器地址 + 密码」就能加入，不再需要一次性配对码。
+ *
+ * 密码从不明文传输：
+ *   1. 客户端先拿服务器盐值，用 scrypt 派生出 joinKey；
+ *   2. 用 joinKey 对「服务器ID + 随机挑战 + 设备ID」做 HMAC 证明；
+ *   3. 服务器验证证明后，用 ECDH + joinKey 双重派生的密钥加密 Harness 共享密钥下发。
+ *
+ * 密码本身等价于服务器的入场券：拿到它就等于能加入这个 Harness。
+ * 所以它应当足够长，并且只在 HTTPS / 组网隧道里填写。
+ */
+import {
+  createCipheriv,
+  createDecipheriv,
+  createHmac,
+  createPublicKey,
+  diffieHellman,
+  generateKeyPairSync,
+  hkdfSync,
+  randomBytes,
+  scryptSync,
+  timingSafeEqual,
+} from 'node:crypto';
+import { N0tsError, badRequest, unauthorized } from '../core/errors.js';
+
+const SCRYPT = { N: 16384, r: 8, p: 1 };
+const JOIN_INFO = 'n0ts-join-v1';
+const CHALLENGE_TTL_MS = 2 * 60 * 1000;
+
+export function deriveJoinKey(password, salt) {
+  if (!password) throw badRequest('密码不能为空');
+  return scryptSync(String(password).normalize('NFKC'), Buffer.from(salt, 'base64'), 32, SCRYPT);
+}
+
+export function joinProof(joinKey, serverId, nonce, deviceId) {
+  return createHmac('sha256', joinKey)
+    .update(`${JOIN_INFO}\n${serverId}\n${nonce}\n${deviceId}`)
+    .digest('base64url');
+}
+
+export function verifyJoinProof(joinKey, serverId, nonce, deviceId, proof) {
+  const expected = joinProof(joinKey, serverId, nonce, deviceId);
+  const a = Buffer.from(expected);
+  const b = Buffer.from(String(proof || ''));
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+
+function encryptionKey(sharedSecret, joinKey) {
+  return Buffer.from(hkdfSync('sha256', sharedSecret, joinKey, 'n0ts-join-enc', 32));
+}
+
+export class JoinChallenges {
+  constructor(options = {}) {
+    this.ttlMs = options.ttlMs || CHALLENGE_TTL_MS;
+    this.items = new Map();
+  }
+
+  create(deviceId) {
+    this.cleanup();
+    const id = randomBytes(12).toString('base64url');
+    const nonce = randomBytes(16).toString('base64url');
+    this.items.set(id, { nonce, deviceId, expiresAt: Date.now() + this.ttlMs });
+    return { challengeId: id, nonce, expiresAt: new Date(Date.now() + this.ttlMs).toISOString() };
+  }
+
+  consume(challengeId, deviceId) {
+    const item = this.items.get(challengeId);
+    if (!item) return null;
+    this.items.delete(challengeId);
+    if (item.expiresAt < Date.now() || item.deviceId !== deviceId) return null;
+    return item;
+  }
+
+  cleanup() {
+    const now = Date.now();
+    for (const [id, item] of this.items) {
+      if (item.expiresAt < now) this.items.delete(id);
+    }
+  }
+}
+
+/** 服务器侧：验证证明并下发加密的 Harness 凭据。 */
+export function completeJoin(options) {
+  const { settings, state, body, challenges, logger } = options;
+  if (!settings.joinSalt || !settings.joinKey) {
+    throw new N0tsError('服务器还没有设置密码', { code: 'server_password_unset', status: 400 });
+  }
+  const device = normalizeClientDevice(body?.device);
+  if (!device) throw badRequest('设备信息非法');
+
+  const challenge = challenges.consume(String(body?.challengeId || ''), device.id);
+  if (!challenge) throw unauthorized('加入请求已过期，请重试', 'join_challenge_invalid');
+
+  const joinKey = Buffer.from(settings.joinKey, 'base64');
+  if (!verifyJoinProof(joinKey, settings.device.id, challenge.nonce, device.id, body?.proof)) {
+    throw unauthorized('密码不正确', 'join_bad_password');
+  }
+
+  const clientPublic = importPublicKey(body?.publicKey);
+  const ephemeral = generateKeyPairSync('x25519');
+  const shared = diffieHellman({ privateKey: ephemeral.privateKey, publicKey: clientPublic });
+
+  const linkToken = randomBytes(32).toString('base64url');
+  const encrypted = encryptPayload(
+    JSON.stringify({
+      harnessId: settings.harnessId,
+      harnessKey: settings.key,
+      name: state.profile().name,
+      createdAt: settings.createdAt,
+    }),
+    encryptionKey(shared, joinKey),
+  );
+
+  // 名册里记录设备；通道令牌由 LinkServer 单独保存（不参与同步）。
+  state.upsertDevice({ ...device, role: 'device' });
+  logger?.info?.('设备通过密码加入', { device: device.name, id: device.id });
+
+  return {
+    ok: true,
+    harnessId: settings.harnessId,
+    token: linkToken,
+    publicKey: ephemeral.publicKey.export({ type: 'spki', format: 'der' }).toString('base64'),
+    iv: encrypted.iv,
+    tag: encrypted.tag,
+    payload: encrypted.payload,
+  };
+}
+
+/** 客户端侧：用密码完成加入并解密凭据。 */
+export async function joinWithPassword(options) {
+  const base = String(options.serverUrl || '').replace(/\/+$/, '');
+  if (!/^https?:\/\//i.test(base)) throw badRequest('服务器地址需要以 http:// 或 https:// 开头');
+  if (!options.password) throw badRequest('请填写密码');
+  const device = options.device;
+  const fetchImpl = options.fetchImpl || fetch;
+
+  const info = await fetchJson(`${base}/join/info`, fetchImpl);
+  if (!info?.ok || !info.salt) throw new N0tsError('服务器未开启密码加入', { code: 'server_join_disabled' });
+
+  const challenge = await fetchJson(`${base}/join/challenge`, fetchImpl, {
+    method: 'POST',
+    body: { deviceId: device.id },
+  });
+  if (!challenge?.challengeId) throw new N0tsError('服务器没有返回挑战', { code: 'join_challenge_failed' });
+
+  const joinKey = deriveJoinKey(options.password, info.salt);
+  const proof = joinProof(joinKey, info.serverId, challenge.nonce, device.id);
+
+  const ephemeral = generateKeyPairSync('x25519');
+  const response = await fetchJson(`${base}/join/complete`, fetchImpl, {
+    method: 'POST',
+    body: {
+      challengeId: challenge.challengeId,
+      device,
+      proof,
+      publicKey: ephemeral.publicKey.export({ type: 'spki', format: 'der' }).toString('base64'),
+    },
+  });
+
+  const shared = diffieHellman({
+    privateKey: ephemeral.privateKey,
+    publicKey: importPublicKey(response.publicKey),
+  });
+  let payload;
+  try {
+    const decipher = createDecipheriv(
+      'aes-256-gcm',
+      encryptionKey(shared, joinKey),
+      Buffer.from(response.iv, 'base64'),
+    );
+    decipher.setAuthTag(Buffer.from(response.tag, 'base64'));
+    payload = JSON.parse(
+      Buffer.concat([decipher.update(Buffer.from(response.payload, 'base64')), decipher.final()]).toString('utf8'),
+    );
+  } catch {
+    throw unauthorized('无法解密服务器返回的凭据', 'join_decrypt_failed');
+  }
+
+  return { ...payload, token: response.token, serverUrl: base, serverName: info.name, serverId: info.serverId };
+}
+
+async function fetchJson(url, fetchImpl, options = {}) {
+  const response = await fetchImpl(url, {
+    method: options.method || 'GET',
+    headers: { 'content-type': 'application/json' },
+    body: options.body ? JSON.stringify(options.body) : undefined,
+    signal: AbortSignal.timeout(15_000),
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    throw new N0tsError(data?.error?.message || `服务器返回 ${response.status}`, {
+      code: data?.error?.code || 'join_failed',
+      status: response.status,
+    });
+  }
+  return data;
+}
+
+function encryptPayload(text, key) {
+  const iv = randomBytes(12);
+  const cipher = createCipheriv('aes-256-gcm', key, iv);
+  const payload = Buffer.concat([cipher.update(text, 'utf8'), cipher.final()]);
+  return { iv: iv.toString('base64'), tag: cipher.getAuthTag().toString('base64'), payload: payload.toString('base64') };
+}
+
+function importPublicKey(base64) {
+  try {
+    return createPublicKey({ key: Buffer.from(base64, 'base64'), format: 'der', type: 'spki' });
+  } catch (err) {
+    throw badRequest(`公钥格式非法：${err.message}`, 'join_bad_key');
+  }
+}
+
+function normalizeClientDevice(input) {
+  if (!input || typeof input !== 'object') return null;
+  const id = String(input.id || '').trim();
+  if (!/^[A-Za-z0-9_-]{6,64}$/.test(id)) return null;
+  return {
+    id,
+    name: String(input.name || '未命名设备').slice(0, 64),
+    platform: String(input.platform || 'unknown').slice(0, 32),
+    endpoint: input.endpoint ? String(input.endpoint).slice(0, 200) : '',
+    role: 'device',
+    addedAt: new Date().toISOString(),
+  };
+}
+
+export function generateServerCredentials(password) {
+  const salt = randomBytes(16);
+  const joinKey = deriveJoinKey(password, salt.toString('base64'));
+  return { joinSalt: salt.toString('base64'), joinKey: joinKey.toString('base64') };
+}

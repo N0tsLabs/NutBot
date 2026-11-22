@@ -93,6 +93,46 @@ test('主动交互：模型回复 SILENCE 时不发消息', async () => {
   assert.equal(Object.keys(store).filter((key) => key.startsWith('thread/msg/')).length, 0);
 });
 
+test('主动交互：模型输出推理过程时不发消息', async () => {
+  const { core, store } = stubCore();
+  const reasoning = 'Nov 17, 2026. Is there a good reason to speak? Let me compute. Output SILENCE.';
+  const service = new ProactiveService({ core, now: atNoon, chatFn: async () => ({ text: reasoning }) });
+  assert.equal(await service.tick({ force: true }), null);
+  assert.equal(Object.keys(store).filter((key) => key.startsWith('thread/msg/')).length, 0);
+});
+
+test('主动交互：JSON 输出正常发消息', async () => {
+  const { core } = stubCore();
+  const service = new ProactiveService({
+    core,
+    now: atNoon,
+    chatFn: async () => ({ text: '{"speak":true,"text":"下午记得喝水"}' }),
+  });
+  const message = await service.tick({ force: true });
+  assert.equal(message.text, '下午记得喝水');
+});
+
+test('主动交互：JSON speak=false 不发消息', async () => {
+  const { core, store } = stubCore();
+  const service = new ProactiveService({ core, now: atNoon, chatFn: async () => ({ text: '{"speak":false}' }) });
+  assert.equal(await service.tick({ force: true }), null);
+  assert.equal(Object.keys(store).filter((key) => key.startsWith('thread/msg/')).length, 0);
+});
+
+test('主动交互：超长文本不发消息', async () => {
+  const { core, store } = stubCore();
+  const service = new ProactiveService({ core, now: atNoon, chatFn: async () => ({ text: '很长'.repeat(80) }) });
+  assert.equal(await service.tick({ force: true }), null);
+  assert.equal(Object.keys(store).filter((key) => key.startsWith('thread/msg/')).length, 0);
+});
+
+test('主动交互：半截 JSON 不会被人话发出去', async () => {
+  const { core, store } = stubCore();
+  const service = new ProactiveService({ core, now: atNoon, chatFn: async () => ({ text: '{"spe' }) });
+  assert.equal(await service.tick({ force: true }), null);
+  assert.equal(Object.keys(store).filter((key) => key.startsWith('thread/msg/')).length, 0);
+});
+
 test('主动交互：集群里只让 id 最小的设备发声', async () => {
   const devices = [
     { id: 'dev_2', name: '电脑B', online: true },

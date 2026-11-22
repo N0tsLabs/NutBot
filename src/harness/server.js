@@ -9,7 +9,7 @@ import { createServer } from 'node:http';
 import { readBody, sendJson } from './http.js';
 import { HarnessCore } from './core.js';
 import { createApi, serveStatic } from './api.js';
-import { createLogger } from '../core/logger.js';
+import { createLogger, initFileLogging } from '../core/logger.js';
 import { N0tsError } from '../core/errors.js';
 import { DEFAULT_PORT } from '../core/config.js';
 
@@ -22,6 +22,8 @@ const API_BODY_LIMIT = 8 * 1024 * 1024;
 export async function startHarness(options = {}) {
   const logger = options.logger || createLogger('app');
   const core = new HarnessCore({ home: options.home, logger });
+  // 桌面版没有控制台，日志必须落盘；CLI/服务器模式同样受益。
+  initFileLogging(core.paths.logsDir);
   const api = createApi(core);
 
   const server = createServer((req, res) => {
@@ -47,7 +49,11 @@ export async function startHarness(options = {}) {
   server.headersTimeout = 70_000;
 
   const host = options.host || core.settings?.network?.host || process.env.N0TS_HOST || '0.0.0.0';
-  const desiredPort = Number(options.port ?? process.env.N0TS_PORT ?? core.port) || DEFAULT_PORT;
+  // port: 0 是合法的「让系统分配」，不能被 || 吞掉（测试并发时尤其重要）。
+  const requestedPort = options.port ?? process.env.N0TS_PORT ?? core.port;
+  const desiredPort = requestedPort === undefined || requestedPort === null || requestedPort === ''
+    ? DEFAULT_PORT
+    : Number(requestedPort);
   const { port } = await listenWithFallback(server, host, desiredPort);
   core.updatePort(port);
 
@@ -105,6 +111,20 @@ async function handleRequest(req, res, url, core, api) {
   const isJoin = url.pathname.startsWith('/join/');
   const isLink = url.pathname.startsWith('/link/');
 
+  // 单机/客户端设备只允许本机访问界面；远程网页入口只在服务器模式开放。
+  if (!isPeer && !isJoin && !isLink && shouldBlockRemoteUi({ mode: core.mode, address: req.socket?.remoteAddress, pathname: url.pathname })) {
+    if (isApi) {
+      sendJson(res, 403, {
+        ok: false,
+        error: { code: 'remote_ui_disabled', message: '远程网页只在服务器模式开放；单机请在软件窗口里使用' },
+      });
+    } else {
+      res.writeHead(403, { 'content-type': 'text/plain; charset=utf-8' });
+      res.end('远程网页只在服务器模式开放；单机请在软件窗口里使用。');
+    }
+    return true;
+  }
+
   if (!isPeer && !isApi && !isJoin && !isLink) {
     if (req.method === 'GET' || req.method === 'HEAD') return serveStatic(req, res, url.pathname);
     sendJson(res, 405, { ok: false, error: { code: 'method_not_allowed', message: '不支持的请求方法' } });
@@ -139,7 +159,20 @@ async function handleRequest(req, res, url, core, api) {
       sendJson(res, 503, { ok: false, error: { code: 'not_ready', message: '这台设备还没有加入 Harness' } });
       return true;
     }
-    return core.peerServer.handle(req, res, url, raw);
+    // 设备间调用也要保留业务状态码（例如 404 批准已失效），不能一律 500。
+    try {
+      return await core.peerServer.handle(req, res, url, raw);
+    } catch (err) {
+      if (!res.headersSent) {
+        sendJson(res, err.status || 500, {
+          ok: false,
+          error: { code: err.code || 'internal', message: err.message || '内部错误' },
+        });
+      } else {
+        res.end();
+      }
+      return true;
+    }
   }
 
   return api.handle(req, res, url, raw);
@@ -184,6 +217,25 @@ async function tryListen(server, host, candidates, index) {
   }
   const address = server.address();
   return { port: typeof address === 'object' && address ? address.port : port };
+}
+
+/** 判断一个 socket 地址是不是本机回环。 */
+export function isLoopback(address = '') {
+  const value = String(address || '').trim().replace(/^::ffff:/i, '');
+  return value === '127.0.0.1' || value === '::1' || value === 'localhost';
+}
+
+/**
+ * 是否拒绝远程访问界面/本机 API。
+ * 规则：服务器模式对外提供网页入口；单机/客户端设备只允许本机（除非显式 N0TS_ALLOW_REMOTE_UI=1）。
+ */
+export function shouldBlockRemoteUi({ mode = 'peer', address = '', env = process.env, pathname = '' } = {}) {
+  if (mode === 'server') return false;
+  if (env.N0TS_ALLOW_REMOTE_UI === '1') return false;
+  // 手机端只走这几个接口（配对 / 长轮询 / 回结果 / 聊天），它们各自带令牌校验；
+  // 单机模式关的是「远程打开整个界面」，不是把手机挡在外面。
+  if (/^\/api\/phone\/(pair|poll|result|inbound|panel|blob)$/.test(pathname)) return false;
+  return !isLoopback(address);
 }
 
 export { HarnessCore };

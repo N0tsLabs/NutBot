@@ -16,7 +16,7 @@ const ONLINE_TTL_MS = 75_000;
 
 export class PeerManager {
   /**
-   * @param {{ settings: any, state: any, memory: any, blobs?: any, logger?: any }} options
+   * @param {{ settings: any, state: any, memory: any, blobs?: any, logger?: any, syncFilter?: (device: any) => boolean, syncConfig?: any }} options
    */
   constructor(options) {
     this.settings = options.settings;

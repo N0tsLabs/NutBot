@@ -19,8 +19,9 @@ import { homedir, hostname, networkInterfaces, platform } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { N0tsError } from './errors.js';
 import { randomId, randomToken } from './ids.js';
+import { generateDeviceKeys } from './e2e.js';
 
-export const VERSION = '0.2.0';
+export const VERSION = '0.0.1';
 export const DEFAULT_PORT = 17890;
 export const HARNESS_FILE_VERSION = 2;
 
@@ -52,13 +53,19 @@ export function n0tsPaths(home = resolveHomeDir()) {
     audit: join(dataDir, 'audit.jsonl'),
     links: join(dataDir, 'links.json'),
     catalog: join(dataDir, 'catalog.json'),
+    /** 服务器模式下的离线任务队列（本机状态，不进 op log）。 */
+    queue: join(dataDir, 'queue.json'),
     blobsDir: join(dataDir, 'blobs'),
+    /** 聊天里粘贴/拖入的文件落在这里，模型用普通路径就能读。 */
+    uploadsDir: join(dataDir, 'uploads'),
     logsDir: join(home, 'logs'),
+    /** 人可读的身份镜像（由 op log 派生，见 harness/mirror.js）。 */
+    agentDir: join(home, 'agent'),
   };
 }
 
 export function ensureDirs(paths) {
-  for (const dir of [paths.home, paths.dataDir, paths.blobsDir, paths.logsDir]) {
+  for (const dir of [paths.home, paths.dataDir, paths.blobsDir, paths.uploadsDir, paths.logsDir, paths.agentDir]) {
     if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
   }
   return paths;
@@ -120,7 +127,12 @@ export function localEndpoint(settings, port = settings?.network?.port || DEFAUL
 
 /**
  * 生成一份本机身份文件。`key` 是这个 Harness 的共享密钥，只在配对时以加密方式传输。
- * @param {{ name?: string, deviceName?: string, port?: number, host?: string }} [options]
+ * @param {{
+ *   name?: string, deviceName?: string, port?: number, host?: string,
+ *   mode?: 'peer' | 'server' | 'client', advertiseHost?: string, publicUrl?: string,
+ *   serverUrl?: string, serverToken?: string, serverName?: string, serverId?: string,
+ *   joinSalt?: string, joinKey?: string,
+ * }} [options]
  */
 export function createLocalSettings(options = {}) {
   const info = platformInfo();
@@ -130,6 +142,8 @@ export function createLocalSettings(options = {}) {
     mode: options.mode || 'peer',
     harnessId: randomId('hs', 10),
     key: randomToken(32),
+    /** 设备级 X25519 密钥对：公钥进名册，私钥只留在这个文件里（用于中继端到端加密）。 */
+    deviceKey: generateDeviceKeys(),
     createdAt: new Date().toISOString(),
     device: {
       id: randomId('dev', 10),

@@ -28,6 +28,10 @@ function stubCore() {
         list: () => entries.map((entry) => ({ value: entry.value })),
       },
       set: (key, value) => entries.push({ key, value }),
+      get: (key, fallback = null) => {
+        const hit = [...entries].reverse().find((entry) => entry.key === key);
+        return hit ? hit.value : fallback;
+      },
       personaPrompt: () => '你是测试助手。',
       identity: () => ({ userName: '测试用户' }),
       policy: () => ({}),
@@ -227,4 +231,29 @@ test('对话：工具失败会作为错误结果回传', async (t) => {
   const tool = entries.map((entry) => entry.value).find((message) => message?.role === 'tool');
   assert.equal(tool.ok, false);
   assert.match(tool.result.error, /不存在/);
+});
+
+test('对话：不再有 8 步上限，连续 10 次工具调用后仍能收尾', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'n0ts-chat-loop-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const { core, entries } = stubCore();
+  let round = 0;
+  const chatFn = async () => {
+    round += 1;
+    if (round <= 10) {
+      const args = JSON.stringify({ path: dir });
+      return {
+        text: '',
+        toolCalls: [{ id: `call_${round}`, name: 'list_dir', arguments: args }],
+        raw: { tool_calls: [{ id: `call_${round}`, type: 'function', function: { name: 'list_dir', arguments: args } }] },
+      };
+    }
+    return { text: '十步之后完成了。', toolCalls: [], raw: null };
+  };
+  const service = new ChatService({ core, chatFn, replyDelayMs: 0 });
+  await service.send({ text: '跑十步' });
+  assert.ok(await waitFor(() => entries.filter((entry) => entry.value?.role === 'assistant').length >= 1));
+  const tools = entries.filter((entry) => entry.value?.role === 'tool');
+  assert.equal(tools.length, 10);
+  assert.equal(entries.filter((entry) => entry.value?.role === 'assistant').at(-1).value.text, '十步之后完成了。');
 });

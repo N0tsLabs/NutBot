@@ -21,7 +21,14 @@ import { NonceCache, PairCodeStore, joinHarness, peerRequest } from './pairing.j
 import { LinkServer } from './link-server.js';
 import { ServerLink } from './link-client.js';
 import { DiscoveryService } from './discovery.js';
-import { ChatService } from './chat.js';
+import { SessionService } from './session-service.js';
+import { ensureMainSession } from './sessions.js';
+import { PhoneBridge } from './phone.js';
+import { AdbPhone } from './phone-adb.js';
+import { AgentMirror } from './mirror.js';
+import { OfflineQueue } from './queue.js';
+import { McpManager } from './mcp.js';
+import { ChannelService } from './channels.js';
 import { createDeviceTools } from './device-tools.js';
 import { ProactiveService } from './proactive.js';
 import { VoiceService } from './voice.js';
@@ -43,9 +50,14 @@ import {
 import { badRequest, conflict, N0tsError } from '../core/errors.js';
 import { randomId } from '../core/ids.js';
 import { createLogger } from '../core/logger.js';
+import { generateDeviceKeys, keyFingerprint, open as openEnvelope, seal as sealEnvelope, sharedKey } from '../core/e2e.js';
 
-export class HarnessCore {
-  /**
+/** 工具名/设备 id 里只保留字母数字下划线，避免模型看到奇怪的键名。 */
+function toolKeyPart(value) {
+  return String(value || '').replace(/[^A-Za-z0-9_]/g, '_').slice(0, 40);
+}
+
+export class HarnessCore {  /**
    * @param {{ home?: string, logger?: any }} [options]
    */
   constructor(options = {}) {
@@ -89,6 +101,62 @@ export class HarnessCore {
     return this.settings?.device?.id || '';
   }
 
+  /**
+   * 这台设备是不是「大脑」。
+   * 客户端模式由服务器当大脑；其余模式（单机 / 局域网 / 服务器本机）本机就是大脑。
+   */
+  get brain() {
+    return this.mode === 'client' ? 'server' : 'local';
+  }
+
+  /** 大脑是否可用；客户端模式下取决于与服务器的通道。 */
+  get brainReachable() {
+    if (this.mode !== 'client') return true;
+    return Boolean(this.serverLink?.connected);
+  }
+
+  invalidateMcpCache() {
+    this.mcpRemoteCache = null;
+  }
+
+  /**
+   * 把「绑定在其它设备上的 MCP 工具」也并进大脑的工具表。
+   * 只有服务器（或集群里的协调者）需要；通过 /peer/rpc 走目标设备的 /api/mcp/tools 与 /api/mcp/call，
+   * 传输沿用现有的签名/加密通道，不额外开端口。
+   */
+  async remoteMcpTools() {
+    if (this.mode !== 'server') return {};
+    const cache = this.mcpRemoteCache;
+    if (cache && Date.now() - cache.at < 300_000) return cache.tools;
+
+    const devices = (this.state.devices?.() || []).filter((device) => device.id !== this.deviceId);
+    const tools = {};
+    await Promise.all(
+      devices.map(async (device) => {
+        try {
+          const data = await this.rpc(device.id, 'GET', '/api/mcp/tools');
+          for (const entry of data?.tools || []) {
+            const key = `mcp_${toolKeyPart(device.id)}_${toolKeyPart(entry.server)}_${toolKeyPart(entry.name)}`;
+            tools[key] = {
+              description: `[MCP:${entry.server}@${device.name || device.id}] ${entry.description || ''}`.slice(0, 500),
+              approval: !entry.readOnly,
+              parameters: entry.parameters || { type: 'object', properties: {} },
+              run: async (args) => this.rpc(device.id, 'POST', '/api/mcp/call', {
+                server: entry.server,
+                tool: entry.name,
+                args: args || {},
+              }),
+            };
+          }
+        } catch {
+          // 设备离线，或旧版本没有 /api/mcp/tools；下一轮再试
+        }
+      }),
+    );
+    this.mcpRemoteCache = { at: Date.now(), tools };
+    return tools;
+  }
+
   async boot() {
     if (this.initialized) await this.activate();
     return this;
@@ -120,7 +188,7 @@ export class HarnessCore {
 
   /**
    * 创建新 Harness。
-   * @param {{ name?: string, deviceName?: string, mode?: 'peer'|'server', password?: string, publicUrl?: string, userName?: string, persona?: any, proactive?: any }} [options]
+   * @param {{ name?: string, deviceName?: string, mode?: 'peer'|'server', password?: string, publicUrl?: string, userName?: string, persona?: any, proactive?: any, model?: any }} [options]
    */
   async initialize(options = {}) {
     if (this.initialized) throw conflict('这台设备已经属于一个 Harness');
@@ -276,6 +344,12 @@ export class HarnessCore {
     if (this.activated) return;
     const settings = this.settings;
     if (!settings) return;
+    // 旧版本的 harness.json 没有设备密钥：补一对并落盘（只影响中继加密，不动其它数据）。
+    if (!settings.deviceKey?.privateKey || !settings.deviceKey?.publicKey) {
+      settings.deviceKey = generateDeviceKeys();
+      saveLocalSettings(settings, { home: this.home });
+      this.logger.info('已生成设备加密密钥', { fingerprint: keyFingerprint(settings.deviceKey.publicKey) });
+    }
     settings.endpoint = this.endpoint();
     this.audit = new AuditLog({ file: this.paths.audit, logger: this.logger });
 
@@ -292,19 +366,66 @@ export class HarnessCore {
 
     this.state = new HarnessState({ memory: this.memory, settings, logger: this.logger });
     if (options.fresh && options.name) {
-      this.state.set('harness/profile', { name: String(options.name).slice(0, 40), createdAt: settings.createdAt });
+      // 用 updateProfile 而不是直接 set：它会把名字同步到 persona.name，
+      // 否则设置页会出现「Harness 叫小豆、助手自称坚果」。
+      this.state.updateProfile({ name: String(options.name).slice(0, 40), createdAt: settings.createdAt });
     }
     this.state.ensure();
 
     // 设备本地执行能力（读写文件、命令），供本机工具和 /api/device/exec 使用。
     this.deviceTools = createDeviceTools({ core: this });
 
-    // 对话回合：模型 + 工具 + 线程。
-    this.chat = new ChatService({ core: this });
+    // MCP 客户端：把配置里的服务连上，工具并入对话工具表（异步，不拖慢启动）。
+    this.mcp = new McpManager({ core: this, logger: this.logger.child('mcp') });
+    if (this.state.mcpServers().length) {
+      void this.mcp.reload().catch((err) => this.logger.warn?.('MCP 初始化失败', { error: err.message }));
+    }
+
+    // 会话：主会话 + 助理自己开的任务会话。每个会话一个 ChatService。
+    this.sessions = new SessionService({ core: this, logger: this.logger.child('session') });
+    ensureMainSession(this);
+    this.chat = this.sessions.main;
+
+    // 手机桥：安卓端长轮询领命令、回结果（无障碍树 / 截图 / 点击 / 输入）。
+    // 同时挂上 adb 驱动：没装 App 或 App 被系统冻住时，USB 直连可以兜底。
+    this.phone = new PhoneBridge({
+      core: this,
+      logger: this.logger.child('phone'),
+      adb: new AdbPhone({ core: this, logger: this.logger.child('phone:adb') }),
+    });
+    // 任务跑完 / 要权限时，更新会话状态并回报主会话。
+    this.events.on('chat.event', (payload) => {
+      if (!payload?.sessionId) return;
+      if (payload.type === 'run.end' && payload.sessionId !== 'main') {
+        this.sessions.handleRunEnd(payload.sessionId, payload);
+      }
+      if (payload.type === 'approval' && payload.sessionId !== 'main') {
+        this.sessions.handleWaiting(payload.sessionId, `要权限：${payload.tool}`);
+      }
+      if (payload.type === 'approval.resolved' && payload.sessionId !== 'main') {
+        this.sessions.handleApprovalResolved(payload.sessionId);
+      }
+    });
+
+    // IM 渠道：每条渠道绑定一台设备（为空则归大脑设备），避免多台机器同时登同一个账号。
+    this.channels = new ChannelService({ core: this, logger: this.logger.child('channel') });
+    this.channels.start();
     this.proactive = new ProactiveService({ core: this });
     this.voice = new VoiceService({ core: this });
     this.browser = new KimiBrowser();
     if (this.state.voice().enabled) this.voice.start();
+
+    // 身份的可读镜像：op log 是机器格式，agent/ 是给人（和别的 AI）读的派生文本。
+    this.mirror = new AgentMirror({
+      core: this,
+      dir: this.paths.agentDir,
+      logger: this.logger.child('mirror'),
+    });
+    this.events.on('state.updated', () => this.mirror?.schedule());
+    this.mirror.flush(true);
+
+    // 记忆整理：每天最多一次，延后跑，不拖慢启动。
+    this.scheduleTidy();
 
     this.blobs = new BlobStore({ dir: this.paths.blobsDir });
     this.tasks = new TaskService({
@@ -341,14 +462,22 @@ export class HarnessCore {
     });
 
     if (mode === 'server') {
+      this.queue = new OfflineQueue({ file: this.paths.queue, logger: this.logger.child('queue') });
       this.linkServer = new LinkServer({
         settings,
         state: this.state,
         linksFile: this.paths.links,
         logger: this.logger.child('link'),
         localFetch: (path, method, body) => this.localFetch(path, method, body),
+        // 设备重新上线：把为它排队的离线任务下发出去，并刷新远程 MCP 工具缓存。
+        onDeviceOnline: (deviceId) => {
+          this.invalidateMcpCache();
+          void this.flushQueue(deviceId);
+        },
       });
       this.peerServer.linkServer = this.linkServer;
+      // 大脑在服务器：对话事件要推给所有客户端，否则别的设备的界面不会更新。
+      this.events.on('chat.event', (payload) => this.linkServer?.broadcastEvent?.('chat', payload));
     }
 
     if (mode === 'client') {
@@ -357,6 +486,11 @@ export class HarnessCore {
         logger: this.logger.child('link'),
         localFetch: (path, method, body) => this.localFetch(path, method, body),
         onStatus: (connected, error) => this.events.emit('server.status', { connected, error }),
+        // 服务器是大脑：它产生的对话事件原样转发给本机 UI。
+        onChatEvent: (payload) => this.events.emit('chat.event', payload),
+        // 中继过来的密文在这里解、响应在这里封：服务器全程只看到密文。
+        decrypt: (from, envelope) => this.openFrom(from, envelope),
+        encrypt: (to, payload) => this.sealFor(to, payload),
       });
     }
 
@@ -370,12 +504,14 @@ export class HarnessCore {
     });
 
     // 自己的地址写进名册：服务器用 publicUrl，客户端用局域网地址。
+    // publicKey 是设备级公钥（私钥只在 harness.json），中继加密靠它找对方。
     this.state.upsertDevice({
       id: settings.device.id,
       name: settings.device.name,
       platform: settings.device.platform,
       endpoint: mode === 'server' ? settings.publicUrl || this.endpoint() : this.endpoint(),
       role: mode === 'server' ? 'server' : 'device',
+      publicKey: settings.deviceKey.publicKey,
     });
 
     if (options.save) saveLocalSettings(settings, { home: this.home });
@@ -385,7 +521,9 @@ export class HarnessCore {
     this.peers.events.on('peer.updated', (payload) => this.events.emit('device.updated', payload));
 
     this.peers.start();
-    if (mode !== 'client') this.scheduler.start();
+    // 三种形态都要跑调度器：tick 只处理 schedule.deviceId === 本机 的条目，
+    // 所以客户端设备也必须启动，否则「在有笔记本上跑的定时任务」永远不会触发。
+    this.scheduler.start();
     if (mode === 'client') this.serverLink.start();
     if (mode !== 'client') this.proactive.start();
 
@@ -451,22 +589,157 @@ export class HarnessCore {
     return data;
   }
 
-  /** 跨设备调用：服务器直接路由，客户端经服务器转发。 */
+  /* --------------------------- 端到端加密 --------------------------- */
+
+  /**
+   * 与某台设备派生出的会话密钥；任一方没有公钥时返回 null（退回明文，兼容旧设备）。
+   * @param {string} deviceId
+   * @returns {Buffer | null}
+   */
+  e2eKeyFor(deviceId) {
+    const mine = this.settings?.deviceKey;
+    const peer = this.state?.device?.(deviceId)?.publicKey;
+    if (!mine?.privateKey || !peer) return null;
+    try {
+      return sharedKey(mine.privateKey, peer, this.settings.harnessId || '');
+    } catch (err) {
+      this.logger.warn?.('派生会话密钥失败', { deviceId, error: err.message });
+      return null;
+    }
+  }
+
+  /** 密封给某台设备的载荷；做不到就返回 null。 */
+  sealFor(deviceId, payload) {
+    const key = this.e2eKeyFor(deviceId);
+    if (!key) return null;
+    return sealEnvelope(key, payload);
+  }
+
+  /** 解开来自某台设备的密文。 */
+  openFrom(deviceId, envelope) {
+    const key = this.e2eKeyFor(deviceId);
+    if (!key) throw new N0tsError('缺少与该设备的共享密钥', { code: 'e2e_no_key', status: 400 });
+    return openEnvelope(key, envelope);
+  }
+
+  /** 解密 RPC 响应：成功返回业务数据，失败按原始错误抛出。 */
+  openRpcResponse(deviceId, envelope) {
+    if (!envelope || typeof envelope !== 'object' || envelope.v !== 1) {
+      if (envelope?.ok === false) {
+        throw new N0tsError(envelope?.error?.message || '设备调用失败', {
+          code: envelope?.error?.code || 'device_error',
+          status: envelope?.status || 500,
+        });
+      }
+      throw new N0tsError('响应不是密文，可能是旧版本设备', { code: 'e2e_plain_response', status: 502 });
+    }
+    const decoded = this.openFrom(deviceId, envelope);
+    if (decoded?.ok === false) {
+      throw new N0tsError(decoded?.error?.message || '设备调用失败', {
+        code: decoded?.error?.code || 'device_error',
+        status: decoded?.status || 500,
+      });
+    }
+    return decoded?.body ?? decoded;
+  }
+
+  /** 跨设备调用：服务器直接路由，客户端经服务器转发。内容默认端到端加密。 */
   async rpc(target, method = 'GET', path = '/api/health', body) {
+    // 自己与服务器本身都是「参与方」，不需要绕道加密；只有 A→B 这种中继才加密。
+    const selfIds = new Set([this.deviceId, this.settings?.serverId || ''].filter(Boolean));
+    const relayed = Boolean(target) && !selfIds.has(target);
+    const sealed = relayed ? this.sealFor(target, { method, path, body }) : null;
+
     if (this.mode === 'server' && this.linkServer) {
-      return this.linkServer.rpc(target, method, path, body);
+      // 加密时连 method/path 都不交给中继：它只拿到一个信封。
+      const result = sealed
+        ? await this.linkServer.rpc(target, 'POST', '/peer/rpc', undefined, { enc: sealed, from: this.deviceId })
+        : await this.linkServer.rpc(target, method, path, body);
+      return sealed ? this.openRpcResponse(target, result) : result;
     }
     if (this.mode === 'client') {
-      return peerRequest({
+      const data = await peerRequest({
         endpoint: this.settings.serverUrl,
         key: this.settings.key,
         deviceId: this.settings.device.id,
         path: '/peer/rpc',
-        body: { target, method, path, body },
+        body: sealed ? { target, enc: sealed, from: this.deviceId } : { target, method, path, body },
         timeoutMs: 25_000,
       });
+      return sealed ? this.openRpcResponse(target, data) : data;
     }
     throw new N0tsError('当前是局域网直连模式，不支持中继调用', { code: 'rpc_unsupported', status: 400 });
+  }
+
+  /**
+   * 目标设备离线：把请求排进队列，等它上线再发。
+   * 只有服务器模式有队列（客户端不承担中继职责）。
+   */
+  enqueueTask({ target, targetName, body, title }) {
+    if (!this.queue) return null;
+    return this.queue.add({ target, targetName, body, title, path: '/api/tasks', method: 'POST' });
+  }
+
+  /** 设备上线后，把为它排队的任务依次下发；失败的留在队列里等下次。 */
+  async flushQueue(deviceId) {
+    if (!this.queue) return [];
+    const pending = this.queue.forDevice(deviceId);
+    const sent = [];
+    for (const item of pending) {
+      try {
+        await this.rpc(item.target, item.method, item.path, item.body);
+        this.queue.remove(item.id);
+        sent.push(item.id);
+        this.logger.info('离线任务已下发', { deviceId, id: item.id });
+      } catch (err) {
+        this.queue.markAttempt(item.id, err.message);
+        this.logger.warn?.('离线任务下发失败', { deviceId, id: item.id, error: err.message });
+      }
+    }
+    if (sent.length) {
+      this.events.emit('queue.updated', { deviceId, sent: sent.length });
+      this.events.emit('task.updated', { id: '', status: 'queued', deviceId, queuedFlushed: sent.length });
+    }
+    return sent;
+  }
+
+  /**
+   * 跨设备取附件：本机没有就去集群里找一台有它的设备，取回后缓存。
+   * 这样手机/另一台电脑也能看到别人发的图片。
+   */
+  async fetchBlobFromCluster(sha) {
+    const digest = String(sha || '');
+    if (!/^[a-f0-9]{64}$/.test(digest)) return null;
+    if (this.blobs?.has(digest)) return this.blobs.read(digest);
+
+    let devices = [];
+    try {
+      devices = (await this.cluster()).devices || [];
+    } catch {
+      devices = [];
+    }
+
+    for (const device of devices) {
+      if (!device?.id || device.id === this.deviceId || device.online === false) continue;
+      try {
+        let buffer = null;
+        if (this.mode === 'peer') {
+          const peer = this.peers?.findPeer?.(device.id);
+          if (peer) buffer = await this.peers.fetchBlob(peer, digest);
+        } else {
+          const data = await this.rpc(device.id, 'GET', `/api/blob/${digest}`);
+          if (data?.ok && data.base64) buffer = Buffer.from(data.base64, 'base64');
+        }
+        if (buffer?.length) {
+          await this.blobs.put(buffer);
+          this.logger.info('已从设备取回附件', { deviceId: device.id, sha: digest, bytes: buffer.length });
+          return buffer;
+        }
+      } catch (err) {
+        this.logger.debug?.('从设备取附件失败', { deviceId: device.id, error: err.message });
+      }
+    }
+    return null;
   }
 
   /** 集群视图：谁在线、谁是服务器。 */
@@ -565,7 +838,36 @@ export class HarnessCore {
     this.events.emit('state.updated', { at: Date.now() });
   }
 
+  /**
+   * 每天最多整理一次记忆：把重复/过期的 fact 归档（不删除）。
+   * 延后执行，避免拖慢启动；失败只记日志，不影响其它功能。
+   */
+  scheduleTidy() {
+    if (!this.memory) return;
+    const last = this.memory.lastTidyAt?.() || 0;
+    if (Date.now() - last < 24 * 3600 * 1000) return;
+    this.tidyTimer = setTimeout(() => {
+      try {
+        const report = this.memory.tidy();
+        this.logger.info('记忆已整理', {
+          checked: report.checked,
+          archived: report.archived,
+          duplicates: report.duplicates,
+          stale: report.stale,
+        });
+        if (report.archived) this.kick();
+      } catch (err) {
+        this.logger.warn?.('记忆整理失败', { error: err.message });
+      }
+    }, 20_000);
+    this.tidyTimer.unref?.();
+  }
+
   async close() {
+    this.mcp?.close();
+    this.channels?.stop();
+    if (this.tidyTimer) clearTimeout(this.tidyTimer);
+    this.mirror?.close();
     this.voice?.stop();
     this.proactive?.stop();
     this.chat?.stopAll();

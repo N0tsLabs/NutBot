@@ -1,6 +1,6 @@
 {
   "name": "n0tsbot",
-  "version": "0.2.0",
+  "version": "0.0.1",
   "description": "坚果助手 N0tsBot — 装在每台电脑上的个人助理：配对之后共享同一个 Harness，人格、配置、记忆自动同步。",
   "type": "module",
   "bin": {
@@ -27,9 +27,15 @@
     "serve": "node bin/n0ts.js serve",
     "test": "node --test --test-concurrency=1 \"test/*.test.js\"",
     "test:watch": "node --test --watch \"test/*.test.js\"",
+    "typecheck": "tsc -p jsconfig.json --noEmit",
+    "check": "npm run typecheck && npm test",
     "doctor": "node bin/n0ts.js doctor",
-    "dist": "electron-builder",
-    "dist:dir": "electron-builder --dir"
+    "backup": "node scripts/backup-before-build.mjs",
+    "live:local": "node scripts/live-local.mjs",
+    "live:lan": "node scripts/live-lan.mjs",
+    "dist": "node scripts/backup-before-build.mjs && electron-builder",
+    "dist:dir": "electron-builder --dir",
+    "dist:publish": "electron-builder --win nsis portable --publish always"
   },
   "build": {
     "appId": "com.n0ts.bot",
@@ -56,8 +62,19 @@
       "perMachine": false,
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
-      "shortcutName": "坚果助手"
+      "shortcutName": "坚果助手",
+      "artifactName": "n0tsbot-${version}-setup.${ext}"
     },
+    "portable": {
+      "artifactName": "坚果助手-${version}-portable.${ext}"
+    },
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "N0tsLabs",
+        "repo": "N0tsBot"
+      }
+    ],
     "mac": {
       "target": [
         "dmg"
@@ -94,7 +111,8 @@
   },
   "devDependencies": {
     "electron": "^45.0.0",
-    "electron-builder": "^26.18.0"
+    "electron-builder": "^26.18.0",
+    "typescript": "^5.7.3"
   },
   "productName": "坚果助手",
   "repository": {
@@ -104,5 +122,18 @@
   "homepage": "https://github.com/N0tsLabs/N0tsBot#readme",
   "bugs": {
     "url": "https://github.com/N0tsLabs/N0tsBot/issues"
+  },
+  "dependencies": {
+    "@koishijs/plugin-adapter-lark": "^3.12.6",
+    "@koishijs/plugin-adapter-onebot": "^6.0.2",
+    "@koishijs/plugin-adapter-qq": "^4.14.0",
+    "@koishijs/plugin-adapter-telegram": "^4.5.11",
+    "@koishijs/plugin-adapter-wecom": "^2.5.0",
+    "@koishijs/plugin-http": "^0.6.3",
+    "@larksuiteoapi/node-sdk": "^1.76.0",
+    "@tencent-connect/qqbot-connector": "^1.2.0",
+    "electron-updater": "^6.8.11",
+    "koishi": "^4.18.11",
+    "qrcode": "^1.5.4"
   }
 }

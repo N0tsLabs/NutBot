@@ -14,10 +14,18 @@ let handle = null;
 
 async function main() {
   const { startHarness } = await import('../harness/server.js');
-  const { createLogger } = await import('../core/logger.js');
+  const { createLogger, initFileLogging } = await import('../core/logger.js');
+  const { join } = await import('node:path');
 
   const logger = createLogger('core', { level: process.env.N0TS_LOG_LEVEL || 'info' });
+  initFileLogging(join(process.env.N0TS_HOME || process.cwd(), 'logs'));
   handle = await startHarness({ home: process.env.N0TS_HOME, logger });
+
+  // 内核里的异步错误也要落盘，否则用户只会看到「它不动了」。
+  process.on('unhandledRejection', (err) => {
+    const error = /** @type {any} */ (err);
+    logger.error('未处理的 Promise 拒绝', { error: error?.message || String(err), stack: error?.stack?.split('\n').slice(0, 4).join(' | ') });
+  });
 
   const send = (message) => {
     try {

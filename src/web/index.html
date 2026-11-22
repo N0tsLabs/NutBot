@@ -11,11 +11,16 @@
       } catch {}
     </script>
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="icon" href="/favicon.png" sizes="64x64" type="image/png" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="apple-touch-icon" href="/icon.png" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-title" content="坚果助手" />
     <link rel="stylesheet" href="/style.css" />
   </head>
   <body>
     <div id="boot" class="boot">
-      <div class="boot-logo">🥜</div>
+      <img class="boot-logo" src="/icon.png" alt="" />
       <p>正在启动坚果助手…</p>
     </div>
 
@@ -25,7 +30,7 @@
 
     <div id="login" class="login hidden">
       <form id="login-form" class="login-card" autocomplete="off">
-        <div class="login-logo">🥜</div>
+        <img class="login-logo" src="/icon.png" alt="" />
         <h1>坚果助手</h1>
         <p class="muted">浏览器访问需要本机访问令牌</p>
         <label>
@@ -40,7 +45,7 @@
     <div id="app" class="shell hidden">
       <aside class="sidebar">
         <div class="brand">
-          <span class="brand-logo">🥜</span>
+          <img class="brand-logo" src="/icon.png" alt="" />
           <div class="brand-text">
             <strong id="brand-name">坚果助手</strong>
             <span id="brand-sub" class="muted small">N0tsBot</span>
@@ -49,6 +54,7 @@
 
         <nav id="nav" class="nav-vertical">
           <button data-route="assistant"><span>◈</span>助手</button>
+        <button data-route="channels"><span>⇄</span>渠道</button>
           <button data-route="devices"><span>⌘</span>设备</button>
           <button data-route="tasks"><span>▤</span>执行记录</button>
           <button data-route="memory"><span>◍</span>记忆</button>
@@ -62,11 +68,13 @@
             <span class="theme-icon" id="theme-icon">☾</span>
             <span id="theme-label">深色</span>
           </button>
-          <div class="device-pill">
-            <span class="dot" id="self-dot"></span>
-            <div>
-              <div id="self-device">本机</div>
-              <div class="muted small" id="self-endpoint"></div>
+          <div class="online-devices" id="online-devices">
+            <div class="online-head">
+              <span>在线设备</span>
+              <button class="online-more" id="online-more" type="button" title="管理设备">设备 ›</button>
+            </div>
+            <div class="online-list" id="online-list">
+              <div class="muted small">检测中…</div>
             </div>
           </div>
           <div class="conn" id="conn"><i></i><span>连接中</span></div>
@@ -82,6 +90,7 @@
           <div id="page-actions" class="row"></div>
         </header>
         <div id="view" class="view"></div>
+        <footer id="app-status" class="app-status"></footer>
       </main>
     </div>
 

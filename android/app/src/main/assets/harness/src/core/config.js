@@ -1,0 +1,208 @@
+/**
+ * 本地文件与配置。
+ *
+ * 只有「这台机器自己的东西」留在本地文件里：harness 身份、共享密钥、设备 ID、
+ * 监听端口、UI 令牌。人格、策略、设备列表、技能、定时任务这些属于「这个 Harness」，
+ * 存在 op log 里跨设备同步 —— 换一台电脑登录同一个 Harness，看到的就是同一个助手。
+ *
+ * 目录（默认是当前软件目录；服务端默认是启动目录）：
+ *   harness.json        身份与密钥（务必不要提交到 Git）
+ *   data/memory.ops.jsonl   共享状态的操作日志（人格/配置/记忆/设备…）
+ *   data/tasks.jsonl        本机任务历史（任务不跨设备复制）
+ *   data/audit.jsonl        本机审计
+ *   data/blobs/             内容寻址附件
+ *   electron/               Chromium 缓存/localStorage（桌面版）
+ *   logs/                   日志
+ */
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { homedir, hostname, networkInterfaces, platform } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { N0tsError } from './errors.js';
+import { randomId, randomToken } from './ids.js';
+import { generateDeviceKeys } from './e2e.js';
+
+export const VERSION = '0.0.1';
+export const DEFAULT_PORT = 17890;
+export const HARNESS_FILE_VERSION = 2;
+
+export function resolveHomeDir(env = process.env) {
+  if (env.N0TS_HOME) return resolve(expandHome(env.N0TS_HOME));
+  // 本地版数据跟着软件目录；服务端版数据跟着启动目录。
+  // 桌面壳会显式传 APP_HOME，命令行/服务端默认使用当前工作目录。
+  return resolve(env.N0TS_APP_DIR || process.cwd());
+}
+
+export function expandHome(input) {
+  if (!input) return input;
+  const home = homedir();
+  if (input === '~') return home;
+  if (input.startsWith('~/') || input.startsWith('~\\')) return join(home, input.slice(2));
+  return input;
+}
+
+/** @param {string} [home] */
+export function n0tsPaths(home = resolveHomeDir()) {
+  const dataDir = join(home, 'data');
+  return {
+    home,
+    dataDir,
+    harness: join(home, 'harness.json'),
+    oplog: join(dataDir, 'memory.ops.jsonl'),
+    snapshot: join(dataDir, 'memory.snapshot.json'),
+    tasks: join(dataDir, 'tasks.jsonl'),
+    audit: join(dataDir, 'audit.jsonl'),
+    links: join(dataDir, 'links.json'),
+    catalog: join(dataDir, 'catalog.json'),
+    /** 服务器模式下的离线任务队列（本机状态，不进 op log）。 */
+    queue: join(dataDir, 'queue.json'),
+    blobsDir: join(dataDir, 'blobs'),
+    /** 聊天里粘贴/拖入的文件落在这里，模型用普通路径就能读。 */
+    uploadsDir: join(dataDir, 'uploads'),
+    logsDir: join(home, 'logs'),
+    /** 人可读的身份镜像（由 op log 派生，见 harness/mirror.js）。 */
+    agentDir: join(home, 'agent'),
+  };
+}
+
+export function ensureDirs(paths) {
+  for (const dir of [paths.home, paths.dataDir, paths.blobsDir, paths.uploadsDir, paths.logsDir, paths.agentDir]) {
+    if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
+  }
+  return paths;
+}
+
+export function readJson(file, fallback = null) {
+  if (!existsSync(file)) return fallback;
+  // Windows 编辑器常写 BOM，JSON.parse 会直接报错。
+  const raw = readFileSync(file, 'utf8').replace(/^\uFEFF/, '');
+  if (!raw.trim()) return fallback;
+  try {
+    return JSON.parse(raw);
+  } catch (err) {
+    throw new N0tsError(`配置文件损坏：${file}（${err.message}）`, {
+      code: 'config_invalid',
+      status: 500,
+      cause: err,
+    });
+  }
+}
+
+export function writeJsonAtomic(file, value) {
+  mkdirSync(dirname(file), { recursive: true });
+  const tmp = `${file}.tmp-${process.pid}`;
+  writeFileSync(tmp, `${JSON.stringify(value, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 });
+  renameSync(tmp, file);
+  return file;
+}
+
+export function platformInfo() {
+  return {
+    platform: platform(),
+    hostname: hostname(),
+    arch: process.arch,
+    node: process.version,
+  };
+}
+
+/** 找一个可被局域网访问的 IPv4，用于配对时告诉对方「我在哪」。 */
+export function primaryAddress() {
+  const interfaces = networkInterfaces();
+  const candidates = [];
+  for (const [name, addresses] of Object.entries(interfaces)) {
+    for (const address of addresses || []) {
+      if (address.family !== 'IPv4' || address.internal) continue;
+      // 跳过虚拟网卡，优先 192.168/10./172.16-31
+      const isPrivate = /^192\.168\./.test(address.address) || /^10\./.test(address.address) || /^172\.(1[6-9]|2\d|3[01])\./.test(address.address);
+      candidates.push({ name, address: address.address, isPrivate });
+    }
+  }
+  candidates.sort((a, b) => Number(b.isPrivate) - Number(a.isPrivate));
+  return candidates[0]?.address || '127.0.0.1';
+}
+
+export function localEndpoint(settings, port = settings?.network?.port || DEFAULT_PORT) {
+  const host = settings?.network?.advertiseHost || primaryAddress();
+  return `http://${host}:${port}`;
+}
+
+/**
+ * 生成一份本机身份文件。`key` 是这个 Harness 的共享密钥，只在配对时以加密方式传输。
+ * @param {{
+ *   name?: string, deviceName?: string, port?: number, host?: string,
+ *   mode?: 'peer' | 'server' | 'client', advertiseHost?: string, publicUrl?: string,
+ *   serverUrl?: string, serverToken?: string, serverName?: string, serverId?: string,
+ *   joinSalt?: string, joinKey?: string,
+ * }} [options]
+ */
+export function createLocalSettings(options = {}) {
+  const info = platformInfo();
+  return {
+    version: HARNESS_FILE_VERSION,
+    /** peer = 局域网直连；server = 中心服务器；client = 连接到服务器 */
+    mode: options.mode || 'peer',
+    harnessId: randomId('hs', 10),
+    key: randomToken(32),
+    /** 设备级 X25519 密钥对：公钥进名册，私钥只留在这个文件里（用于中继端到端加密）。 */
+    deviceKey: generateDeviceKeys(),
+    createdAt: new Date().toISOString(),
+    device: {
+      id: randomId('dev', 10),
+      name: sanitizeDeviceName(options.deviceName || info.hostname || '这台电脑'),
+      platform: info.platform,
+      hostname: info.hostname,
+    },
+    network: {
+      port: Number(options.port) || DEFAULT_PORT,
+      host: options.host || '0.0.0.0',
+      advertiseHost: options.advertiseHost || '',
+    },
+    publicUrl: options.publicUrl || '',
+    serverUrl: options.serverUrl || '',
+    serverToken: options.serverToken || '',
+    serverName: options.serverName || '',
+    serverId: options.serverId || '',
+    joinSalt: options.joinSalt || '',
+    joinKey: options.joinKey || '',
+    uiToken: randomToken(24),
+  };
+}
+
+/** @param {{ home?: string }} [options] */
+export function loadLocalSettings(options = {}) {
+  const home = options.home || resolveHomeDir();
+  const paths = ensureDirs(n0tsPaths(home));
+  const settings = readJson(paths.harness, null);
+  if (!settings) return { settings: null, paths, home };
+  if (!settings.harnessId || !settings.key || !settings.device?.id) {
+    throw new N0tsError(`身份文件不完整：${paths.harness}`, { code: 'identity_invalid', status: 500 });
+  }
+  return { settings: normalizeSettings(settings), paths, home };
+}
+
+export function normalizeSettings(settings) {
+  const merged = {
+    ...settings,
+    version: HARNESS_FILE_VERSION,
+    network: { port: DEFAULT_PORT, host: '0.0.0.0', advertiseHost: '', ...(settings.network || {}) },
+    device: { ...settings.device, name: sanitizeDeviceName(settings.device?.name) },
+  };
+  return merged;
+}
+
+export function saveLocalSettings(settings, options = {}) {
+  const home = options.home || resolveHomeDir();
+  const paths = ensureDirs(n0tsPaths(home));
+  writeJsonAtomic(paths.harness, normalizeSettings(settings));
+  return paths;
+}
+
+export function sanitizeDeviceName(name) {
+  const value = String(name || '').trim().replace(/[^\w\u4e00-\u9fa5 ._-]/g, '');
+  return (value || '未命名设备').slice(0, 64);
+}
+
+/** UI 令牌：Electron 由 preload 注入，浏览器访问时手动输入。 */
+export function resolveUiToken(settings) {
+  if (!settings) return '';
+  return settings.uiToken || settings.uiKey || '';
+}

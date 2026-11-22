@@ -26,6 +26,18 @@ export class ScheduleRunner {
     return this.settings.device.id;
   }
 
+  /**
+   * cron 按用户时区解释，而不是进程所在机器的时区。
+   * 服务器常跑在 UTC 的 VPS 上，否则「每天 09:00」会变成北京时间 17:00。
+   */
+  get timeZone() {
+    try {
+      return this.state?.identity?.()?.timezone || '';
+    } catch {
+      return '';
+    }
+  }
+
   start() {
     if (this.timer) return;
     this.timer = setInterval(() => this.tick(), 15_000);
@@ -79,7 +91,7 @@ export class ScheduleRunner {
       lastStatus: null,
       runs: 0,
       failures: 0,
-      nextRunAt: nextRun(parsed, new Date()).toISOString(),
+      nextRunAt: nextRun(parsed, new Date(), this.timeZone).toISOString(),
     };
 
     this.state.upsertSchedule(schedule);
@@ -93,7 +105,7 @@ export class ScheduleRunner {
     const next = { ...current };
     if (patch.cron !== undefined) {
       next.cron = String(patch.cron).trim();
-      next.nextRunAt = nextRun(parseCron(next.cron), new Date()).toISOString();
+      next.nextRunAt = nextRun(parseCron(next.cron), new Date(), this.timeZone).toISOString();
     }
     for (const key of ['name', 'command', 'prompt', 'cwd', 'skill', 'deviceId']) {
       if (patch[key] !== undefined) next[key] = String(patch[key]);
@@ -105,7 +117,7 @@ export class ScheduleRunner {
     if (patch.timeoutSec !== undefined) next.timeoutSec = Number(patch.timeoutSec) || 0;
     if (patch.enabled !== undefined) {
       next.enabled = Boolean(patch.enabled);
-      if (next.enabled) next.nextRunAt = nextRun(parseCron(next.cron), new Date()).toISOString();
+      if (next.enabled) next.nextRunAt = nextRun(parseCron(next.cron), new Date(), this.timeZone).toISOString();
     }
     this.state.upsertSchedule(next);
     this.audit?.append({ actor, action: 'schedule.update', target: id, detail: patch });
@@ -156,14 +168,14 @@ export class ScheduleRunner {
       if (!schedule.enabled) continue;
       if (schedule.deviceId !== this.deviceId) continue;
       if (!schedule.nextRunAt) {
-        this.state.upsertSchedule({ ...schedule, nextRunAt: nextRun(parseCron(schedule.cron), now).toISOString() });
+        this.state.upsertSchedule({ ...schedule, nextRunAt: nextRun(parseCron(schedule.cron), now, this.timeZone).toISOString() });
         continue;
       }
       if (Date.parse(schedule.nextRunAt) > now.getTime()) continue;
 
       let next;
       try {
-        next = nextRun(parseCron(schedule.cron), now);
+        next = nextRun(parseCron(schedule.cron), now, this.timeZone);
       } catch (err) {
         this.logger?.error?.('定时表达式失效，已停用', { id: schedule.id, error: err.message });
         this.state.upsertSchedule({ ...schedule, enabled: false, lastStatus: 'failed' });

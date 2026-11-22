@@ -5,15 +5,17 @@
  * 是否批准由协调者那边先问用户；设备这里仍然执行自己的策略（黑名单不可绕过）。
  */
 import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, resolve } from 'node:path';
 import { N0tsError } from '../core/errors.js';
 import { compilePolicy, evaluatePolicy } from '../core/policy.js';
-import { createLocalTools } from './tools.js';
+import { assertReadable, createLocalTools } from './tools.js';
 
 const MAX_WRITE_BYTES = 256 * 1024;
 const MAX_OUTPUT = 64 * 1024;
+/** 跨设备复制单文件上限（base64 后约 2.7MB，仍在通道 body 限制内）。 */
+const MAX_COPY_BYTES = 2 * 1024 * 1024;
 
 const SENSITIVE = [
   /(^|[\\/])\.ssh([\\/]|$)/i,
@@ -212,6 +214,65 @@ export function createDeviceTools({ core }) {
       },
       async run(args) {
         return { path: String(args?.path || ''), exists: existsSync(String(args?.path || '')) };
+      },
+    },
+
+    /**
+     * 二进制安全的读取/写入：跨设备复制文件时用，不经过「文本」假设。
+     * 只在本机执行，由协调者（本机或远端）调用。
+     */
+    read_base64: {
+      description: '读取本机一个文件，以 base64 返回（用于跨设备复制二进制文件）。',
+      parameters: {
+        type: 'object',
+        properties: { path: { type: 'string', description: '绝对路径' } },
+        required: ['path'],
+        additionalProperties: false,
+      },
+      async run(args) {
+        const target = assertReadable(String(args?.path || ''));
+        if (!existsSync(target)) throw new N0tsError(`文件不存在：${target}`, { code: 'tool_not_found', status: 404 });
+        const info = statSync(target);
+        if (info.isDirectory()) throw new N0tsError(`这是目录，不是文件：${target}`, { code: 'tool_is_dir', status: 400 });
+        if (info.size > MAX_COPY_BYTES) {
+          throw new N0tsError(
+            `文件超过 ${Math.round(MAX_COPY_BYTES / 1024 / 1024)}MB，暂不支持跨设备复制`,
+            { code: 'file_too_large', status: 400 },
+          );
+        }
+        return { path: target, bytes: info.size, base64: readFileSync(target).toString('base64') };
+      },
+    },
+
+    write_base64: {
+      description: '把 base64 内容写成本机文件（用于接收其它电脑发来的文件）。',
+      parameters: {
+        type: 'object',
+        properties: {
+          path: { type: 'string', description: '绝对路径' },
+          base64: { type: 'string', description: '文件内容的 base64' },
+        },
+        required: ['path', 'base64'],
+        additionalProperties: false,
+      },
+      async run(args) {
+        const target = assertWritable(String(args?.path || ''));
+        const buffer = Buffer.from(String(args?.base64 || ''), 'base64');
+        if (buffer.length > MAX_COPY_BYTES) {
+          throw new N0tsError(
+            `文件超过 ${Math.round(MAX_COPY_BYTES / 1024 / 1024)}MB，暂不支持跨设备复制`,
+            { code: 'file_too_large', status: 400 },
+          );
+        }
+        mkdirSync(dirname(target), { recursive: true });
+        writeFileSync(target, buffer);
+        core?.audit?.append?.({
+          actor: 'local',
+          action: 'device.write_base64',
+          target,
+          detail: { bytes: buffer.length },
+        });
+        return { path: target, bytes: buffer.length };
       },
     },
   };

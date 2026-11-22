@@ -315,7 +315,7 @@ export function normalizeEndpoint(endpoint) {
 /* --------------------------- 已签名 HTTP 客户端 --------------------------- */
 
 /**
- * @param {{ endpoint: string, key: string, deviceId: string, path: string, method?: string, body?: any, timeoutMs?: number, fetchImpl?: typeof fetch, raw?: boolean }} options
+ * @param {{ endpoint: string, key: string, deviceId: string, path: string, method?: string, body?: any, timeoutMs?: number, fetchImpl?: typeof fetch, raw?: any }} options
  */
 export async function peerRequest(options) {
   const method = (options.method || 'POST').toUpperCase();
@@ -333,7 +333,8 @@ export async function peerRequest(options) {
   headers['content-type'] = 'application/json';
   headers.accept = 'application/json';
 
-  const response = await (options.fetchImpl || fetch)(`${endpoint}${options.path}`, {
+  const fetchImpl = /** @type {any} */ (options.fetchImpl || fetch);
+  const response = await fetchImpl(`${endpoint}${options.path}`, {
     method,
     headers,
     body: ['GET', 'HEAD'].includes(method) ? undefined : bodyBuffer,

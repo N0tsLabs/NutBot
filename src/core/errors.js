@@ -2,6 +2,9 @@
  * 统一错误类型：带 HTTP 状态码与机器可读 code，方便 API 与 CLI 复用。
  */
 export class N0tsError extends Error {
+  /** 需要重新配对这类不可恢复错误，客户端据此停止重连 */
+  fatal = false;
+
   /**
    * @param {string} message
    * @param {{ code?: string, status?: number, cause?: unknown }} [options]

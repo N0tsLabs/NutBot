@@ -1,0 +1,511 @@
+/**
+ * Harness 共享状态。
+ *
+ * 「同一个 Harness」在数据上就是：所有设备共享同一份命名空间。
+ * 人格、策略、agent 配置、设备名册、技能、定时任务、MCP、长期记忆，
+ * 全部是同一份 op log 里的 key → 任何设备修改，其它设备按 HLC 合并后立刻可见。
+ *
+ * 命名空间：
+ *   harness/profile      { name, createdAt }
+ *   harness/persona      { name, tone, boundaries, systemPrompt }
+ *   config/policy        { defaultMode, allow[], deny[], ... }
+ *   config/agent         { defaultProfile, profiles{} }
+ *   device/<deviceId>    { id, name, platform, endpoint, addedAt }
+ *   skill/<name>         { name, description, body, executor, devices[] }
+ *   schedule/<id>        { id, name, cron, executor, command, deviceId, enabled, ... }
+ *   mcp/<name>           { name, transport, command, args, url, ... }
+ *   profile/* fact/* journal/*   长期记忆（见 memory/store.js）
+ */
+import { defaultAgentConfig, defaultIdentity, defaultPersona, defaultPolicy, defaultProactive, defaultVoice } from './defaults.js';
+import { badRequest, notFound } from '../core/errors.js';
+
+const RESERVED = ['harness/', 'config/', 'device/', 'skill/', 'schedule/', 'mcp/'];
+
+export class HarnessState {
+  /**
+   * @param {{ memory: any, settings: any, logger?: any }} options
+   */
+  constructor(options) {
+    this.memory = options.memory;
+    this.settings = options.settings;
+    this.logger = options.logger;
+  }
+
+  get deviceId() {
+    return this.settings.device.id;
+  }
+
+  get(key, fallback = null) {
+    const entry = this.memory.get(key);
+    if (!entry || entry.deleted) return fallback;
+    return entry.value ?? fallback;
+  }
+
+  set(key, value) {
+    assertKey(key);
+    return this.memory.write({ key, value, kind: 'mem.set' });
+  }
+
+  remove(key) {
+    return this.memory.remove(key);
+  }
+
+  keys(prefix) {
+    return this.memory
+      .list({ prefix, limit: 1000, includeDeleted: false })
+      .map((entry) => entry.key);
+  }
+
+  /* ------------------------------- 身份 ------------------------------- */
+
+  profile() {
+    return this.get('harness/profile', { name: '坚果', createdAt: this.settings.createdAt });
+  }
+
+  /** 显示名只有一个来源，但两个 key 保持同步，避免「设置里叫豆豆、对话里自称坚果」。 */
+  displayName() {
+    const profile = this.profile();
+    const persona = this.persona();
+    return profile.name || persona.name || '坚果';
+  }
+
+  updateProfile(patch) {
+    const next = { ...this.profile(), ...patch };
+    this.set('harness/profile', next);
+    if (next.name) {
+      const persona = this.persona();
+      if (persona.name !== next.name) this.set('harness/persona', { ...persona, name: next.name });
+    }
+    return next;
+  }
+
+  persona() {
+    return { ...defaultPersona(), ...(this.get('harness/persona', {}) || {}) };
+  }
+
+  updatePersona(patch) {
+    const next = { ...this.persona(), ...patch };
+    this.set('harness/persona', next);
+    if (next.name) {
+      const profile = this.profile();
+      if (profile.name !== next.name) this.set('harness/profile', { ...profile, name: next.name });
+    }
+    return next;
+  }
+
+  /* ------------------------------- 身份 ------------------------------- */
+
+  identity() {
+    return { ...defaultIdentity(), ...(this.get('identity/profile', {}) || {}) };
+  }
+
+  updateIdentity(patch) {
+    const next = { ...this.identity() };
+    if (patch.userName !== undefined) next.userName = String(patch.userName).slice(0, 40);
+    if (patch.assistantName !== undefined) next.assistantName = String(patch.assistantName).slice(0, 40);
+    if (patch.aliases !== undefined && Array.isArray(patch.aliases)) {
+      next.aliases = patch.aliases.map((item) => String(item).slice(0, 40)).slice(0, 10);
+    }
+    if (patch.timezone) next.timezone = String(patch.timezone).slice(0, 64);
+    if (patch.locale) next.locale = String(patch.locale).slice(0, 20);
+    this.set('identity/profile', next);
+    return next;
+  }
+
+  /* ------------------------------ 主动交互 ------------------------------ */
+
+  proactive() {
+    const stored = this.get('proactive/config', {}) || {};
+    const defaults = defaultProactive();
+    return { ...defaults, ...stored, quietHours: { ...defaults.quietHours, ...(stored.quietHours || {}) } };
+  }
+
+  updateProactive(patch) {
+    const next = { ...this.proactive() };
+    if (patch.enabled !== undefined) next.enabled = Boolean(patch.enabled);
+    if (patch.minIntervalMin !== undefined) {
+      next.minIntervalMin = Math.max(15, Math.min(24 * 60, Number(patch.minIntervalMin) || 90));
+    }
+    if (patch.maxPerDay !== undefined) next.maxPerDay = Math.max(1, Math.min(24, Number(patch.maxPerDay) || 4));
+    if (patch.quietHours && typeof patch.quietHours === 'object') {
+      next.quietHours = {
+        start: normalizeClock(patch.quietHours.start, next.quietHours.start),
+        end: normalizeClock(patch.quietHours.end, next.quietHours.end),
+      };
+    }
+    next.updatedAt = new Date().toISOString();
+    this.set('proactive/config', next);
+    return next;
+  }
+
+  /* ------------------------------- 语音 ------------------------------- */
+
+  voice() {
+    return { ...defaultVoice(), ...(this.get('voice/config', {}) || {}) };
+  }
+
+  updateVoice(patch) {
+    const next = { ...this.voice() };
+    if (patch.enabled !== undefined) next.enabled = Boolean(patch.enabled);
+    if (patch.autoSpeak !== undefined) next.autoSpeak = Boolean(patch.autoSpeak);
+    if (patch.wakeWord !== undefined) next.wakeWord = String(patch.wakeWord).slice(0, 20) || '坚果';
+    if (patch.culture !== undefined) next.culture = String(patch.culture).slice(0, 20);
+    if (patch.hotkey !== undefined) next.hotkey = String(patch.hotkey).slice(0, 40) || 'Ctrl+Shift+Space';
+    // 跨平台语音命令：识别（唤醒/听写）与朗读，空字符串表示不用外部命令。
+    if (patch.sttCommand !== undefined) next.sttCommand = String(patch.sttCommand || '').trim().slice(0, 600);
+    if (patch.ttsCommand !== undefined) next.ttsCommand = String(patch.ttsCommand || '').trim().slice(0, 600);
+    if (patch.voiceName !== undefined) next.voiceName = String(patch.voiceName || '').trim().slice(0, 60);
+    if (patch.sttFormat !== undefined) next.sttFormat = patch.sttFormat === 'lines' ? 'lines' : 'json';
+    next.updatedAt = new Date().toISOString();
+    this.set('voice/config', next);
+    return next;
+  }
+
+  /* ------------------------------- 模型 ------------------------------- */
+
+  models() {
+    const stored = this.get('config/models', {}) || {};
+    return {
+      default: stored.default || null,
+      providers: stored.providers || {},
+      updatedAt: stored.updatedAt || null,
+    };
+  }
+
+  setModels(next) {
+    const value = {
+      default: next.default || null,
+      providers: next.providers || {},
+      updatedAt: new Date().toISOString(),
+    };
+    this.set('config/models', value);
+    return value;
+  }
+
+  /* ------------------------------- 配置 ------------------------------- */
+
+  policy() {
+    const stored = this.get('config/policy', {});
+    return { ...defaultPolicy(), ...(stored || {}) };
+  }
+
+  updatePolicy(patch) {
+    const next = { ...this.policy(), ...patch };
+    this.set('config/policy', next);
+    return next;
+  }
+
+  agentConfig() {
+    const stored = this.get('config/agent', {});
+    const defaults = defaultAgentConfig();
+    return {
+      ...defaults,
+      ...(stored || {}),
+      profiles: { ...defaults.profiles, ...((stored || {}).profiles || {}) },
+    };
+  }
+
+  updateAgentConfig(patch) {
+    const next = { ...this.agentConfig(), ...patch };
+    this.set('config/agent', next);
+    return next;
+  }
+
+  /* ------------------------------- 设备 ------------------------------- */
+
+  /** @returns {any[]} */
+  devices() {
+    const items = this.memory
+      .list({ prefix: 'device/', limit: 100 })
+      .map((entry) => entry.value)
+      .filter(Boolean);
+    return items.sort((a, b) => {
+      if (a.id === this.deviceId) return -1;
+      if (b.id === this.deviceId) return 1;
+      return String(a.name).localeCompare(String(b.name));
+    });
+  }
+
+  device(id) {
+    return this.get(`device/${id}`, null);
+  }
+
+  upsertDevice(device) {
+    if (!device?.id) throw badRequest('设备缺少 id');
+    const existing = this.device(device.id) || {};
+    const next = {
+      ...existing,
+      ...device,
+      id: device.id,
+      name: String(device.name || existing.name || '未命名设备').slice(0, 64),
+      addedAt: existing.addedAt || device.addedAt || new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+    this.set(`device/${device.id}`, next);
+    return next;
+  }
+
+  removeDevice(id) {
+    this.remove(`device/${id}`);
+    return true;
+  }
+
+  /* ------------------------------- 技能 ------------------------------- */
+
+  skills() {
+    return this.memory
+      .list({ prefix: 'skill/', limit: 500 })
+      .map((entry) => entry.value)
+      .filter(Boolean)
+      .sort((a, b) => String(a.name).localeCompare(String(b.name)));
+  }
+
+  skill(name) {
+    return this.get(`skill/${name}`, null);
+  }
+
+  upsertSkill(skill) {
+    if (!skill?.name) throw badRequest('技能缺少 name');
+    if (!/^[A-Za-z0-9._-]{1,64}$/.test(skill.name)) throw badRequest('技能名只允许字母、数字、. _ -');
+    const next = {
+      ...skill,
+      name: skill.name,
+      description: String(skill.description || '').slice(0, 200),
+      body: String(skill.body || ''),
+      executor: skill.executor || 'agent',
+      updatedAt: new Date().toISOString(),
+    };
+    this.set(`skill/${skill.name}`, next);
+    return next;
+  }
+
+  removeSkill(name) {
+    if (!this.skill(name)) throw notFound(`技能不存在：${name}`);
+    this.remove(`skill/${name}`);
+    return true;
+  }
+
+  /* ------------------------------- 渠道 ------------------------------- */
+
+  channels() {
+    return this.memory
+      .list({ prefix: 'channel/', limit: 200 })
+      .map((entry) => entry.value)
+      .filter(Boolean)
+      .sort((a, b) => String(a.name).localeCompare(String(b.name)));
+  }
+
+  channel(name) {
+    return this.get(`channel/${name}`, null);
+  }
+
+  /**
+   * 渠道配置。
+   * transport=webhook：通用签名回调，任何网关都能接；
+   * transport=koishi：用 Koishi 适配器直连（qq / onebot / feishu / wecom / telegram）。
+   */
+  upsertChannel(channel) {
+    if (!channel?.name) throw badRequest('渠道缺少 name');
+    if (!/^[A-Za-z0-9._-]{1,32}$/.test(channel.name)) throw badRequest('渠道名只允许字母、数字、. _ -');
+    const transport = channel.transport === 'koishi' ? 'koishi' : 'webhook';
+    const next = {
+      name: channel.name,
+      transport,
+      platform: String(channel.platform || (transport === 'webhook' ? 'webhook' : 'onebot')).slice(0, 32),
+      /** 绑定到哪台设备：空 = 大脑设备；填了 = 只有那台设备连这个 IM。 */
+      deviceId: String(channel.deviceId || '').slice(0, 64),
+      enabled: channel.enabled !== false,
+      description: String(channel.description || '').slice(0, 200),
+      /** webhook：签名密钥；koishi：适配器所需凭据（token/appid 等） */
+      secret: String(channel.secret || '').slice(0, 200),
+      open: channel.open === true,
+      allow: Array.isArray(channel.allow) ? channel.allow.map(String).slice(0, 50) : [],
+      options: channel.options && typeof channel.options === 'object' ? channel.options : {},
+      updatedAt: new Date().toISOString(),
+    };
+    if (transport === 'webhook' && !next.secret) throw badRequest('webhook 渠道需要 secret');
+    this.set(`channel/${channel.name}`, next);
+    return next;
+  }
+
+  removeChannel(name) {
+    if (!this.channel(name)) throw notFound(`渠道不存在：${name}`);
+    this.remove(`channel/${name}`);
+    return true;
+  }
+
+  /* ------------------------------- 定时 ------------------------------- */
+
+  schedules() {
+    return this.memory
+      .list({ prefix: 'schedule/', limit: 500 })
+      .map((entry) => entry.value)
+      .filter(Boolean)
+      .sort((a, b) => String(a.name).localeCompare(String(b.name)));
+  }
+
+  schedule(id) {
+    return this.get(`schedule/${id}`, null);
+  }
+
+  upsertSchedule(schedule) {
+    if (!schedule?.id) throw badRequest('定时任务缺少 id');
+    const next = { ...schedule, updatedAt: new Date().toISOString() };
+    this.set(`schedule/${schedule.id}`, next);
+    return next;
+  }
+
+  removeSchedule(id) {
+    if (!this.schedule(id)) throw notFound(`定时任务不存在：${id}`);
+    this.remove(`schedule/${id}`);
+    return true;
+  }
+
+  /* -------------------------------- MCP -------------------------------- */
+
+  mcpServers() {
+    return this.memory
+      .list({ prefix: 'mcp/', limit: 200 })
+      .map((entry) => entry.value)
+      .filter(Boolean)
+      .sort((a, b) => String(a.name).localeCompare(String(b.name)));
+  }
+
+  mcp(name) {
+    return this.get(`mcp/${name}`, null);
+  }
+
+  upsertMcp(server) {
+    if (!server?.name) throw badRequest('MCP 服务缺少 name');
+    if (!/^[A-Za-z0-9._-]{1,64}$/.test(server.name)) throw badRequest('MCP 服务名只允许字母、数字、. _ -');
+    const next = {
+      name: server.name,
+      transport: server.transport || (server.url ? 'http' : 'stdio'),
+      /** 绑定到哪台设备：空 = 各设备自己连；填了 = 只有那台设备连，别人远程调用。 */
+      deviceId: String(server.deviceId || '').slice(0, 64),
+      description: String(server.description || '').slice(0, 200),
+      enabled: server.enabled !== false,
+      command: server.transport === 'stdio' || (!server.url && server.command) ? String(server.command || '') : '',
+      args: Array.isArray(server.args) ? server.args.map(String).slice(0, 32) : [],
+      env: sanitizeMap(server.env),
+      url: server.url ? String(server.url) : '',
+      headers: sanitizeMap(server.headers),
+      updatedAt: new Date().toISOString(),
+    };
+    if (next.transport === 'stdio' && !next.command) throw badRequest('stdio 类型需要 command');
+    if (next.transport !== 'stdio' && !/^https?:\/\//.test(next.url)) throw badRequest('http/sse 类型需要合法 url');
+    this.set(`mcp/${server.name}`, next);
+    return next;
+  }
+
+  removeMcp(name) {
+    if (!this.mcp(name)) throw notFound(`MCP 服务不存在：${name}`);
+    this.remove(`mcp/${name}`);
+    return true;
+  }
+
+  mcpClientConfig() {
+    const mcpServers = {};
+    for (const server of this.mcpServers()) {
+      if (!server.enabled) continue;
+      mcpServers[server.name] =
+        server.transport === 'stdio'
+          ? { command: server.command, args: server.args, env: server.env }
+          : { url: server.url, headers: server.headers };
+    }
+    return { mcpServers };
+  }
+
+  /* ------------------------------ 组合视图 ------------------------------ */
+
+  /** 注入给 agent 的「我是谁」段落。 */
+  personaPrompt() {
+    const persona = this.persona();
+    const identity = this.identity();
+    const userName = identity.userName ? `用户是「${identity.userName}」` : '用户还没有告诉你该怎么称呼他';
+    const lines = [
+      `你是「${this.displayName()}」，用户的跨设备个人助理。${userName}。`,
+      `语气：${persona.tone}`,
+      `边界：${persona.boundaries}`,
+    ];
+    if (persona.systemPrompt) lines.push(`补充要求：${persona.systemPrompt}`);
+    return lines.join('\n');
+  }
+
+  /** 初始化/补全默认状态。加入已有 Harness 时只在缺失时写，不会覆盖对方的人格。 */
+  ensure() {
+    let changed = 0;
+    if (!this.get('harness/profile')) {
+      this.set('harness/profile', { name: '坚果', createdAt: this.settings.createdAt });
+      changed += 1;
+    }
+    if (!this.get('harness/persona')) {
+      this.set('harness/persona', defaultPersona());
+      changed += 1;
+    }
+    if (!this.get('config/policy')) {
+      this.set('config/policy', defaultPolicy());
+      changed += 1;
+    }
+    if (!this.get('config/agent')) {
+      this.set('config/agent', defaultAgentConfig());
+      changed += 1;
+    }
+    if (!this.get('identity/profile')) {
+      this.set('identity/profile', defaultIdentity());
+      changed += 1;
+    }
+    if (!this.get('proactive/config')) {
+      this.set('proactive/config', defaultProactive());
+      changed += 1;
+    }
+    if (!this.get('voice/config')) {
+      this.set('voice/config', defaultVoice());
+      changed += 1;
+    }
+
+    const self = this.device(this.deviceId);
+    const endpoint = this.settings.endpoint || '';
+    const role = this.settings.mode === 'server' ? 'server' : 'device';
+    if (!self) {
+      this.upsertDevice({
+        id: this.deviceId,
+        name: this.settings.device.name,
+        platform: this.settings.device.platform,
+        endpoint,
+        role,
+        addedAt: new Date().toISOString(),
+      });
+      changed += 1;
+    } else if ((endpoint && self.endpoint !== endpoint) || (self.role && self.role !== role)) {
+      this.upsertDevice({ ...self, endpoint: endpoint || self.endpoint, role });
+      changed += 1;
+    }
+    return changed;
+  }
+}
+
+function assertKey(key) {
+  if (typeof key !== 'string' || !key) throw badRequest('key 不能为空');
+  if (key.length > 200) throw badRequest('key 过长');
+  if (RESERVED.some((prefix) => key === prefix.slice(0, -1))) throw badRequest('key 非法');
+}
+
+function sanitizeMap(input) {
+  if (!input || typeof input !== 'object') return {};
+  const out = {};
+  for (const [key, value] of Object.entries(input).slice(0, 32)) {
+    if (!/^[A-Za-z_][A-Za-z0-9_-]*$/.test(key)) continue;
+    out[key] = String(value).slice(0, 4096);
+  }
+  return out;
+}
+
+function normalizeClock(value, fallback) {
+  const match = /^(\d{1,2}):(\d{2})$/.exec(String(value || ''));
+  if (!match) return fallback;
+  const hour = Number(match[1]);
+  const minute = Number(match[2]);
+  if (hour > 23 || minute > 59) return fallback;
+  return `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`;
+}

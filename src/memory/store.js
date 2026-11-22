@@ -221,6 +221,10 @@ function stableValue(value) {
 }
 
 function oneLine(value) {
-  const text = typeof value === 'string' ? value : JSON.stringify(value);
-  return text.replace(/\s+/g, ' ').slice(0, 300);
+  const text = value && typeof value === 'object' && typeof value.text === 'string'
+    ? value.text
+    : typeof value === 'string'
+      ? value
+      : JSON.stringify(value);
+  return String(text).replace(/\s+/g, ' ').slice(0, 300);
 }

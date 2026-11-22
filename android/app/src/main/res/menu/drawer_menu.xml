@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<menu xmlns:android="http://schemas.android.com/apk/res/android">
+    <group android:checkableBehavior="single">
+        <item
+            android:id="@+id/tab_chat"
+            android:icon="@drawable/ic_chat"
+            android:title="聊天" />
+        <item
+            android:id="@+id/tab_devices"
+            android:icon="@drawable/ic_devices"
+            android:title="设备" />
+        <item
+            android:id="@+id/tab_tasks"
+            android:icon="@android:drawable/ic_menu_recent_history"
+            android:title="执行记录" />
+        <item
+            android:id="@+id/tab_settings"
+            android:icon="@drawable/ic_settings"
+            android:title="设置" />
+    </group>
+</menu>

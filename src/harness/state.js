@@ -62,9 +62,20 @@ export class HarnessState {
     return this.get('harness/profile', { name: '坚果', createdAt: this.settings.createdAt });
   }
 
+  /** 显示名只有一个来源，但两个 key 保持同步，避免「设置里叫豆豆、对话里自称坚果」。 */
+  displayName() {
+    const profile = this.profile();
+    const persona = this.persona();
+    return profile.name || persona.name || '坚果';
+  }
+
   updateProfile(patch) {
     const next = { ...this.profile(), ...patch };
     this.set('harness/profile', next);
+    if (next.name) {
+      const persona = this.persona();
+      if (persona.name !== next.name) this.set('harness/persona', { ...persona, name: next.name });
+    }
     return next;
   }
 
@@ -75,6 +86,10 @@ export class HarnessState {
   updatePersona(patch) {
     const next = { ...this.persona(), ...patch };
     this.set('harness/persona', next);
+    if (next.name) {
+      const profile = this.profile();
+      if (profile.name !== next.name) this.set('harness/profile', { ...profile, name: next.name });
+    }
     return next;
   }
 
@@ -136,6 +151,11 @@ export class HarnessState {
     if (patch.wakeWord !== undefined) next.wakeWord = String(patch.wakeWord).slice(0, 20) || '坚果';
     if (patch.culture !== undefined) next.culture = String(patch.culture).slice(0, 20);
     if (patch.hotkey !== undefined) next.hotkey = String(patch.hotkey).slice(0, 40) || 'Ctrl+Shift+Space';
+    // 跨平台语音命令：识别（唤醒/听写）与朗读，空字符串表示不用外部命令。
+    if (patch.sttCommand !== undefined) next.sttCommand = String(patch.sttCommand || '').trim().slice(0, 600);
+    if (patch.ttsCommand !== undefined) next.ttsCommand = String(patch.ttsCommand || '').trim().slice(0, 600);
+    if (patch.voiceName !== undefined) next.voiceName = String(patch.voiceName || '').trim().slice(0, 60);
+    if (patch.sttFormat !== undefined) next.sttFormat = patch.sttFormat === 'lines' ? 'lines' : 'json';
     next.updatedAt = new Date().toISOString();
     this.set('voice/config', next);
     return next;
@@ -265,6 +285,55 @@ export class HarnessState {
     return true;
   }
 
+  /* ------------------------------- 渠道 ------------------------------- */
+
+  channels() {
+    return this.memory
+      .list({ prefix: 'channel/', limit: 200 })
+      .map((entry) => entry.value)
+      .filter(Boolean)
+      .sort((a, b) => String(a.name).localeCompare(String(b.name)));
+  }
+
+  channel(name) {
+    return this.get(`channel/${name}`, null);
+  }
+
+  /**
+   * 渠道配置。
+   * transport=webhook：通用签名回调，任何网关都能接；
+   * transport=koishi：用 Koishi 适配器直连（qq / onebot / feishu / wecom / telegram）。
+   */
+  upsertChannel(channel) {
+    if (!channel?.name) throw badRequest('渠道缺少 name');
+    if (!/^[A-Za-z0-9._-]{1,32}$/.test(channel.name)) throw badRequest('渠道名只允许字母、数字、. _ -');
+    const transport = channel.transport === 'koishi' ? 'koishi' : 'webhook';
+    const next = {
+      name: channel.name,
+      transport,
+      platform: String(channel.platform || (transport === 'webhook' ? 'webhook' : 'onebot')).slice(0, 32),
+      /** 绑定到哪台设备：空 = 大脑设备；填了 = 只有那台设备连这个 IM。 */
+      deviceId: String(channel.deviceId || '').slice(0, 64),
+      enabled: channel.enabled !== false,
+      description: String(channel.description || '').slice(0, 200),
+      /** webhook：签名密钥；koishi：适配器所需凭据（token/appid 等） */
+      secret: String(channel.secret || '').slice(0, 200),
+      open: channel.open === true,
+      allow: Array.isArray(channel.allow) ? channel.allow.map(String).slice(0, 50) : [],
+      options: channel.options && typeof channel.options === 'object' ? channel.options : {},
+      updatedAt: new Date().toISOString(),
+    };
+    if (transport === 'webhook' && !next.secret) throw badRequest('webhook 渠道需要 secret');
+    this.set(`channel/${channel.name}`, next);
+    return next;
+  }
+
+  removeChannel(name) {
+    if (!this.channel(name)) throw notFound(`渠道不存在：${name}`);
+    this.remove(`channel/${name}`);
+    return true;
+  }
+
   /* ------------------------------- 定时 ------------------------------- */
 
   schedules() {
@@ -312,6 +381,8 @@ export class HarnessState {
     const next = {
       name: server.name,
       transport: server.transport || (server.url ? 'http' : 'stdio'),
+      /** 绑定到哪台设备：空 = 各设备自己连；填了 = 只有那台设备连，别人远程调用。 */
+      deviceId: String(server.deviceId || '').slice(0, 64),
       description: String(server.description || '').slice(0, 200),
       enabled: server.enabled !== false,
       command: server.transport === 'stdio' || (!server.url && server.command) ? String(server.command || '') : '',
@@ -350,11 +421,10 @@ export class HarnessState {
   /** 注入给 agent 的「我是谁」段落。 */
   personaPrompt() {
     const persona = this.persona();
-    const profile = this.profile();
     const identity = this.identity();
     const userName = identity.userName ? `用户是「${identity.userName}」` : '用户还没有告诉你该怎么称呼他';
     const lines = [
-      `你是「${profile.name || persona.name}」，用户的跨设备个人助理。${userName}。`,
+      `你是「${this.displayName()}」，用户的跨设备个人助理。${userName}。`,
       `语气：${persona.tone}`,
       `边界：${persona.boundaries}`,
     ];

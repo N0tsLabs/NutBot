@@ -45,15 +45,17 @@ export function killTree(child, signal = 'SIGTERM') {
  */
 export function spawnCommand(options) {
   return new Promise((resolve) => {
+    /** @type {import('node:child_process').ChildProcessWithoutNullStreams} */
     let child;
     const args = options.args || [];
+    /** @type {import('node:child_process').SpawnOptions} */
     const spawnOptions = {
       cwd: options.cwd,
       env: { ...process.env, ...(options.env || {}) },
       shell: Boolean(options.shell),
       windowsHide: true,
       detached: !isWindows(),
-      stdio: ['ignore', 'pipe', 'pipe'],
+      stdio: /** @type {any} */ (['ignore', 'pipe', 'pipe']),
     };
 
     try {
@@ -77,6 +79,7 @@ export function spawnCommand(options) {
       resolve(payload);
     };
 
+    /** @type {Map<'stdout'|'stderr', ReturnType<typeof createStreamDecoder>>} */
     const decoders = new Map([
       ['stdout', createStreamDecoder()],
       ['stderr', createStreamDecoder()],
@@ -91,21 +94,22 @@ export function spawnCommand(options) {
       timer.unref?.();
     }
 
-    child.stdout?.on('data', (chunk) => {
+    child.stdout.on('data', (chunk) => {
       const text = decoders.get('stdout').write(chunk);
       if (text) options.onData?.('stdout', text);
     });
-    child.stderr?.on('data', (chunk) => {
+    child.stderr.on('data', (chunk) => {
       const text = decoders.get('stderr').write(chunk);
       if (text) options.onData?.('stderr', text);
     });
 
     child.on('error', (err) => {
+      const code = /** @type {NodeJS.ErrnoException} */ (err).code;
       finish({
         exitCode: null,
         signal: null,
         error:
-          err.code === 'ENOENT'
+          code === 'ENOENT'
             ? `找不到命令：${options.command}（请检查是否安装，或在 node.json 里改成绝对路径）`
             : `进程错误：${err.message}`,
         spawnError: err,

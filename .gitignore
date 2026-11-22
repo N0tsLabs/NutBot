@@ -14,3 +14,12 @@ Thumbs.db
 .edge-profile/
 release/
 coverage/
+release-backups/
+.audit-home/
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+android/captures/
+*.apk
+*.aab

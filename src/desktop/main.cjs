@@ -7,8 +7,8 @@
  */
 const { app, BrowserWindow, Menu, Notification, Tray, dialog, ipcMain, nativeImage, shell, utilityProcess } = require('electron');
 const { cpSync, existsSync, mkdirSync } = require('node:fs');
-const { homedir } = require('node:os');
 const { dirname, join, resolve } = require('node:path');
+const { createUpdater } = require('./updater.cjs');
 
 const APP_ROOT = join(__dirname, '..', '..');
 const ASSETS = join(APP_ROOT, 'assets');
@@ -22,9 +22,12 @@ const isDev = process.argv.includes('--dev');
  */
 function resolveAppHome() {
   if (process.env.N0TS_HOME) return resolve(process.env.N0TS_HOME);
+  // 便携版：数据跟着 exe 走（U 盘场景），这是它和安装版唯一的区别。
   if (process.env.PORTABLE_EXECUTABLE_DIR) return resolve(process.env.PORTABLE_EXECUTABLE_DIR);
   if (process.env.PORTABLE_EXECUTABLE_FILE) return dirname(resolve(process.env.PORTABLE_EXECUTABLE_FILE));
-  return app.isPackaged ? dirname(process.execPath) : APP_ROOT;
+  // 安装版/解压版：数据放到用户目录，重装或覆盖升级不会把数据一起删掉。
+  if (app.isPackaged) return join(app.getPath('appData'), 'N0tsBot');
+  return APP_ROOT;
 }
 
 const APP_HOME = resolveAppHome();
@@ -35,6 +38,28 @@ for (const dir of [APP_HOME, join(APP_HOME, 'electron'), join(APP_HOME, 'logs'),
     /* 目录不可写时由启动阶段的错误提示处理 */
   }
 }
+
+/**
+ * 老版本把数据放在 exe 旁边；新版安装版放到 %APPDATA%\N0tsBot。
+ * 第一次启动新版时把旧数据搬过来，避免「升级后助手失忆」。
+ */
+function migrateLegacyHome() {
+  if (!app.isPackaged) return;
+  if (process.env.N0TS_HOME) return;
+  if (process.env.PORTABLE_EXECUTABLE_DIR || process.env.PORTABLE_EXECUTABLE_FILE) return;
+  const legacy = dirname(process.execPath);
+  if (legacy === APP_HOME) return;
+  if (existsSync(join(APP_HOME, 'harness.json'))) return;
+  if (!existsSync(join(legacy, 'harness.json'))) return;
+  try {
+    for (const name of ['harness.json', 'data', 'agent']) {
+      if (existsSync(join(legacy, name))) cpSync(join(legacy, name), join(APP_HOME, name), { recursive: true });
+    }
+  } catch {
+    /* 迁移失败就按全新使用，不阻塞启动 */
+  }
+}
+migrateLegacyHome();
 // Chromium 的缓存、localStorage、Cookie 也放进软件目录，避免污染 %APPDATA%。
 try {
   app.setPath('userData', join(APP_HOME, 'electron'));
@@ -49,12 +74,14 @@ let mainWindow = null;
 let tray = null;
 let coreProcess = null;
 let coreInfo = null;
+/** @type {any} */
 let logger = console;
 let quitting = false;
 let pairLink = null;
+let updater = null;
 
-// 中文产品名统一为「坚果助手」；N0tsBot 只保留在包名、仓库、appId 等英文标识里。
-app.setName('坚果助手');
+// 中文产品名统一为「坚果助手」，英文名 NutBot；N0ts 是作者/组织名。
+app.setName('NutBot');
 // 桌面应用不需要默认的 File/Edit/View/Window 菜单栏。
 Menu.setApplicationMenu(null);
 app.disableHardwareAcceleration();
@@ -87,42 +114,30 @@ if (!gotLock) {
 
 async function bootstrap() {
   app.setAppUserModelId('com.n0ts.bot');
-  await migrateLegacyData();
 
-  const { createLogger } = await import('../core/logger.js');
+  const { createLogger, initFileLogging } = await import('../core/logger.js');
   logger = createLogger('desktop');
+  initFileLogging(join(APP_HOME, 'logs'));
   const home = APP_HOME;
 
   coreInfo = await startCore(home);
   createWindow();
   createTray();
   wireIpc();
+  updater = createUpdater({
+    send: (state) => {
+      if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('update-status', state);
+    },
+  });
+  setTimeout(() => {
+    updater?.check().catch(() => {});
+  }, 8000).unref?.();
 
   if (pairLink) deliverPairLink(pairLink);
 }
 
-async function migrateLegacyData() {
-  if (process.env.N0TS_HOME || process.env.N0TS_NO_MIGRATE === '1') return;
-  const legacy = join(homedir(), '.n0ts');
-  if (existsSync(join(APP_HOME, 'harness.json')) || !existsSync(join(legacy, 'harness.json'))) return;
-  try {
-    const choice = dialog.showMessageBoxSync({
-      type: 'question',
-      buttons: ['迁移到软件目录', '跳过'],
-      defaultId: 0,
-      cancelId: 1,
-      title: '发现旧版数据',
-      message: '检测到旧版数据在用户资料目录',
-      detail: `旧数据：${legacy}\n新位置：${APP_HOME}\n\n迁移后，整个软件目录可以直接复制到其它电脑。`,
-    });
-    if (choice !== 0) return;
-    cpSync(legacy, APP_HOME, { recursive: true, force: false, errorOnExist: false });
-  } catch (err) {
-    logger.error('旧数据迁移失败', { error: err.message });
-  }
-}
-
-function startCore(home) {  coreProcess = utilityProcess.fork(join(__dirname, 'core-service.cjs'), [], {
+function startCore(home) {
+  coreProcess = utilityProcess.fork(join(__dirname, 'core-service.cjs'), [], {
     env: { ...process.env, N0TS_HOME: home },
     stdio: 'inherit',
     serviceName: 'N0tsBot Core',
@@ -197,7 +212,7 @@ function createWindow() {
     minWidth: 960,
     minHeight: 640,
     backgroundColor: '#0b0d12',
-    title: '坚果助手',
+    title: 'NutBot · 坚果助手',
     icon: iconPath(),
     show: false,
     autoHideMenuBar: true,
@@ -227,7 +242,7 @@ function createWindow() {
 function createTray() {
   const trayIcon = iconPath(32);
   tray = new Tray(trayIcon ? nativeImage.createFromPath(trayIcon) : nativeImage.createEmpty());
-  tray.setToolTip('坚果助手');
+  tray.setToolTip('NutBot · 坚果助手');
   refreshTrayMenu();
   tray.on('click', () => showWindow());
 }
@@ -287,6 +302,14 @@ function wireIpc() {
   ipcMain.handle('n0ts:get-auto-launch', () => app.getLoginItemSettings().openAtLogin);
   ipcMain.handle('n0ts:open-path', (_event, target) => shell.openPath(String(target || APP_HOME)));
   ipcMain.handle('n0ts:version', () => app.getVersion());
+  ipcMain.handle('n0ts:update-status', () => updater?.status() || {
+    status: 'idle',
+    currentVersion: app.getVersion(),
+    mode: process.env.PORTABLE_EXECUTABLE_DIR || process.env.PORTABLE_EXECUTABLE_FILE ? 'portable' : 'installer',
+  });
+  ipcMain.handle('n0ts:update-check', () => updater?.check());
+  ipcMain.handle('n0ts:update-download', () => updater?.download());
+  ipcMain.handle('n0ts:update-install', () => updater?.install());
 }
 
 function deliverPairLink(link) {
@@ -335,5 +358,11 @@ app.on('before-quit', async (event) => {
 app.on('window-all-closed', () => {});
 
 process.on('uncaughtException', (err) => {
-  logger?.error?.('未捕获异常', { error: err.message });
+  const error = /** @type {any} */ (err);
+  logger?.error?.('未捕获异常', { error: error?.message, stack: error?.stack?.split('\n').slice(0, 5).join(' | ') });
+});
+
+process.on('unhandledRejection', (err) => {
+  const error = /** @type {any} */ (err);
+  logger?.error?.('未处理的 Promise 拒绝', { error: error?.message || String(err), stack: error?.stack?.split('\n').slice(0, 5).join(' | ') });
 });

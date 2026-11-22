@@ -2,29 +2,26 @@
  * 从一轮对话里抽取长期记忆。
  *
  * 只抽取「关于用户、长期有效」的事实；一次性任务不记。
- * 写入 fact/*，后续回合通过 memory.prompt() 注入上下文。
- * 抽取失败绝不影响对话本身。
+ * 写入结构化 fact（key = fact/<slot>），同一个 slot 再次写入就是覆盖，
+ * 因此「喜欢简洁」和「偏好简洁」不会并存。抽取失败绝不影响对话本身。
  */
-import { randomId } from '../core/ids.js';
 import { resolveDefaultModel } from './models.js';
+import { FACT_PREFIX, clamp01, factKey, normalizeFact, normalizeText } from '../memory/facts.js';
 
 const SYSTEM = `你是记忆整理器。从一轮对话中提取关于用户的、长期有效的信息。
 只输出一个 JSON 对象，格式：
-{"facts":["..."],"profile":{"work":"","interests":[],"hobbies":[],"goals":[],"city":"","preferences":[],"routines":[],"important_people":[]}}
+{"facts":[{"text":"用户偏好先给结论","slot":"preference.conclusion_first","kind":"preference","confidence":0.8,"keywords":["简洁","一句话","总结","结论"]}],"profile":{"work":"","interests":[],"hobbies":[],"goals":[],"city":"","preferences":[],"routines":[],"important_people":[]}}
 规则：
 - facts 只记用户明确说出的长期事实、偏好、承诺；不记一次性任务、临时状态、助手的推测；
+- text 是一条完整、可独立读懂的中文陈述，不超过 80 字；
+- slot 是这个事实的「槽位」，用小写英文和点，例如 preference.conclusion_first、work.company、routine.sleep、person.wife；同一主题必须复用同一个 slot，这样新值会覆盖旧值；
+- keywords 是 2-4 个用户以后可能说到的同义词/相关词，用来在换一种说法时也能想起来（例如「摄影」配「拍照、相机、照片」）；
+- kind 取 fact / preference / relation / commitment 之一；confidence 是 0 到 1 的数字；
 - profile 只填用户明确说过的内容，没提到就省略该字段，不要猜；
 - work/city 用简短字符串；interests/hobbies/goals/preferences/routines/important_people 用字符串数组；
-- 每条不超过 80 个汉字；
 - facts 最多 5 条；没有就输出 {"facts":[],"profile":{}}。`;
 
 const PROFILE_KEYS = ['work', 'interests', 'hobbies', 'goals', 'city', 'preferences', 'routines', 'important_people'];
-
-function normalize(text) {
-  return String(text || '')
-    .toLowerCase()
-    .replace(/[\s，。！？、,.!?;；:："'“”‘’（）()]/g, '');
-}
 
 function parseJson(text) {
   const raw = String(text || '');
@@ -38,12 +35,31 @@ function parseJson(text) {
   }
 }
 
+/** 兼容两种写法：字符串数组（旧）与对象数组（新）。 */
 function parseFacts(text) {
   const data = parseJson(text);
-  return (Array.isArray(data?.facts) ? data.facts : [])
-    .map((item) => String(item || '').trim())
-    .filter((item) => item.length >= 2 && item.length <= 120)
-    .slice(0, 5);
+  const raw = Array.isArray(data?.facts) ? data.facts : [];
+  const out = [];
+  for (const item of raw.slice(0, 5)) {
+    if (typeof item === 'string') {
+      const value = item.trim();
+      if (value.length >= 2 && value.length <= 120) out.push({ text: value });
+      continue;
+    }
+    if (!item || typeof item !== 'object') continue;
+    const value = String(item.text ?? '').trim();
+    if (value.length < 2 || value.length > 120) continue;
+    out.push({
+      text: value,
+      slot: typeof item.slot === 'string' ? item.slot : '',
+      kind: typeof item.kind === 'string' ? item.kind : 'fact',
+      confidence: item.confidence === undefined ? 0.6 : clamp01(item.confidence),
+      keywords: Array.isArray(item.keywords)
+        ? item.keywords.map((word) => String(word || '').trim()).filter((word) => word.length >= 1 && word.length <= 20).slice(0, 8)
+        : [],
+    });
+  }
+  return out;
 }
 
 function parseProfile(text) {
@@ -75,6 +91,17 @@ export class MemoryExtractor {
     if (!userText || !assistantText) return [];
 
     const { provider, conf, model } = await resolveDefaultModel(this.core);
+    const memory = this.core.memory || this.core.state.memory;
+
+    // 把已有的槽位喂给模型：同一个主题必须复用同一个 slot，否则「喜欢简洁」和
+    // 「偏好简洁」会落到两个 key 上，覆盖就失效了。
+    const knownSlots = [...new Set(
+      memory
+        .list({ prefix: FACT_PREFIX, limit: 200 })
+        .map((entry) => normalizeFact(entry.value).slot || String(entry.key).slice(FACT_PREFIX.length))
+        .filter(Boolean),
+    )].slice(0, 60);
+
     const reply = await this.chatFn({
       provider,
       apiKey: conf.apiKey,
@@ -83,7 +110,14 @@ export class MemoryExtractor {
       messages: [
         {
           role: 'user',
-          content: `用户说：${userText.slice(0, 4000)}\n\n助手回答：${assistantText.slice(0, 4000)}\n\n提取长期记忆。`,
+          content: [
+            `用户说：${userText.slice(0, 4000)}`,
+            '',
+            `助手回答：${assistantText.slice(0, 4000)}`,
+            '',
+            knownSlots.length ? `已经有这些槽位，同一主题请直接复用：${knownSlots.join('、')}` : '还没有任何槽位。',
+            '提取长期记忆。',
+          ].join('\n'),
         },
       ],
       system: SYSTEM,
@@ -96,23 +130,39 @@ export class MemoryExtractor {
     if (!facts.length && !Object.keys(profile).length) return [];
 
     const existing = new Set(
-      this.core.state.memory
-        .list({ prefix: 'fact/', limit: 500 })
-        .map((entry) => normalize(entry.value))
+      memory
+        .list({ prefix: FACT_PREFIX, limit: 500 })
+        .map((entry) => normalizeText(normalizeFact(entry.value).text))
         .filter(Boolean),
     );
+    const now = new Date().toISOString();
     const saved = [];
     for (const fact of facts) {
-      const key = normalize(fact);
-      if (!key || existing.has(key)) continue;
-      existing.add(key);
-      this.core.state.set(`fact/${randomId('f', 10)}`, fact);
-      saved.push({ text: fact, runId });
+      const key = factKey(fact.slot, fact.text);
+      const normalized = normalizeText(fact.text);
+      if (!normalized || existing.has(normalized)) continue;
+      existing.add(normalized);
+      // 同一个 slot = 同一个 key：新值走 LWW 覆盖旧值，不会并存。
+      memory.write({
+        key,
+        value: {
+          text: fact.text,
+          slot: key.slice(FACT_PREFIX.length),
+          kind: fact.kind || 'fact',
+          confidence: fact.confidence ?? 0.6,
+          validFrom: now,
+          validTo: null,
+          source: runId || 'chat',
+          pinned: false,
+          keywords: fact.keywords || [],
+        },
+      });
+      saved.push({ text: fact.text, key, runId });
     }
 
     let profileSaved = 0;
     const knownProfile = new Map(
-      this.core.state.memory.list({ prefix: 'profile/', limit: 50 }).map((entry) => [entry.key, entry.value]),
+      memory.list({ prefix: 'profile/', limit: 50 }).map((entry) => [entry.key, entry.value]),
     );
     for (const [name, value] of Object.entries(profile)) {
       const key = `profile/${name}`;
@@ -128,7 +178,7 @@ export class MemoryExtractor {
         next = [...merged].join('、');
       }
       if (knownProfile.get(key) === next) continue;
-      this.core.state.set(key, next);
+      memory.write({ key, value: next });
       profileSaved += 1;
     }
     if (saved.length || profileSaved) this.core.kick();

@@ -1,0 +1,145 @@
+/**
+ * 同步状态的默认值。
+ *
+ * 这些默认值不属于「本机配置」，而是「这个 Harness 的样子」：
+ * 人格、执行策略、agent 配置。它们会被写进 op log，在所有设备间同步。
+ * 所以代码里只放「第一次创建时的初值」，之后以日志里的最新值为准。
+ */
+
+export function defaultPersona() {
+  return {
+    /** 助手对外显示的名字 */
+    name: '坚果',
+    /** 一句话人格 */
+    tone: '简洁、直接，先说结论再给理由',
+    /** 行为边界 */
+    boundaries: '不替用户做不可逆的决定；不确定时先问；执行有副作用的操作前说明影响',
+    /** 追加到 agent 提示词末尾的自定义内容 */
+    systemPrompt: '',
+  };
+}
+
+export function defaultPolicy() {
+  return {
+    defaultMode: 'allowlist',
+    onMiss: 'ask',
+    maxRuntimeSec: 900,
+    allowedExecutors: ['shell', 'agent', 'noop'],
+    allow: [
+      '^git\\s',
+      '^npm\\s',
+      '^pnpm\\s',
+      '^node\\s',
+      '^python3?\\s',
+      '^(dir|ls|pwd|whoami|hostname|echo)\\b',
+      '^(cat|type|head|tail)\\b',
+    ],
+    deny: [
+      '(^|\\s)rm\\s+-[a-z]*[rf][a-z]*\\s+/(\\s|$)',
+      '^(del|rmdir)\\s+[a-z]:\\\\\\s*$',
+      '^(format|mkfs|diskpart)\\b',
+      '^(shutdown|reboot|halt)\\b',
+      'dd\\s+if=',
+      ':\\(\\)\\s*\\{',
+      'curl[^|]*\\|\\s*(ba)?sh',
+    ],
+  };
+}
+
+export function defaultAgentConfig() {
+  return {
+    defaultProfile: 'claude',
+    profiles: {
+      claude: ['claude', '-p', '{prompt}'],
+      codex: ['codex', 'exec', '{prompt}'],
+      dsh: ['dsh', 'run', '{prompt}'],
+    },
+  };
+}
+
+export function defaultSyncConfig() {
+  return {
+    /** 同步轮询间隔（秒） */
+    intervalSec: 12,
+    /** 单次增量上限 */
+    batchSize: 200,
+    /** 请求超时（毫秒） */
+    timeoutMs: 8000,
+  };
+}
+
+export function defaultExecutionConfig() {
+  return {
+    maxConcurrent: 3,
+    maxOutputBytes: 262_144,
+    shellTimeoutSec: 900,
+  };
+}
+
+/** 用户身份：怎么称呼你、你的时区。和人格一样属于“这个 Harness 是谁”。 */
+export function defaultIdentity() {
+  return {
+    userName: '',
+    aliases: [],
+    timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
+    locale: 'zh-CN',
+  };
+}
+
+/**
+ * 主动交互配置。
+ * 默认开启，但永远可以被用户一键关掉——这是“不被骚扰”的底线。
+ */
+export function defaultProactive() {
+  return {
+    enabled: true,
+    quietHours: { start: '23:00', end: '08:00' },
+    minIntervalMin: 90,
+    maxPerDay: 4,
+    updatedAt: null,
+  };
+}
+
+/** 语音配置：默认关闭，打开后常驻监听唤醒词。 */
+export function defaultVoice() {
+  return {
+    enabled: false,
+    wakeWord: '坚果',
+    autoSpeak: true,
+    culture: 'zh-CN',
+    hotkey: 'Ctrl+Shift+Space',
+    /** sttCommand 的输出格式：json = 我们的协议；lines = 每行一句话 */
+    sttFormat: 'json',
+    /** 可选：外部识别命令（按行输出 JSON），跨平台接 sherpa-onnx / whisper.cpp */
+    sttCommand: '',
+    /** 可选：外部朗读命令（文本从 stdin 进），跨平台接 piper 等 */
+    ttsCommand: '',
+    /** macOS `say -v <name>` 用的音色名 */
+    voiceName: '',
+    updatedAt: null,
+  };
+}
+
+/** 首次引导里的性格模板。 */
+export const PERSONA_PRESETS = {
+  concise: {
+    label: '简洁直接',
+    tone: '简洁、直接，先给结论再给理由',
+    boundaries: '不替用户做不可逆的决定；不确定时先问；执行有副作用的操作前说明影响',
+  },
+  warm: {
+    label: '温和陪伴',
+    tone: '温和、耐心，像熟悉的朋友一样说话',
+    boundaries: '先理解再建议；不评判；不强行安慰',
+  },
+  professional: {
+    label: '专业严谨',
+    tone: '专业、严谨，给依据、边界和下一步',
+    boundaries: '区分事实与推测；不确定就明确说不确定',
+  },
+  witty: {
+    label: '幽默一点',
+    tone: '轻松、有幽默感，但不过度',
+    boundaries: '玩笑适可而止；正事不含糊',
+  },
+};

@@ -37,7 +37,7 @@ export const TASK_STATUSES = [
 
 export class TaskService {
   /**
-   * @param {{ file: string, settings: any, state: any, logger?: any, audit?: any, runTask: Function }} options
+   * @param {{ file: string, settings: any, state: any, logger?: any, audit?: any, runTask: Function, maxConcurrent?: number }} options
    */
   constructor(options) {
     this.file = options.file;
@@ -110,7 +110,7 @@ export class TaskService {
   }
 
   /**
-   * @param {{ executor?: string, command?: string, prompt?: string, cwd?: string, timeoutSec?: number, title?: string, skill?: string, env?: Record<string,string>, approval?: boolean, deviceId?: string }} input
+   * @param {{ executor?: string, command?: string, prompt?: string, cwd?: string, timeoutSec?: number, title?: string, skill?: string, env?: Record<string,string>, approval?: boolean, deviceId?: string, scheduleId?: string }} input
    * @param {string} actor
    */
   create(input, actor = 'local') {

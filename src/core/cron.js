@@ -11,6 +11,7 @@
  * 已知取舍：DST 切换那一小时按本地时间顺延，不做「跳过/重复」的复杂处理。
  */
 import { badRequest } from './errors.js';
+import { isValidTimeZone, zoneParts, zonedTimeToUtc } from './timezone.js';
 
 const MONTH_NAMES = {
   jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6,
@@ -122,14 +123,29 @@ export function parseCron(expression) {
 
 /**
  * 计算下一次触发时间（严格大于 from）。
+ *
+ * 传入 timeZone 时按「该时区的墙钟」匹配：cron 里的 09:00 就是用户当地 09:00，
+ * 与服务器所在时区无关（VPS 常年是 UTC）。
+ *
  * @param {string | ReturnType<typeof parseCron>} expression
  * @param {Date} [from]
+ * @param {string} [timeZone] IANA 时区，例如 Asia/Shanghai
  * @returns {Date | null}
  */
-export function nextRun(expression, from = new Date()) {
+export function nextRun(expression, from = new Date(), timeZone = '') {
   const cron = typeof expression === 'string' ? parseCron(expression) : expression;
   if (cron.every) return new Date(from.getTime() + cron.every);
+  if (!isValidTimeZone(timeZone)) return nextRunLocal(cron, from);
 
+  const wall = zoneParts(from, timeZone);
+  const wallFrom = Date.UTC(wall.year, wall.month - 1, wall.day, wall.hour, wall.minute, 0);
+  const candidate = nextRunWall(cron, wallFrom);
+  if (!candidate) return null;
+  return zonedTimeToUtc(candidate, timeZone);
+}
+
+/** 本机时区版本（保持原有行为）。 */
+function nextRunLocal(cron, from) {
   const start = new Date(from.getTime());
   start.setSeconds(0, 0);
 
@@ -150,6 +166,41 @@ export function nextRun(expression, from = new Date()) {
         const candidate = new Date(day.getTime());
         candidate.setHours(hour, minute, 0, 0);
         if (candidate.getTime() > from.getTime()) return candidate;
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * 纯墙钟计算：把「墙钟」当成 UTC 来算，最后再由调用方换算成真实时刻。
+ * 这样不需要在循环里反复调用 Intl，速度与本机版本相当。
+ */
+function nextRunWall(cron, wallFromMs) {
+  const start = new Date(wallFromMs);
+  for (let offset = 0; offset <= 366 * 5; offset++) {
+    const day = new Date(Date.UTC(start.getUTCFullYear(), start.getUTCMonth(), start.getUTCDate() + offset));
+
+    if (!cron.months.includes(day.getUTCMonth() + 1)) continue;
+
+    const domHit = cron.daysOfMonth.includes(day.getUTCDate());
+    const dowHit = cron.daysOfWeek.includes(day.getUTCDay());
+    const dayHit = cron.domRestricted && cron.dowRestricted ? domHit || dowHit : domHit && dowHit;
+    if (!dayHit) continue;
+
+    for (const hour of cron.hours) {
+      for (const minute of cron.minutes) {
+        const candidate = Date.UTC(day.getUTCFullYear(), day.getUTCMonth(), day.getUTCDate(), hour, minute, 0);
+        if (candidate > wallFromMs) {
+          return {
+            year: day.getUTCFullYear(),
+            month: day.getUTCMonth() + 1,
+            day: day.getUTCDate(),
+            hour,
+            minute,
+            second: 0,
+          };
+        }
       }
     }
   }

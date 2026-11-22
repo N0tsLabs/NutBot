@@ -1,0 +1,279 @@
+/**
+ * 设备本地工具：读写文件、执行命令。
+ *
+ * 这些函数只在「目标设备」上运行。协调者通过 /api/device/exec 调用，
+ * 是否批准由协调者那边先问用户；设备这里仍然执行自己的策略（黑名单不可绕过）。
+ */
+import { spawn } from 'node:child_process';
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { dirname, isAbsolute, resolve } from 'node:path';
+import { N0tsError } from '../core/errors.js';
+import { compilePolicy, evaluatePolicy } from '../core/policy.js';
+import { assertReadable, createLocalTools } from './tools.js';
+
+const MAX_WRITE_BYTES = 256 * 1024;
+const MAX_OUTPUT = 64 * 1024;
+/** 跨设备复制单文件上限（base64 后约 2.7MB，仍在通道 body 限制内）。 */
+const MAX_COPY_BYTES = 2 * 1024 * 1024;
+
+const SENSITIVE = [
+  /(^|[\\/])\.ssh([\\/]|$)/i,
+  /(^|[\\/])\.aws([\\/]|$)/i,
+  /(^|[\\/])\.gnupg([\\/]|$)/i,
+  /(^|[\\/])\.n0ts([\\/]|$)/i,
+  /(^|[\\/])harness\.json$/i,
+  /memory\.ops\.jsonl$/i,
+  /(^|[\\/])\.env(\..*)?$/i,
+  /id_rsa|id_ed25519|credentials/i,
+];
+
+function assertWritable(target) {
+  const absolute = resolve(target);
+  if (SENSITIVE.some((pattern) => pattern.test(absolute))) {
+    throw new N0tsError('这个路径包含敏感信息，不允许写入', { code: 'tool_denied', status: 403 });
+  }
+  return absolute;
+}
+
+function clamp(text) {
+  return text.length > MAX_OUTPUT ? `${text.slice(0, MAX_OUTPUT)}\n…（输出已截断）` : text;
+}
+
+function runShell(command, options = {}) {
+  const cwd = options.cwd
+    ? (isAbsolute(options.cwd) ? options.cwd : resolve(options.cwd))
+    : options.fallbackCwd || homedir();
+  const timeoutMs = Math.min(900, Math.max(1, Number(options.timeoutSec) || 60)) * 1000;
+  return new Promise((resolvePromise) => {
+    const started = Date.now();
+    // Windows 默认走 PowerShell：模型更常写 Move-Item / New-Item 这类命令，
+    // cmd.exe 会直接报「不是内部或外部命令」。macOS/Linux 仍走系统 shell。
+    const child = process.platform === 'win32'
+      ? spawn(
+          'powershell.exe',
+          [
+            '-NoProfile',
+            '-NonInteractive',
+            '-ExecutionPolicy',
+            'Bypass',
+            '-Command',
+            `[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; $OutputEncoding=[Console]::OutputEncoding; ${command}`,
+          ],
+          { cwd, windowsHide: true, env: process.env },
+        )
+      : spawn(command, { shell: true, cwd, windowsHide: true, env: process.env });
+    let stdout = '';
+    let stderr = '';
+    let done = false;
+    const finish = (code, timedOut = false) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      resolvePromise({
+        code,
+        timedOut,
+        durationMs: Date.now() - started,
+        stdout: clamp(stdout),
+        stderr: clamp(stderr),
+      });
+    };
+    const timer = setTimeout(() => {
+      try {
+        child.kill('SIGKILL');
+      } catch {
+        /* ignore */
+      }
+      finish(null, true);
+    }, timeoutMs);
+    child.stdout?.on('data', (chunk) => {
+      if (stdout.length < MAX_OUTPUT) stdout += chunk.toString('utf8');
+    });
+    child.stderr?.on('data', (chunk) => {
+      if (stderr.length < MAX_OUTPUT) stderr += chunk.toString('utf8');
+    });
+    child.on('error', (err) => {
+      stderr += err.message;
+      finish(null);
+    });
+    child.on('close', (code) => finish(code));
+  });
+}
+
+export function createDeviceTools({ core }) {
+  const local = createLocalTools({ core });
+
+  return {
+    list_dir: {
+      ...local.list_dir,
+      async run(args) {
+        return local.list_dir.run(args);
+      },
+    },
+    read_file: {
+      ...local.read_file,
+      async run(args) {
+        return local.read_file.run(args);
+      },
+    },
+
+    write_file: {
+      description: '把一个文本文件写到本机。需要用户批准。',
+      parameters: {
+        type: 'object',
+        properties: {
+          path: { type: 'string', description: '绝对路径' },
+          content: { type: 'string', description: '文件内容' },
+        },
+        required: ['path', 'content'],
+        additionalProperties: false,
+      },
+      async run(args) {
+        const target = assertWritable(String(args?.path || ''));
+        const content = String(args?.content ?? '');
+        if (Buffer.byteLength(content, 'utf8') > MAX_WRITE_BYTES) {
+          throw new N0tsError('文件太大，P1 限制 256KB', { code: 'tool_too_large', status: 400 });
+        }
+        mkdirSync(dirname(target), { recursive: true });
+        writeFileSync(target, content, 'utf8');
+        core?.audit?.append?.({ actor: 'local', action: 'device.write_file', target, detail: { bytes: Buffer.byteLength(content) } });
+        return { path: target, bytes: Buffer.byteLength(content) };
+      },
+    },
+
+    run: {
+      description: '在本机执行一条命令（Windows 默认 PowerShell，macOS/Linux 默认 shell）。需要用户批准。',
+      parameters: {
+        type: 'object',
+        properties: {
+          command: { type: 'string', description: '要执行的命令' },
+          cwd: { type: 'string', description: '工作目录（可选）' },
+          timeoutSec: { type: 'number', description: '超时秒数（默认 60，最大 900）' },
+        },
+        required: ['command'],
+        additionalProperties: false,
+      },
+      async run(args, context = {}) {
+        const command = String(args?.command || '').trim();
+        if (!command) throw new N0tsError('命令不能为空', { code: 'tool_bad_args', status: 400 });
+
+        const policy = compilePolicy(core.state.policy());
+        const decision = evaluatePolicy(policy, { executor: 'shell', command });
+        if (decision.decision === 'deny') {
+          throw new N0tsError(`被安全策略拦截：${decision.reason}`, { code: 'policy_denied', status: 403 });
+        }
+        if (decision.decision === 'ask' && !context.approved) {
+          return { needsApproval: true, reason: decision.reason, command };
+        }
+
+        const result = await runShell(command, { cwd: args?.cwd, timeoutSec: args?.timeoutSec, fallbackCwd: core?.paths?.home });
+        core?.audit?.append?.({
+          actor: 'local',
+          action: 'device.run',
+          target: command.slice(0, 120),
+          ok: result.code === 0,
+          detail: { code: result.code, durationMs: result.durationMs, cwd: args?.cwd || core?.paths?.home || homedir() },
+        });
+        return result;
+      },
+    },
+
+    browser: {
+      description: '通过本机的 Kimi 浏览器扩展操作浏览器（navigate/snapshot/click/fill/screenshot/close_session）。',
+      parameters: {
+        type: 'object',
+        properties: {
+          action: { type: 'string', enum: ['navigate', 'snapshot', 'click', 'fill', 'screenshot', 'close_session'] },
+          args: { type: 'object', description: 'Kimi action 参数' },
+        },
+        required: ['action'],
+        additionalProperties: false,
+      },
+      async run(args, context = {}) {
+        const action = String(args?.action || '');
+        const allowed = ['navigate', 'snapshot', 'click', 'fill', 'screenshot', 'close_session'];
+        if (!allowed.includes(action)) {
+          throw new N0tsError(`不支持的浏览器动作：${action}`, { code: 'tool_bad_args', status: 400 });
+        }
+        if (['navigate', 'click', 'fill'].includes(action) && !context.approved) {
+          return { needsApproval: true, action, reason: '浏览器操作会改变页面状态' };
+        }
+        if (!core.browser) throw new N0tsError('浏览器桥未初始化', { code: 'browser_unavailable', status: 503 });
+        const result = await core.browser.command(action, args?.args || {});
+        return { action, ...result };
+      },
+    },
+
+    exists: {
+      description: '检查本机某个路径是否存在。',
+      parameters: {
+        type: 'object',
+        properties: { path: { type: 'string' } },
+        required: ['path'],
+        additionalProperties: false,
+      },
+      async run(args) {
+        return { path: String(args?.path || ''), exists: existsSync(String(args?.path || '')) };
+      },
+    },
+
+    /**
+     * 二进制安全的读取/写入：跨设备复制文件时用，不经过「文本」假设。
+     * 只在本机执行，由协调者（本机或远端）调用。
+     */
+    read_base64: {
+      description: '读取本机一个文件，以 base64 返回（用于跨设备复制二进制文件）。',
+      parameters: {
+        type: 'object',
+        properties: { path: { type: 'string', description: '绝对路径' } },
+        required: ['path'],
+        additionalProperties: false,
+      },
+      async run(args) {
+        const target = assertReadable(String(args?.path || ''));
+        if (!existsSync(target)) throw new N0tsError(`文件不存在：${target}`, { code: 'tool_not_found', status: 404 });
+        const info = statSync(target);
+        if (info.isDirectory()) throw new N0tsError(`这是目录，不是文件：${target}`, { code: 'tool_is_dir', status: 400 });
+        if (info.size > MAX_COPY_BYTES) {
+          throw new N0tsError(
+            `文件超过 ${Math.round(MAX_COPY_BYTES / 1024 / 1024)}MB，暂不支持跨设备复制`,
+            { code: 'file_too_large', status: 400 },
+          );
+        }
+        return { path: target, bytes: info.size, base64: readFileSync(target).toString('base64') };
+      },
+    },
+
+    write_base64: {
+      description: '把 base64 内容写成本机文件（用于接收其它电脑发来的文件）。',
+      parameters: {
+        type: 'object',
+        properties: {
+          path: { type: 'string', description: '绝对路径' },
+          base64: { type: 'string', description: '文件内容的 base64' },
+        },
+        required: ['path', 'base64'],
+        additionalProperties: false,
+      },
+      async run(args) {
+        const target = assertWritable(String(args?.path || ''));
+        const buffer = Buffer.from(String(args?.base64 || ''), 'base64');
+        if (buffer.length > MAX_COPY_BYTES) {
+          throw new N0tsError(
+            `文件超过 ${Math.round(MAX_COPY_BYTES / 1024 / 1024)}MB，暂不支持跨设备复制`,
+            { code: 'file_too_large', status: 400 },
+          );
+        }
+        mkdirSync(dirname(target), { recursive: true });
+        writeFileSync(target, buffer);
+        core?.audit?.append?.({
+          actor: 'local',
+          action: 'device.write_base64',
+          target,
+          detail: { bytes: buffer.length },
+        });
+        return { path: target, bytes: buffer.length };
+      },
+    },
+  };
+}

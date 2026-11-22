@@ -24,7 +24,7 @@ const RPC_TIMEOUT_MS = 15_000;
 
 export class LinkServer {
   /**
-   * @param {{ settings: any, state: any, linksFile: string, logger?: any, localFetch: Function }} options
+   * @param {{ settings: any, state: any, linksFile: string, logger?: any, localFetch: Function, onDeviceOnline?: (deviceId: string) => void }} options
    */
   constructor(options) {
     this.settings = options.settings;
@@ -32,10 +32,12 @@ export class LinkServer {
     this.linksFile = options.linksFile;
     this.logger = options.logger;
     this.localFetch = options.localFetch;
+    this.onDeviceOnline = options.onDeviceOnline || null;
     this.challenges = new JoinChallenges();
     /** @type {Map<string, any>} deviceId -> SSE response */
     this.channels = new Map();
     /** @type {Map<string, { resolve: Function, timer: NodeJS.Timeout }>} */
+    /** @type {Map<string, { resolve: Function, reject: Function, timer: any, encrypted?: boolean }>} */
     this.pending = new Map();
     /** @type {Map<string, { tokenHash: string, lastSeen: number, name: string }>} */
     this.links = new Map();
@@ -199,6 +201,11 @@ export class LinkServer {
     this.channels.set(deviceId, res);
     this.touch(deviceId);
     this.logger?.info?.('设备已连接', { deviceId, name: this.links.get(deviceId)?.name });
+    try {
+      this.onDeviceOnline?.(deviceId);
+    } catch (err) {
+      this.logger?.warn?.('设备上线回调失败', { deviceId, error: err.message });
+    }
 
     const ping = setInterval(() => {
       try {
@@ -230,23 +237,40 @@ export class LinkServer {
   /**
    * @param {string} target 设备 ID 或 `*`
    */
-  async rpc(target, method = 'GET', path = '/api/health', body) {
+  /** 向所有在线设备推一条事件（对话事件用；不落盘、不重试）。 */
+  broadcastEvent(event, payload) {
+    let sent = 0;
+    for (const channel of this.channels.values()) {
+      if (writeSse(channel, event, payload)) sent += 1;
+    }
+    return sent;
+  }
+
+  /**
+   * 向目标设备发起一次调用。
+   * 传入 options.enc 时只转发密文（服务器读不到内容），由发起方解密响应。
+   */
+  async rpc(target, method = 'GET', path = '/api/health', body, options = {}) {
     if (target === '*') return this.broadcast(method, path);
     if (target === this.serverId) return this.localFetch(path, method, body);
     const channel = this.channels.get(target);
     if (!channel) throw new N0tsError('目标设备当前不在线', { code: 'device_offline', status: 409 });
 
     const id = randomId('rpc', 10);
+    const encrypted = Boolean(options?.enc);
     const promise = new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(id);
         reject(new N0tsError('设备响应超时', { code: 'device_timeout', status: 504 }));
       }, RPC_TIMEOUT_MS);
       timer.unref?.();
-      this.pending.set(id, { resolve, reject, timer });
+      this.pending.set(id, { resolve, reject, timer, encrypted });
     });
 
-    const sent = writeSse(channel, 'rpc', { id, method, path, body });
+    const payload = encrypted
+      ? { id, enc: options.enc, from: options.from || '' }
+      : { id, method, path, body };
+    const sent = writeSse(channel, 'rpc', payload);
     if (!sent) {
       this.pending.delete(id);
       throw new N0tsError('设备通道不可用', { code: 'device_offline', status: 409 });
@@ -259,6 +283,21 @@ export class LinkServer {
     if (!entry) return false;
     clearTimeout(entry.timer);
     this.pending.delete(id);
+
+    // 密文响应：服务器不判断成功与否，原样交给发起方解密（错误也在密文里）。
+    if (entry.encrypted) {
+      if (result?.enc) entry.resolve(result.enc);
+      else {
+        entry.reject(
+          new N0tsError(result?.error?.message || '目标设备没有返回密文', {
+            code: result?.error?.code || 'device_error',
+            status: result?.status || 500,
+          }),
+        );
+      }
+      return true;
+    }
+
     if (result?.ok === false || (typeof result?.status === 'number' && result.status >= 400)) {
       entry.reject(
         new N0tsError(result?.error?.message || result?.body?.error?.message || '设备调用失败', {

@@ -1,0 +1,2093 @@
+/**
+ * 本机 API（给桌面窗口 / 浏览器用）。
+ *
+ * 与 `/peer/*` 的分工：
+ *   /api/*   本机界面，令牌鉴权；
+ *   /peer/*  设备之间，HMAC 签名。
+ * 两边共用一个端口，但鉴权模型完全独立。
+ */
+import { createReadStream, existsSync, readFileSync, statSync } from 'node:fs';
+import { basename, dirname, extname, join, normalize, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { VERSION } from '../core/config.js';
+import { badRequest, N0tsError, notFound, unauthorized } from '../core/errors.js';
+import { safeEqual } from '../core/ids.js';
+import { parseCron, nextRun } from '../core/cron.js';
+import { extractToken, initSse, sendJson, writeSse } from './http.js';
+import { assertInitialized } from './core.js';
+import { logFilePath } from '../core/logger.js';
+import { exportHarness } from '../core/backup.js';
+import { detectRecognizers } from './voice/presets.js';
+import { buildManualFact } from '../memory/remember.js';
+import { clearGoal, createGoal, editGoal, readGoal, setGoalStatus } from './goal.js';
+import { archiveSession, deleteSession, unarchiveSession } from './sessions.js';
+import { getFeishuRegister, publicFeishuSession, startFeishuRegister, waitFeishuReady } from './feishu-register.js';
+import { getQqRegister, publicQqSession, startQqRegister, waitQqReady } from './qq-register.js';
+import { testRecognitionCommand } from './voice/engines.js';
+import { chatCompletion, loadCatalog, maskProvider, mergeProviders, providerKind, testProvider } from './models.js';
+
+const HANDLED = Symbol('handled');
+const WEB_DIR = resolve(fileURLToPath(new URL('../web', import.meta.url)));
+
+const MIME = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.ico': 'image/x-icon',
+  '.woff2': 'font/woff2',
+  '.webmanifest': 'application/manifest+json',
+};
+
+/**
+ * @param {import('./core.js').HarnessCore} core
+ */
+export function createApi(core) {
+  /** @type {Array<[string, string, 'public'|'init'|'admin', (ctx: any) => any]>} */
+  const routes = [
+    ['GET', '/api/health', 'public', health],
+    ['GET', '/api/bootstrap', 'public', bootstrap],
+    ['POST', '/api/login', 'public', login],
+    ['POST', '/api/harness/init', 'init', initHarness],
+    ['POST', '/api/pair/join', 'init', joinHarnessHandler],
+    ['POST', '/api/server/join', 'init', joinServerHandler],
+    ['GET', '/api/setup/catalog', 'public', setupCatalog],
+    ['POST', '/api/setup/test', 'public', setupTest],
+
+    ['GET', '/api/harness', 'admin', getHarness],
+    ['PUT', '/api/harness', 'admin', updateHarness],
+
+    ['GET', '/api/config', 'admin', getConfig],
+    ['PUT', '/api/config', 'admin', updateConfig],
+
+    ['GET', '/api/devices', 'admin', listDevices],
+    ['GET', '/api/discovery', 'admin', listNearby],
+    ['PATCH', '/api/devices/:id', 'admin', updateDevice],
+    ['DELETE', '/api/devices/:id', 'admin', removeDevice],
+    ['POST', '/api/pair/start', 'admin', startPair],
+
+    ['GET', '/api/tasks', 'admin', listTasks],
+    ['POST', '/api/tasks', 'admin', createTask],
+    ['GET', '/api/tasks/:id', 'admin', getTask],
+    ['POST', '/api/tasks/:id/cancel', 'admin', cancelTask],
+    ['POST', '/api/tasks/:id/approve', 'admin', approveTask],
+    ['POST', '/api/tasks/:id/reject', 'admin', rejectTask],
+
+    ['GET', '/api/memory', 'admin', listMemory],
+    ['POST', '/api/memory', 'admin', writeMemory],
+    ['POST', '/api/memory/remember', 'admin', rememberMemory],
+    ['DELETE', '/api/memory', 'admin', deleteMemory],
+    ['GET', '/api/memory/prompt', 'admin', memoryPrompt],
+    ['GET', '/api/memory/recall', 'admin', memoryRecall],
+    ['GET', '/api/memory/tidy', 'admin', memoryTidyReport],
+    ['POST', '/api/memory/tidy', 'admin', runMemoryTidy],
+
+    ['GET', '/api/skills', 'admin', listSkills],
+    ['PUT', '/api/skills', 'admin', putSkill],
+    ['DELETE', '/api/skills', 'admin', deleteSkill],
+
+    ['GET', '/api/schedules', 'admin', listSchedules],
+    ['POST', '/api/schedules', 'admin', createSchedule],
+    ['PATCH', '/api/schedules/:id', 'admin', updateSchedule],
+    ['DELETE', '/api/schedules/:id', 'admin', deleteSchedule],
+    ['POST', '/api/schedules/:id/run', 'admin', runSchedule],
+
+    ['GET', '/api/mcp', 'admin', listMcp],
+    ['PUT', '/api/mcp', 'admin', putMcp],
+    ['DELETE', '/api/mcp', 'admin', deleteMcp],
+    ['GET', '/api/mcp/export', 'admin', exportMcp],
+    ['GET', '/api/mcp/tools', 'admin', mcpTools],
+    ['POST', '/api/mcp/call', 'admin', mcpCall],
+
+    ['GET', '/api/audit', 'admin', listAudit],
+    ['GET', '/api/models', 'admin', listModels],
+    ['GET', '/api/chat/messages', 'admin', chatMessages],
+    ['GET', '/api/sessions', 'admin', listSessionsApi],
+    ['GET', '/api/phone/status', 'admin', phoneStatus],
+    ['GET', '/api/phone/connect', 'admin', phoneConnect],
+    ['POST', '/api/phone/pair/start', 'admin', phonePairStart],
+    ['POST', '/api/phone/policy', 'admin', phonePolicyUpdate],
+    ['DELETE', '/api/phone/:id', 'admin', phoneForget],
+    ['POST', '/api/phone/pair', 'public', phonePair],
+    ['GET', '/api/phone/poll', 'public', phonePoll],
+    ['POST', '/api/phone/result', 'public', phoneResult],
+    ['POST', '/api/phone/inbound', 'public', phoneInbound],
+    ['POST', '/api/phone/panel', 'public', phonePanel],
+    ['GET', '/api/phone/blob', 'public', phoneBlob],
+    ['POST', '/api/phone/exec', 'admin', phoneExec],
+    ['POST', '/api/sessions', 'admin', createSessionApi],
+    ['POST', '/api/sessions/update', 'admin', updateSessionApi],
+    ['POST', '/api/sessions/bulk', 'admin', bulkSessionsApi],
+    ['POST', '/api/chat/messages', 'admin', chatSend],
+    ['POST', '/api/chat/approve', 'admin', chatApprove],
+    ['POST', '/api/chat/stop', 'admin', chatStop],
+    ['POST', '/api/chat/clear', 'admin', chatClear],
+    ['POST', '/api/chat/compact', 'admin', chatCompact],
+    ['GET', '/api/goal', 'admin', getGoal],
+    ['POST', '/api/goal', 'admin', postGoal],
+    ['GET', '/api/plan', 'admin', getPlanMode],
+    ['POST', '/api/plan', 'admin', postPlanMode],
+    ['GET', '/api/brain', 'admin', brainStatus],
+    ['GET', '/api/channels', 'admin', listChannels],
+    ['PUT', '/api/channels', 'admin', putChannel],
+    ['DELETE', '/api/channels', 'admin', deleteChannel],
+    ['POST', '/api/channels/:name/inbound', 'public', channelInbound],
+    ['POST', '/api/channels/feishu/register', 'admin', feishuRegisterStart],
+    ['GET', '/api/channels/feishu/register/:id', 'admin', feishuRegisterStatus],
+    ['POST', '/api/channels/qq/register', 'admin', qqRegisterStart],
+    ['GET', '/api/channels/qq/register/:id', 'admin', qqRegisterStatus],
+    ['GET', '/api/diagnose', 'admin', diagnose],
+    ['GET', '/api/diagnose/log', 'admin', diagnoseLog],
+    ['POST', '/api/device/exec', 'admin', deviceExec],
+    ['GET', '/api/voice/status', 'admin', voiceStatus],
+    ['PUT', '/api/voice/config', 'admin', updateVoiceConfig],
+    ['POST', '/api/voice/arm', 'admin', armVoice],
+    ['POST', '/api/voice/ptt', 'admin', voicePtt],
+    ['GET', '/api/voice/engines', 'admin', voiceEngines],
+    ['POST', '/api/voice/test', 'admin', voiceTest],
+    ['GET', '/api/browser/status', 'admin', browserStatus],
+    ['POST', '/api/browser/start', 'admin', browserStart],
+    ['GET', '/api/models/catalog', 'admin', modelCatalog],
+    ['GET', '/api/models/quick', 'admin', quickModels],
+    ['POST', '/api/models/default', 'admin', setDefaultModel],
+    ['PUT', '/api/models', 'admin', saveModelProvider],
+    ['DELETE', '/api/models', 'admin', removeModelProvider],
+    ['POST', '/api/models/test', 'admin', testModel],
+    ['POST', '/api/models/chat', 'admin', modelChat],
+    ['GET', '/api/blobs/:sha', 'admin', getBlob],
+    ['GET', '/api/blob/:sha', 'admin', getBlobBase64],
+    ['POST', '/api/blobs', 'admin', putBlob],
+    ['GET', '/api/queue', 'admin', listQueue],
+    ['DELETE', '/api/queue/:id', 'admin', deleteQueueItem],
+    ['POST', '/api/backup', 'admin', createBackup],
+    ['GET', '/api/events', 'admin', events],
+  ];
+
+  async function handle(req, res, url, rawBody) {
+    if (!url.pathname.startsWith('/api/')) return false;
+
+    for (const [method, pattern, auth, handler] of routes) {
+      if (method !== req.method) continue;
+      const params = matchPath(pattern, url.pathname);
+      if (!params) continue;
+
+      try {
+        const token = extractToken(req, url);
+        if (auth === 'admin') {
+          assertInitialized(core);
+          if (!core.settings.uiToken || !safeEqual(token, core.settings.uiToken)) {
+            throw unauthorized('本机访问令牌无效');
+          }
+        }
+        if (auth === 'init' && core.initialized) {
+          throw badRequest('这台设备已经属于一个 Harness', 'already_initialized');
+        }
+
+        const body = shouldParseBody(req, url) && rawBody?.length ? parseJson(rawBody) : {};
+        const result = await handler({ req, res, url, params, body, rawBody, core });
+        if (result === HANDLED) return true;
+        if (result && typeof result === 'object' && 'status' in result && 'body' in result) {
+          sendJson(res, result.status, result.body);
+        } else {
+          sendJson(res, 200, result ?? { ok: true });
+        }
+        return true;
+      } catch (err) {
+        if (!res.headersSent) {
+          sendJson(res, err.status || 500, {
+            ok: false,
+            error: { code: err.code || 'internal', message: err.message || '内部错误' },
+          });
+        }
+        if ((err.status || 500) >= 500) core.logger?.error?.('API 失败', { path: url.pathname, error: err.message });
+        return true;
+      }
+    }
+
+    sendJson(res, 404, { ok: false, error: { code: 'not_found', message: `未知接口 ${req.method} ${url.pathname}` } });
+    return true;
+  }
+
+  return { handle, WEB_DIR };
+}
+
+/* ------------------------------- 基础 ------------------------------- */
+
+function health({ core }) {
+  return {
+    ok: true,
+    name: '坚果助手',
+    englishName: 'NutBot',
+    version: VERSION,
+    initialized: core.initialized,
+    uptimeSec: Math.floor(process.uptime()),
+  };
+}
+
+function bootstrap({ core }) {
+  return { ok: true, ...core.snapshot() };
+}
+
+function login({ core, body }) {
+  const token = String(body?.token || '');
+  if (!core.initialized || !safeEqual(token, core.settings.uiToken)) throw unauthorized('访问令牌无效');
+  return { ok: true, version: VERSION };
+}
+
+async function initHarness({ core, body }) {
+  const snapshot = await core.initialize({
+    name: String(body?.name || '').trim() || '坚果',
+    deviceName: body?.deviceName,
+    userName: body?.userName ? String(body.userName).slice(0, 40) : '',
+    persona: body?.persona,
+    proactive: body?.proactive,
+    model: body?.model,
+  });
+  return { ok: true, ...snapshot, uiToken: core.settings.uiToken };
+}
+
+/** 首次引导：还没初始化时也能查目录、测 Key。 */
+async function setupCatalog({ core, url }) {
+  if (core.initialized) throw badRequest('已经初始化，请在「模型」页配置');
+  const { catalog } = await catalogFor(core);
+  const providerId = url.searchParams.get('provider');
+  if (providerId) {
+    const provider = catalog.providers.find((item) => item.id === providerId);
+    if (!provider) throw notFound('供应商不存在');
+    return {
+      ok: true,
+      provider: {
+        id: provider.id,
+        name: provider.name,
+        api: provider.api || '',
+        kind: providerKind(provider),
+        models: (provider.models || []).slice(0, 300),
+      },
+    };
+  }
+  const query = String(url.searchParams.get('q') || '').trim().toLowerCase();
+  const limit = Math.min(300, Number(url.searchParams.get('limit')) || (query ? 40 : 24));
+  const merged = mergeProviders(catalog, { providers: {} });
+  const providers = query
+    ? merged.filter(
+        (provider) =>
+          provider.id.toLowerCase().includes(query) ||
+          provider.name.toLowerCase().includes(query) ||
+          (provider.models || []).some((model) => model.id.toLowerCase().includes(query)),
+      )
+    : [
+        ...POPULAR_PROVIDERS.map((id) => merged.find((provider) => provider.id === id)).filter(Boolean),
+        ...merged.filter((provider) => !POPULAR_PROVIDERS.includes(provider.id)),
+      ];
+  return {
+    ok: true,
+    total: providers.length,
+    providers: providers.slice(0, limit).map((provider) => ({
+      id: provider.id,
+      name: provider.name,
+      kind: providerKind(provider),
+      modelCount: (provider.models || []).length,
+    })),
+  };
+}
+
+async function setupTest({ core, body }) {
+  if (core.initialized) throw badRequest('已经初始化，请在「模型」页测试');
+  const { catalog } = await catalogFor(core);
+  const providerId = String(body?.providerId || '').trim();
+  const apiKey = String(body?.apiKey || '').trim();
+  if (!apiKey) throw badRequest('请先填写 API Key');
+  const model = String(body?.model || '').trim();
+  if (!model) throw badRequest('请选择模型');
+
+  let provider;
+  if (providerId && providerId !== 'custom') {
+    const found = catalog.providers.find((item) => item.id === providerId);
+    if (!found) throw notFound('供应商不存在');
+    provider = { ...found, api: body?.baseURL || found.api };
+  } else {
+    provider = {
+      id: 'custom',
+      name: body?.providerName || '自定义',
+      api: String(body?.baseURL || ''),
+      kind: body?.kind || 'openai',
+      models: [{ id: model, name: model }],
+    };
+  }
+  const result = await testProvider({ provider, apiKey, baseURL: body?.baseURL || undefined, model });
+  return { ok: true, ...result };
+}
+
+async function joinHarnessHandler({ core, body }) {
+  const parsed = parsePairingInput(body?.pairing) || { endpoint: '', code: '' };
+  const endpoint = String(body?.endpoint || parsed.endpoint || '').trim();
+  const code = String(body?.code || parsed.code || '').trim();
+  if (!endpoint || !code) throw badRequest('请粘贴配对信息，或同时填写地址与配对码');
+  const snapshot = await core.join({ endpoint, code, deviceName: body?.deviceName });
+  return { ok: true, ...snapshot, uiToken: core.settings.uiToken };
+}
+
+async function joinServerHandler({ core, body }) {
+  const serverUrl = String(body?.serverUrl || '').trim();
+  const password = String(body?.password || '');
+  if (!serverUrl) throw badRequest('请填写服务器地址');
+  if (!password) throw badRequest('请填写密码');
+  const snapshot = await core.joinServer({ serverUrl, password, deviceName: body?.deviceName });
+  return { ok: true, ...snapshot, uiToken: core.settings.uiToken };
+}
+
+/* ------------------------------- Harness ------------------------------- */
+
+function getHarness({ core }) {
+  assertInitialized(core);
+  return {
+    ok: true,
+    harness: {
+      id: core.settings.harnessId,
+      createdAt: core.settings.createdAt,
+      profile: core.state.profile(),
+      persona: core.state.persona(),
+      endpoint: core.endpoint(),
+    },
+    identity: core.state.identity(),
+    proactive: core.state.proactive(),
+    device: { ...core.settings.device, endpoint: core.endpoint() },
+  };
+}
+
+async function updateHarness({ core, body }) {
+  assertInitialized(core);
+  if (body?.name !== undefined) {
+    const name = String(body.name).trim();
+    if (!name) throw badRequest('名字不能为空');
+    core.state.updateProfile({ name: name.slice(0, 40) });
+  }
+  if (body?.persona && typeof body.persona === 'object') {
+    const patch = {};
+    for (const key of ['name', 'tone', 'boundaries', 'systemPrompt']) {
+      if (body.persona[key] !== undefined) patch[key] = String(body.persona[key]).slice(0, 4000);
+    }
+    core.state.updatePersona(patch);
+  }
+  if (body?.identity && typeof body.identity === 'object') {
+    core.state.updateIdentity({
+      userName: body.identity.userName,
+      timezone: body.identity.timezone,
+    });
+  }
+  if (body?.proactive && typeof body.proactive === 'object') {
+    core.state.updateProactive(body.proactive);
+  }
+  core.kick();
+  return {
+    ok: true,
+    harness: { profile: core.state.profile(), persona: core.state.persona() },
+    identity: core.state.identity(),
+    proactive: core.state.proactive(),
+  };
+}
+
+function getConfig({ core }) {
+  assertInitialized(core);
+  return {
+    ok: true,
+    policy: core.state.policy(),
+    agent: core.state.agentConfig(),
+    identity: core.state.identity(),
+    proactive: core.state.proactive(),
+    executors: ['shell', 'agent', 'noop'],
+    sync: { intervalSec: core.peers?.syncConfig.intervalSec || 12 },
+    local: {
+      home: core.home,
+      mode: core.mode,
+      endpoint: core.endpoint(),
+      deviceId: core.deviceId,
+      deviceName: core.settings.device.name,
+      platform: core.settings.device.platform,
+      workdir: core.settings.workdir,
+      server: core.settings.serverUrl
+        ? { url: core.settings.serverUrl, name: core.settings.serverName }
+        : core.mode === 'server'
+          ? { role: 'server', port: core.port, passwordSet: Boolean(core.settings.joinSalt) }
+          : null,
+    },
+  };
+}
+
+function updateConfig({ core, body }) {
+  assertInitialized(core);
+  if (body?.policy && typeof body.policy === 'object') {
+    const patch = {};
+    if (body.policy.defaultMode !== undefined) {
+      if (!['full', 'allowlist', 'ask'].includes(body.policy.defaultMode)) throw badRequest('defaultMode 只能是 full / allowlist / ask');
+      patch.defaultMode = body.policy.defaultMode;
+    }
+    if (body.policy.onMiss !== undefined) patch.onMiss = ['ask', 'deny'].includes(body.policy.onMiss) ? body.policy.onMiss : 'ask';
+    if (body.policy.maxRuntimeSec !== undefined) patch.maxRuntimeSec = Math.max(5, Math.min(86_400, Number(body.policy.maxRuntimeSec) || 900));
+    if (Array.isArray(body.policy.allow)) patch.allow = body.policy.allow.map(String).slice(0, 100);
+    if (Array.isArray(body.policy.deny)) patch.deny = body.policy.deny.map(String).slice(0, 100);
+    core.state.updatePolicy(patch);
+  }
+  if (body?.agent && typeof body.agent === 'object') {
+    const current = core.state.agentConfig();
+    const patch = { ...current };
+    if (body.agent.defaultProfile) patch.defaultProfile = String(body.agent.defaultProfile).slice(0, 40);
+    if (body.agent.profiles && typeof body.agent.profiles === 'object') {
+      const profiles = { ...current.profiles };
+      for (const [name, template] of Object.entries(body.agent.profiles).slice(0, 20)) {
+        if (!/^[A-Za-z0-9._-]{1,40}$/.test(name)) continue;
+        if (Array.isArray(template) && template.length) profiles[name] = template.map(String).slice(0, 10);
+      }
+      patch.profiles = profiles;
+    }
+    core.state.set('config/agent', patch);
+  }
+  core.kick();
+  return { ok: true, policy: core.state.policy(), agent: core.state.agentConfig() };
+}
+
+/* ------------------------------- 设备 ------------------------------- */
+
+async function listDevices({ core }) {
+  assertInitialized(core);
+  const cluster = await core.cluster();
+  const devices = (cluster.devices || []).map((device) => ({
+    ...device,
+    self: device.id === core.deviceId,
+  }));
+  return { ok: true, devices };
+}
+
+function listNearby({ core }) {
+  assertInitialized(core);
+  return { ok: true, devices: core.discovery?.peers() || [] };
+}
+
+function updateDevice({ core, params, body }) {
+  assertInitialized(core);
+  const device = core.state.device(params.id);
+  if (!device) throw notFound('设备不存在');
+  const patch = { ...device };
+  if (body?.name !== undefined) patch.name = String(body.name).slice(0, 64) || device.name;
+  if (body?.endpoint !== undefined) {
+    const endpoint = String(body.endpoint || '').trim();
+    if (endpoint && !/^https?:\/\//i.test(endpoint)) throw badRequest('地址需要以 http:// 或 https:// 开头');
+    patch.endpoint = endpoint.replace(/\/+$/, '');
+  }
+  core.state.upsertDevice(patch);
+  core.kick();
+  core.peers?.syncAll();
+  return { ok: true, device: core.state.device(params.id) };
+}
+
+function removeDevice({ core, params }) {
+  assertInitialized(core);
+  if (params.id === core.deviceId) throw badRequest('不能移除当前设备');
+  if (!core.state.device(params.id)) throw notFound('设备不存在');
+  core.state.removeDevice(params.id);
+  // 服务器模式下同时吊销通道令牌，设备会立刻掉线并需要重新加入。
+  core.linkServer?.revoke(params.id);
+  core.kick();
+  return { ok: true };
+}
+
+function startPair({ core }) {
+  assertInitialized(core);
+  if (core.mode === 'client') throw badRequest('客户端模式下由服务器负责配对');
+  const pair = core.codeStore.create();
+  const endpoint = core.endpoint();
+  const link = `n0ts://pair?endpoint=${encodeURIComponent(endpoint)}&code=${encodeURIComponent(pair.code)}`;
+  return {
+    ok: true,
+    ...pair,
+    endpoint,
+    harnessId: core.settings.harnessId,
+    harnessName: core.state.profile().name,
+    link,
+    payload: Buffer.from(JSON.stringify({ endpoint, code: pair.code }), 'utf8').toString('base64url'),
+  };
+}
+
+/* ------------------------------- 任务 ------------------------------- */
+
+async function listTasks({ core, url }) {
+  assertInitialized(core);
+  const limit = Math.min(Math.max(Number(url.searchParams.get('limit')) || 30, 1), 100);
+  const query = url.searchParams.get('status') ? `&status=${url.searchParams.get('status')}` : '';
+  // 服务器广播时会带 local=1：只要本机任务，避免「客户端 → 服务器 → 客户端」的递归。
+  const localOnly = url.searchParams.get('local') === '1';
+
+  // 客户端：向服务器要整个集群的任务（服务器会并行问每台在线设备）。
+  if (core.mode === 'client' && !localOnly) {
+    try {
+      const result = await core.rpc('*', 'GET', `/api/tasks?limit=${limit}${query}`);
+      return { ok: true, tasks: result.tasks || [], stats: core.tasks.stats(), devices: result.devices || [] };
+    } catch (err) {
+      core.logger?.warn?.('从服务器拉取任务失败，展示本地记录', { error: err.message });
+    }
+  }
+
+  const local = core.tasks.list({ limit, status: url.searchParams.get('status') || undefined });
+  const localTasks = local.map((task) => ({ ...task, deviceId: core.deviceId, deviceName: core.settings.device.name, remote: false }));
+  if (core.mode === 'client' || core.mode === 'server' || localOnly) {
+    return { ok: true, tasks: localTasks, stats: core.tasks.stats(), devices: core.peers.peers() };
+  }
+
+  const remote = await core.peers.aggregateTasks({ limit });
+  const tasks = [...localTasks, ...remote]
+    .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))
+    .slice(0, limit);
+  return { ok: true, tasks, stats: core.tasks.stats(), devices: core.peers.peers() };
+}
+
+/** 跨设备调用：局域网直连走签名 peer 请求；服务器模式走中继。 */
+async function remoteCall(core, deviceId, method, path, body) {
+  if (core.mode === 'peer') {
+    const peer = core.peers.findPeer(deviceId);
+    if (!peer) throw notFound('目标设备不存在');
+    return core.peers.call(peer, '/peer/rpc', { method: 'POST', body: { path, method, body } });
+  }
+  return core.rpc(deviceId, method, path, body);
+}
+
+async function createTask({ core, body }) {
+  assertInitialized(core);
+  const deviceId = String(body?.deviceId || '').trim();
+  if (!deviceId || deviceId === core.deviceId) {
+    const task = core.tasks.create(body, 'local');
+    return { ok: task.status !== 'rejected', task: { ...task, deviceName: core.settings.device.name, remote: false } };
+  }
+  const payload = {
+    executor: body?.executor,
+    command: body?.command,
+    prompt: body?.prompt,
+    cwd: body?.cwd,
+    timeoutSec: body?.timeoutSec,
+    skill: body?.skill,
+    title: body?.title,
+  };
+  try {
+    const response = await remoteCall(core, deviceId, 'POST', '/api/tasks', payload);
+    return { ok: response?.task?.status !== 'rejected', task: { ...response.task, remote: true } };
+  } catch (err) {
+    // 目标设备离线：排进服务器队列，上线后自动下发（比直接报错好用）。
+    const queueable = err?.code === 'device_offline' && core.mode === 'server' && core.queue;
+    if (!queueable) throw err;
+    const device = core.state.device(deviceId) || {};
+    const item = core.enqueueTask({
+      target: deviceId,
+      targetName: device.name || body?.deviceName || '',
+      body: payload,
+      title: body?.title || body?.command || body?.prompt || '离线任务',
+    });
+    return {
+      ok: true,
+      queued: true,
+      task: {
+        id: item.id,
+        title: item.title,
+        status: 'queued',
+        executor: payload.executor || 'shell',
+        deviceId,
+        deviceName: device.name || deviceId,
+        createdAt: item.createdAt,
+        queued: true,
+      },
+    };
+  }
+}
+
+/** 服务器上排队的离线任务。 */
+function listQueue({ core }) {
+  assertInitialized(core);
+  return { ok: true, items: core.queue ? core.queue.list() : [] };
+}
+
+function deleteQueueItem({ core, params }) {
+  assertInitialized(core);
+  const removed = core.queue ? core.queue.remove(params.id) : false;
+  if (!removed) throw notFound('这条排队任务不存在');
+  return { ok: true, removed: true };
+}
+
+async function getTask({ core, params, url }) {
+  assertInitialized(core);
+  const deviceId = url.searchParams.get('deviceId');
+  if (deviceId && deviceId !== core.deviceId) {
+    const response = await remoteCall(core, deviceId, 'GET', `/api/tasks/${encodeURIComponent(params.id)}`);
+    return { ok: true, task: response.task };
+  }
+  return {
+    ok: true,
+    task: { ...core.tasks.publicView(core.tasks.get(params.id), 200), deviceName: core.settings.device.name, remote: false },
+  };
+}
+
+async function cancelTask({ core, params, url }) {
+  assertInitialized(core);
+  const deviceId = url.searchParams.get('deviceId');
+  if (deviceId && deviceId !== core.deviceId) {
+    const response = await remoteCall(core, deviceId, 'POST', `/api/tasks/${encodeURIComponent(params.id)}/cancel`);
+    return { ok: true, task: response.task };
+  }
+  return { ok: true, task: core.tasks.cancel(params.id, 'local') };
+}
+
+async function approveTask({ core, params, url }) {
+  assertInitialized(core);
+  const deviceId = url.searchParams.get('deviceId');
+  if (deviceId && deviceId !== core.deviceId) {
+    const response = await remoteCall(core, deviceId, 'POST', `/api/tasks/${encodeURIComponent(params.id)}/approve`);
+    return { ok: true, task: response.task };
+  }
+  return { ok: true, task: core.tasks.approve(params.id, 'local') };
+}
+
+async function rejectTask({ core, params, body }) {
+  assertInitialized(core);
+  return { ok: true, task: core.tasks.reject(params.id, 'local', body?.reason) };
+}
+
+/* ------------------------------- 记忆 ------------------------------- */
+
+const MEMORY_PREFIXES = ['fact/', 'profile/', 'journal/', 'identity/'];
+
+/** 记忆页默认只展示「记忆」，不把线程、模型 Key、设备名册这些内部状态倒出来。 */
+function isMemoryKey(key) {
+  return MEMORY_PREFIXES.some((prefix) => String(key).startsWith(prefix));
+}
+
+/** 即便显式请求全部，也不能把模型 Key 原样返回。 */
+function sanitizeMemoryEntry(entry) {
+  if (!entry?.key) return entry;
+  if (entry.key === 'config/models' && entry.value?.providers) {
+    const providers = {};
+    for (const [id, provider] of Object.entries(entry.value.providers)) {
+      providers[id] = {
+        ...provider,
+        apiKey: undefined,
+        hasKey: Boolean(provider.apiKey),
+        keyHint: provider.apiKey ? `••••${String(provider.apiKey).slice(-4)}` : '',
+      };
+    }
+    return { ...entry, value: { ...entry.value, providers } };
+  }
+  return entry;
+}
+
+function listMemory({ core, url }) {
+  assertInitialized(core);
+  const key = url.searchParams.get('key');
+  if (key) return { ok: true, entry: sanitizeMemoryEntry(core.memory.get(key)), stats: core.memory.stats() };
+  const q = url.searchParams.get('q');
+  const all = url.searchParams.get('all') === '1';
+  const limit = Number(url.searchParams.get('limit')) || 50;
+  let items = q
+    ? core.memory.search(q, limit)
+    : core.memory.list({
+        prefix: url.searchParams.get('prefix') || undefined,
+        tag: url.searchParams.get('tag') || undefined,
+        limit: all ? limit : Math.max(limit, 200),
+      });
+  if (!all) items = items.filter((entry) => isMemoryKey(entry.key));
+  return { ok: true, items: items.slice(0, limit).map(sanitizeMemoryEntry), stats: core.memory.stats() };
+}
+
+function writeMemory({ core, body }) {
+  assertInitialized(core);
+  const op = core.memory.write({ key: body?.key, value: body?.value, kind: body?.kind || 'mem.set', tags: body?.tags });
+  core.audit.append({ actor: 'local', action: 'memory.write', target: body?.key, detail: { seq: op.seq } });
+  core.kick();
+  return { ok: true, op: { seq: op.seq, key: op.key, hlc: op.hlc }, entry: core.memory.get(body?.key) };
+}
+
+/** 用户级写入：一句话 → 结构化事实，不需要知道内部 key。 */
+function rememberMemory({ core, body }) {
+  assertInitialized(core);
+  const text = String(body?.text || '').trim();
+  if (!text) throw badRequest('说一句要记住的话');
+  if (text.length > 300) throw badRequest('一次最多记 300 字');
+  const { key, value } = buildManualFact(text);
+  const op = core.memory.write({ key, value, kind: 'mem.set', tags: ['manual'] });
+  core.audit.append({ actor: 'local', action: 'memory.remember', target: key, detail: { seq: op.seq } });
+  core.kick();
+  return { ok: true, key, fact: value };
+}
+
+function deleteMemory({ core, url }) {
+  assertInitialized(core);
+  const key = url.searchParams.get('key');
+  if (!key) throw badRequest('缺少 key');
+  const op = core.memory.remove(key);
+  core.audit.append({ actor: 'local', action: 'memory.delete', target: key });
+  core.kick();
+  return { ok: true, op: { seq: op.seq, key: op.key } };
+}
+
+function memoryPrompt({ core }) {
+  assertInitialized(core);
+  return { ok: true, prompt: core.memory.prompt(4000), persona: core.state.personaPrompt() };
+}
+
+/** 调试用：看「这句话会召回哪些记忆」。 */
+function memoryRecall({ core, url }) {
+  assertInitialized(core);
+  const q = url.searchParams.get('q') || '';
+  const maxChars = Math.min(Math.max(Number(url.searchParams.get('maxChars')) || 1500, 200), 8000);
+  return { ok: true, query: q, recall: core.memory.recall(q, { maxChars }) };
+}
+
+function memoryTidyReport({ core }) {
+  assertInitialized(core);
+  const entry = core.memory.get('memory/tidy/last');
+  return { ok: true, last: entry?.value || null };
+}
+
+function runMemoryTidy({ core }) {
+  assertInitialized(core);
+  const report = core.memory.tidy();
+  core.audit.append({
+    actor: 'local',
+    action: 'memory.tidy',
+    target: 'fact/*',
+    detail: { archived: report.archived, duplicates: report.duplicates, stale: report.stale },
+  });
+  core.kick();
+  return { ok: true, report };
+}
+
+/** 诊断：一句话说清「现在是什么状态、哪里坏了」。 */
+function diagnose({ core }) {
+  assertInitialized(core);
+  const memory = core.memory.stats();
+  const models = core.state.models();
+  const devices = core.peers?.peers?.() || [];
+  const online = devices.filter((device) => device.online !== false).length;
+  const logFile = logFilePath();
+  const nodeMajor = Number(process.versions.node.split('.')[0]);
+  const checks = [
+    { name: 'Node 版本', ok: nodeMajor >= 20, detail: process.version },
+    {
+      name: '记忆链完整',
+      ok: memory.chainOk !== false,
+      detail: `${memory.keys} 个 key · seq ${memory.latestSeq}${memory.chainOk === false ? '（哈希链断裂）' : ''}`,
+    },
+    {
+      name: '模型配置',
+      // 没配模型只是「还没开始用」，不算故障；配错了才是错误。
+      ok: true,
+      warn: !(models.default?.provider && models.default?.model),
+      detail: models.default ? `${models.default.provider} / ${models.default.model}` : '还没有配置模型（去「模型」页添加）',
+    },
+    { name: '设备', ok: true, detail: `${online}/${devices.length} 在线（本机 ${core.settings.device.name}）` },
+    { name: '日志文件', ok: Boolean(logFile), detail: logFile || '未启用（N0TS_LOG_FILE=0）' },
+  ];
+  return {
+    ok: checks.every((item) => item.ok),
+    checks,
+    info: {
+      version: VERSION,
+      mode: core.mode,
+      home: core.home,
+      port: core.port,
+      platform: process.platform,
+      node: process.version,
+      deviceId: core.deviceId,
+      deviceName: core.settings.device.name,
+      harnessId: core.settings.harnessId,
+      logFile,
+      memoryKeys: memory.keys,
+      memorySeq: memory.latestSeq,
+      chainOk: memory.chainOk !== false,
+      brain: core.brain,
+      brainReachable: core.brainReachable,
+      lastTidyAt: core.memory.lastTidyAt?.() || 0,
+      uptimeSec: Math.round(process.uptime()),
+      at: new Date().toISOString(),
+    },
+  };
+}
+
+/** 最近日志（默认 200 行），自动打码 uiToken。 */
+function diagnoseLog({ core, url }) {
+  assertInitialized(core);
+  const file = logFilePath();
+  const limit = Math.min(Math.max(Number(url.searchParams.get('lines')) || 200, 1), 2000);
+  if (!file || !existsSync(file)) return { ok: true, file: file || '', lines: [] };
+  const secret = core.settings?.uiToken || '';
+  const lines = readFileSync(file, 'utf8')
+    .split('\n')
+    .filter(Boolean)
+    .slice(-limit)
+    .map((line) => (secret ? line.split(secret).join('«uiToken»') : line));
+  return { ok: true, file, lines };
+}
+
+/* ------------------------------- 技能 ------------------------------- */
+
+function listSkills({ core }) {
+  assertInitialized(core);
+  return { ok: true, skills: core.state.skills() };
+}
+
+function putSkill({ core, body }) {
+  assertInitialized(core);
+  const skill = core.state.upsertSkill(body || {});
+  core.audit.append({ actor: 'local', action: 'skill.write', target: skill.name });
+  core.kick();
+  return { ok: true, skill };
+}
+
+function deleteSkill({ core, url }) {
+  assertInitialized(core);
+  const name = url.searchParams.get('name');
+  if (!name) throw badRequest('缺少 name');
+  core.state.removeSkill(name);
+  core.kick();
+  return { ok: true };
+}
+
+/* ------------------------------- 定时 ------------------------------- */
+
+function listSchedules({ core }) {
+  assertInitialized(core);
+  return { ok: true, schedules: core.scheduler.list() };
+}
+
+function createSchedule({ core, body }) {
+  assertInitialized(core);
+  const schedule = core.scheduler.create(body || {}, 'local');
+  core.kick();
+  return { ok: true, schedule: { ...schedule, human: core.scheduler.list().find((item) => item.id === schedule.id)?.human } };
+}
+
+function updateSchedule({ core, params, body }) {
+  assertInitialized(core);
+  const schedule = core.scheduler.update(params.id, body || {}, 'local');
+  core.kick();
+  return { ok: true, schedule };
+}
+
+function deleteSchedule({ core, params }) {
+  assertInitialized(core);
+  core.scheduler.remove(params.id, 'local');
+  core.kick();
+  return { ok: true };
+}
+
+function runSchedule({ core, params }) {
+  assertInitialized(core);
+  const task = core.scheduler.runNow(params.id, 'local');
+  return { ok: true, task };
+}
+
+/* -------------------------------- MCP -------------------------------- */
+
+function listMcp({ core }) {
+  assertInitialized(core);
+  return { ok: true, servers: core.state.mcpServers() };
+}
+
+function putMcp({ core, body }) {
+  assertInitialized(core);
+  const server = core.state.upsertMcp(body || {});
+  core.audit.append({ actor: 'local', action: 'mcp.write', target: server.name });
+  core.kick();
+  // 配置变了就重连，不用重启进程
+  void core.mcp?.reload?.().catch(() => {});
+  return { ok: true, server };
+}
+
+function deleteMcp({ core, url }) {
+  assertInitialized(core);
+  const name = url.searchParams.get('name');
+  if (!name) throw badRequest('缺少 name');
+  core.state.removeMcp(name);
+  core.kick();
+  void core.mcp?.reload?.().catch(() => {});
+  return { ok: true };
+}
+
+function exportMcp({ core }) {
+  assertInitialized(core);
+  return { ok: true, ...core.state.mcpClientConfig() };
+}
+
+/** 本机已连接的 MCP 工具（远程设备通过 /peer/rpc 来发现）。 */
+function mcpTools({ core }) {
+  assertInitialized(core);
+  return { ok: true, tools: core.mcp?.entriesView?.() || [] };
+}
+
+/** 本机执行一次 MCP 工具调用（远程大脑代理过来）。 */
+async function mcpCall({ core, body }) {
+  assertInitialized(core);
+  const server = String(body?.server || '');
+  const tool = String(body?.tool || '');
+  if (!server || !tool) throw badRequest('缺少 server 或 tool');
+  const result = await core.mcp.call(server, tool, body?.args || {});
+  return { ok: true, result };
+}
+
+/* ------------------------------- 对话 ------------------------------- */
+
+/**
+ * 客户端模式下，对话回合在服务器（大脑）上跑。
+ * 这里把请求原样转发过去，本机只负责界面与设备执行。
+ */
+async function proxyChat(core, method, path, body) {
+  if (!core.brainReachable) {
+    throw new N0tsError('服务器暂时不可达，无法对话', { code: 'brain_offline', status: 503 });
+  }
+  return core.rpc(core.settings.serverId, method, path, body);
+}
+
+function chatMessages({ core, url }) {
+  assertInitialized(core);
+  if (core.mode === 'client') {
+    const query = url.searchParams.toString();
+    return proxyChat(core, 'GET', `/api/chat/messages${query ? `?${query}` : ''}`);
+  }
+  const limit = Math.min(Math.max(Number(url.searchParams.get('limit')) || 80, 1), 200);
+  const before = url.searchParams.get('before') || '';
+  const sid = url.searchParams.get('sid') || 'main';
+  if (sid !== 'main' && !core.sessions.get(sid)) throw notFound('会话不存在');
+  return { ok: true, sessionId: sid, ...core.sessions.chat(sid).messages(limit, { before }) };
+}
+
+/** 清空界面上的对话；记忆、审计和 op log 都保留。 */
+function getGoal({ core }) {
+  assertInitialized(core);
+  return { ok: true, goal: readGoal(core) };
+}
+
+function postGoal({ core, body }) {
+  assertInitialized(core);
+  const action = String(body?.action || 'create');
+  if (action === 'create') {
+    const goal = createGoal(core, { objective: body?.objective, maxRounds: body?.maxRounds });
+    // 建完目标立刻开跑第一轮，不然它只是躺着。
+    const started = core.chat?.startGoalRound?.() ?? false;
+    return { ok: true, goal, started };
+  }
+  if (action === 'clear') return { ok: true, goal: clearGoal(core) };
+  if (action === 'edit') return { ok: true, goal: editGoal(core, body || {}) };
+  if (['active', 'paused', 'complete', 'blocked'].includes(action)) {
+    const goal = setGoalStatus(core, action, body?.note);
+    // 从暂停恢复时继续推进。
+    const started = action === 'active' ? (core.chat?.startGoalRound?.() ?? false) : false;
+    return { ok: true, goal, started };
+  }
+  throw badRequest(`不支持的操作：${action}`);
+}
+
+function getPlanMode({ core }) {
+  assertInitialized(core);
+  return { ok: true, planMode: Boolean(core.state.get('chat/planMode', false)) };
+}
+
+function postPlanMode({ core, body }) {
+  assertInitialized(core);
+  const on = Boolean(body?.planMode);
+  core.state.set('chat/planMode', on);
+  core.kick();
+  return { ok: true, planMode: on };
+}
+
+async function chatCompact({ core }) {
+  assertInitialized(core);
+  if (core.mode === 'client') return proxyChat(core, 'POST', '/api/chat/compact', {});
+  const result = await core.chat.compactNow();
+  core.audit.append({ actor: 'local', action: 'chat.compact', target: String(result.covered) });
+  return { ok: true, ...result };
+}
+
+function chatClear({ core, body }) {
+  assertInitialized(core);
+  if (core.mode === 'client') return proxyChat(core, 'POST', '/api/chat/clear', body || {});
+  const sid = String(body?.sid || 'main');
+  const marker = core.sessions.chat(sid).clear();
+  core.audit.append({ actor: 'local', action: 'chat.clear', target: `${sid}:${marker.clearedAt}` });
+  return { ok: true, sessionId: sid, ...marker };
+}
+
+/**
+ * 手机该连哪个地址：本机/局域网用当前地址；如果这台是客户端、或者配了公网地址，
+ * 就给服务器地址——手机填这个就能连上「同一个大脑」。
+ */
+function phoneConnect({ core }) {
+  assertInitialized(core);
+  const lan = String(core.endpoint?.() || '').replace(/\/+$/, '');
+  const server = core.mode === 'client'
+    ? String(core.settings.serverUrl || '').replace(/\/+$/, '')
+    : String(core.settings.publicUrl || '').replace(/\/+$/, '');
+  return {
+    ok: true,
+    mode: server ? 'server' : 'local',
+    address: server || lan,
+    lan,
+    server: server || '',
+  };
+}
+
+function phoneStatus({ core }) {
+  assertInitialized(core);
+  return { ok: true, ...core.phone.status(), policy: phonePolicy(core) };
+}
+
+/** 手机操作策略：是否允许助理直接动手（默认每次问）。 */
+function phonePolicy(core) {
+  const config = core.state.get('config/phone', null) || {};
+  return {
+    autoApprove: Boolean(config.autoApprove),
+    allow: Array.isArray(config.allow) ? config.allow : [],
+    deny: Array.isArray(config.deny) ? config.deny : [],
+  };
+}
+
+function phonePolicyUpdate({ core, body }) {
+  assertInitialized(core);
+  const current = core.state.get('config/phone', {}) || {};
+  const next = { ...current };
+  if (body?.autoApprove !== undefined) next.autoApprove = Boolean(body.autoApprove);
+  if (Array.isArray(body?.allow)) next.allow = body.allow.map(String).map((item) => item.trim()).filter(Boolean).slice(0, 50);
+  if (Array.isArray(body?.deny)) next.deny = body.deny.map(String).map((item) => item.trim()).filter(Boolean).slice(0, 50);
+  core.state.set('config/phone', next);
+  core.kick?.();
+  return { ok: true, policy: phonePolicy(core) };
+}
+
+async function phonePairStart({ core }) {
+  assertInitialized(core);
+  const server = String(core.endpoint?.() || '').replace(/\/+$/, '');
+  const info = core.phone.startPairing({ server });
+  // 没有 qrcode 依赖的环境（手机内嵌内核）也要能配对，二维码可选
+  const link = await core.phone.qrFor(info.code, server).catch(() => ({}));
+  return { ok: true, ...info, ...link };
+}
+
+/**
+ * 手机渠道：手机里发的一句话，仍然在这台电脑上执行，回复直接返回给手机。
+ * 和 QQ / 微信渠道走同一个 dispatch，所以人格、记忆、工具完全一致。
+ */
+async function phoneInbound({ core, body }) {
+  assertInitialized(core);
+  const phone = core.phone.assertPhone(body?.phoneId, body?.token);
+  const text = String(body?.text || '').trim();
+  if (!text) throw badRequest('消息不能为空');
+  core.phone.touch(phone);
+  const reply = await core.channels.dispatch({
+    channel: 'phone',
+    senderId: phone.id,
+    senderName: phone.name,
+    sessionId: phone.id,
+    text,
+  });
+  return { ok: true, reply: reply?.text || '', timedOut: Boolean(reply?.timedOut) };
+}
+
+function phoneForget({ core, params }) {
+  assertInitialized(core);
+  return { ok: true, ...core.phone.forget(params.id) };
+}
+
+/** 调试/自动化用：直接让手机执行一个动作（和助理的工具同一条通道）。 */
+async function phoneExec({ core, body }) {
+  assertInitialized(core);
+  const action = String(body?.action || '');
+  const result = await core.phone.call(action, body?.args || {}, { timeoutMs: body?.timeoutMs });
+  return { ok: true, ...result };
+}
+
+/**
+ * 手机端面板：只读/低风险的少量能力，用手机令牌鉴权。
+ * 这样单机模式不必开放整个管理 API，手机也能看模型、设备、改策略。
+ */
+async function phonePanel({ core, body }) {
+  assertInitialized(core);
+  const phone = core.phone.assertPhone(body?.phoneId, body?.token);
+  core.phone.touch(phone);
+  const action = String(body?.action || 'overview');
+
+  if (action === 'overview') {
+    const models = core.state.models();
+    const cluster = await core.cluster();
+    return {
+      ok: true,
+      harness: {
+        name: core.state.profile().name,
+        mode: core.mode,
+        endpoint: core.endpoint(),
+        version: VERSION,
+      },
+      phone: { id: phone.id, name: phone.name, model: phone.model },
+      model: models.default || null,
+      phones: core.phone.status().phones,
+      devices: (cluster.devices || []).map((device) => ({
+        id: device.id,
+        name: device.name,
+        online: Boolean(device.online),
+        role: device.role,
+        self: device.id === core.deviceId,
+      })),
+      policy: phonePolicy(core),
+    };
+  }
+
+  if (action === 'models') {
+    const result = await quickModels({ core });
+    return { ok: true, default: result.default, options: result.options };
+  }
+
+  if (action === 'set-model') {
+    return setDefaultModel({ core, body: { provider: body?.provider, model: body?.model } });
+  }
+
+  if (action === 'set-policy') {
+    return phonePolicyUpdate({
+      core,
+      body: {
+        autoApprove: body?.autoApprove,
+        allow: body?.allow,
+        deny: body?.deny,
+      },
+    });
+  }
+
+  // 授权确认：手机也能批准/拒绝需要确认的工具调用
+  if (action === 'approvals') {
+    return { ok: true, approvals: core.chat.listApprovals() };
+  }
+
+  if (action === 'messages') {
+    const sid = String(body?.sid || 'main');
+    if (sid !== 'main' && !core.sessions.get(sid)) throw notFound('会话不存在');
+    const limit = Math.min(Math.max(Number(body?.limit) || 60, 1), 200);
+    const before = String(body?.before || '');
+    const data = core.sessions.chat(sid).messages(limit, { before });
+    return {
+      ok: true,
+      sessionId: sid,
+      hasMore: data.hasMore,
+      messages: (data.messages || []).map((message) => ({
+        id: message.id,
+        role: message.role,
+        kind: message.kind,
+        text: message.text || '',
+        at: message.at,
+        images: Array.isArray(message.images) ? message.images : [],
+        runMs: message.runMs ?? null,
+      })),
+    };
+  }
+
+  if (action === 'send') {
+    const text = String(body?.text || '').trim();
+    if (!text) throw badRequest('消息不能为空');
+    const sid = String(body?.sid || 'main');
+    const chat = sid === 'main' ? core.chat : core.sessions.chat(sid);
+    const sent = await chat.send({ text });
+    return { ok: true, sessionId: sid, runId: sent.runId };
+  }
+
+  if (action === 'create-session') {
+    const title = String(body?.title || '').trim() || '新任务';
+    const objective = String(body?.objective || '').trim() || title;
+    const session = core.sessions.createTask({ title, objective });
+    return { ok: true, session };
+  }
+
+  if (action === 'stop-session') {
+    const sid = String(body?.sid || '');
+    if (!sid || sid === 'main') throw badRequest('主会话不能停止');
+    core.sessions.stop(sid);
+    return { ok: true };
+  }
+
+  if (action === 'tasks') {
+    const limit = Math.min(Math.max(Number(body?.limit) || 20, 1), 100);
+    const list = core.tasks.list({ limit });
+    return {
+      ok: true,
+      tasks: list.map((task) => ({
+        id: task.id,
+        title: task.title,
+        status: task.status,
+        createdAt: task.createdAt,
+        finishedAt: task.finishedAt || '',
+        deviceName: task.deviceName || core.settings.device.name,
+      })),
+      stats: core.tasks.stats(),
+    };
+  }
+
+  if (action === 'memory-save') {
+    const key = String(body?.key || '').trim();
+    const value = String(body?.value || '').trim();
+    if (!key || !value) throw badRequest('记忆的 key 和内容都不能为空');
+    core.memory.write({ key, value, kind: 'mem.set', tags: ['manual'] });
+    core.kick?.();
+    return { ok: true };
+  }
+
+  if (action === 'memory-delete') {
+    const key = String(body?.key || '').trim();
+    if (!key) throw badRequest('要删除哪条记忆');
+    core.state.set(key, null);
+    core.kick?.();
+    return { ok: true };
+  }
+
+  if (action === 'send-image') {
+    const base64 = String(body?.base64 || '');
+    if (!base64) throw badRequest('没有图片内容');
+    const buffer = Buffer.from(base64, 'base64');
+    if (buffer.length > 8 * 1024 * 1024) throw badRequest('图片太大了（上限 8MB）');
+    const { sha } = await core.blobs.put(buffer);
+    const sid = String(body?.sid || 'main');
+    const chat = sid === 'main' ? core.chat : core.sessions.chat(sid);
+    const sent = await chat.send({ text: String(body?.caption || ''), images: [sha] });
+    return { ok: true, sha, runId: sent.runId, sessionId: sid };
+  }
+
+  if (action === 'sessions') {
+    const list = core.sessions.list();
+    const simplify = (session) => ({
+      id: session.id,
+      title: session.title || '主会话',
+      status: session.status || 'idle',
+      lastLine: String(session.lastLine || '').slice(0, 80),
+      updatedAt: session.updatedAt || session.createdAt || '',
+      current: session.id === core.chat.sessionId,
+    });
+    return {
+      ok: true,
+      main: list.main ? simplify(list.main) : null,
+      tasks: (list.tasks || []).map(simplify).slice(0, 30),
+    };
+  }
+
+  if (action === 'memory') {
+    const entries = core.state.memory.list({ limit: 500 }) || [];
+    const items = entries
+      .filter((entry) => /^(profile|fact|journal)\//.test(entry.key))
+      .slice(0, 60)
+      .map((entry) => ({
+        key: entry.key,
+        label: entry.key.replace(/^(profile|fact|journal)\//, ''),
+        value: typeof entry.value === 'string' ? entry.value : (entry.value?.text || JSON.stringify(entry.value ?? '')),
+      }));
+    return { ok: true, items };
+  }
+
+  if (action === 'approve') {
+    const approved = Boolean(body?.approved);
+    const scope = body?.scope === 'session' ? 'session' : 'once';
+    core.chat.approve(body?.id, approved, scope);
+    core.audit.append({ actor: 'phone', action: 'phone.approve', target: String(body?.id), ok: approved });
+    return { ok: true, approved, scope };
+  }
+
+  throw badRequest(`不支持的手机面板操作：${action}`);
+}
+
+/** 手机端取图片：用手机令牌鉴权，避免把 UI 令牌塞进手机。 */
+function phoneBlob({ core, url, res }) {
+  assertInitialized(core);
+  core.phone.assertPhone(url.searchParams.get('phoneId'), url.searchParams.get('token'));
+  const sha = String(url.searchParams.get('sha') || '');
+  if (!/^[a-f0-9]{16,128}$/i.test(sha) || !core.blobs.has(sha)) throw notFound('图片不存在');
+  const buffer = core.blobs.read(sha);
+  res.writeHead(200, {
+    'content-type': 'image/png',
+    'cache-control': 'private, max-age=3600',
+    'content-length': buffer.length,
+  });
+  res.end(buffer);
+  return HANDLED;
+}
+
+/** 手机端：用配对码换令牌。 */
+function phonePair({ core, body }) {
+  assertInitialized(core);
+  const result = core.phone.pair({
+    code: body?.code,
+    name: body?.name,
+    model: body?.model,
+    capabilities: body?.capabilities,
+    deviceKey: body?.deviceKey,
+  });
+  core.audit.append({ actor: 'phone', action: 'phone.pair', target: result.phoneId });
+  return { ok: true, ...result };
+}
+
+/** 手机端：长轮询领命令。 */
+function phonePoll({ core, url }) {
+  assertInitialized(core);
+  const phoneId = url.searchParams.get('phoneId');
+  const token = url.searchParams.get('token');
+  const wait = Number(url.searchParams.get('wait')) || 20_000;
+  return core.phone.poll(phoneId, token, wait);
+}
+
+/** 手机端：回传结果。 */
+function phoneResult({ core, body }) {
+  assertInitialized(core);
+  return core.phone.result(body?.phoneId, body?.token, body?.commandId, body);
+}
+
+function listSessionsApi({ core }) {
+  assertInitialized(core);
+  return { ok: true, ...core.sessions.list() };
+}
+
+function createSessionApi({ core, body }) {
+  assertInitialized(core);
+  const session = core.sessions.createTask({
+    title: body?.title,
+    objective: body?.objective,
+    acceptance: body?.acceptance,
+    workdir: body?.workdir,
+    maxRounds: body?.maxRounds,
+    owner: 'user',
+  });
+  return { ok: true, session };
+}
+
+function updateSessionApi({ core, body }) {
+  assertInitialized(core);
+  const sid = String(body?.sid || '');
+  if (!sid || !core.sessions.get(sid)) throw notFound('会话不存在');
+  const action = String(body?.action || 'update');
+  if (action === 'read') return { ok: true, session: core.sessions.markRead(sid) };
+  if (action === 'start') {
+    const started = core.sessions.start(sid);
+    return { ok: true, started, session: core.sessions.get(sid) };
+  }
+  if (action === 'stop') {
+    core.sessions.stop(sid);
+    return { ok: true, session: core.sessions.touch(sid, { status: 'cancelled', lastLine: '已取消' }) };
+  }
+  if (action === 'archive') {
+    core.sessions.stop(sid);
+    return { ok: true, session: archiveSession(core, sid) };
+  }
+  if (action === 'unarchive') return { ok: true, session: unarchiveSession(core, sid) };
+  if (action === 'delete') {
+    core.sessions.stop(sid);
+    return { ok: true, ...deleteSession(core, sid) };
+  }
+  return {
+    ok: true,
+    session: core.sessions.touch(sid, {
+      status: body?.status,
+      title: body?.title,
+      notify: body?.notify,
+    }),
+  };
+}
+
+/** 批量归档 / 还原 / 彻底删除。 */
+function bulkSessionsApi({ core, body }) {
+  assertInitialized(core);
+  const ids = (Array.isArray(body?.ids) ? body.ids : []).map(String).filter((sid) => sid && sid !== 'main');
+  const action = String(body?.action || '');
+  let changed = 0;
+  for (const sid of ids) {
+    if (!core.sessions.get(sid)) continue;
+    core.sessions.stop(sid);
+    if (action === 'archive') archiveSession(core, sid);
+    else if (action === 'unarchive') unarchiveSession(core, sid);
+    else if (action === 'delete') deleteSession(core, sid);
+    else throw badRequest(`不支持的批量操作：${action}`);
+    changed += 1;
+  }
+  return { ok: true, changed, action };
+}
+
+async function chatSend({ core, body }) {
+  assertInitialized(core);
+  if (core.mode === 'client') return proxyChat(core, 'POST', '/api/chat/messages', body || {});
+  const sid = String(body?.sid || 'main');
+  if (sid !== 'main') {
+    if (!core.sessions.get(sid)) throw notFound('会话不存在');
+    // 用户插话：任务在跑就只写历史（下一步读到），没在跑就直接开一轮。
+    core.sessions.message(sid, String(body?.text || ''));
+    return { ok: true, sessionId: sid, inserted: true };
+  }
+  const result = await core.chat.send({
+    text: body?.text,
+    images: body?.images,
+    files: body?.files,
+    autoApprove: Boolean(body?.autoApprove),
+  });
+  return { ok: true, runId: result.runId, message: result.userMessage };
+}
+
+function chatStop({ core, body }) {
+  assertInitialized(core);
+  if (core.mode === 'client') return proxyChat(core, 'POST', '/api/chat/stop', body || {});
+  const sid = String(body?.sid || 'main');
+  return { ok: true, stopped: core.sessions.chat(sid).stop() };
+}
+
+function chatApprove({ core, body }) {
+  assertInitialized(core);
+  if (core.mode === 'client') return proxyChat(core, 'POST', '/api/chat/approve', body || {});
+  const id = String(body?.id || '');
+  if (!id) throw badRequest('缺少批准 ID');
+  core.chat.approve(id, Boolean(body?.approve), body?.scope === 'session' ? 'session' : 'once');
+  return { ok: true };
+}
+
+/** 大脑在哪、连不连得上。 */
+function brainStatus({ core }) {
+  assertInitialized(core);
+  return {
+    ok: true,
+    brain: core.brain,
+    mode: core.mode,
+    reachable: core.brainReachable,
+    serverUrl: core.mode === 'client' ? core.settings.serverUrl || '' : '',
+    deviceId: core.deviceId,
+  };
+}
+
+/* ------------------------------- 渠道 ------------------------------- */
+
+/** 返回渠道状态，但永远不回传 secret。 */
+function channelView(channel, core = null) {
+  return {
+    name: channel.name,
+    transport: channel.transport,
+    platform: channel.platform,
+    deviceId: channel.deviceId || '',
+    local: core ? Boolean(core.channels?.owns?.(channel)) : true,
+    enabled: channel.enabled !== false,
+    description: channel.description,
+    open: channel.open === true,
+    allow: channel.allow || [],
+    hasSecret: Boolean(channel.secret),
+    updatedAt: channel.updatedAt,
+  };
+}
+
+function listChannels({ core }) {
+  assertInitialized(core);
+  const status = core.channels?.status?.() || { channels: [], activeRuns: 0 };
+  return {
+    ok: true,
+    ...status,
+    channels: (core.state.channels?.() || []).map((channel) => channelView(channel, core)),
+  };
+}
+
+function putChannel({ core, body }) {
+  assertInitialized(core);
+  const channel = core.state.upsertChannel(body || {});
+  core.audit.append({ actor: 'local', action: 'channel.write', target: channel.name });
+  core.kick();
+  return { ok: true, channel: channelView(channel, core) };
+}
+
+function deleteChannel({ core, url }) {
+  assertInitialized(core);
+  const name = url.searchParams.get('name');
+  if (!name) throw badRequest('缺少 name');
+  core.state.removeChannel(name);
+  core.audit.append({ actor: 'local', action: 'channel.remove', target: name });
+  core.kick();
+  return { ok: true };
+}
+
+/**
+ * 通用 webhook 入站：签名由渠道自己的 secret 校验（不是 uiToken），
+ * 所以这条路由是 public 的，但没签名进不来。
+ */
+async function channelInbound({ core, params, req, rawBody }) {
+  assertInitialized(core);
+  const headers = {
+    'x-n0ts-timestamp': req.headers['x-n0ts-timestamp'],
+    'x-n0ts-signature': req.headers['x-n0ts-signature'],
+    'x-n0ts-idempotency-key': req.headers['x-n0ts-idempotency-key'],
+  };
+  const raw = Buffer.isBuffer(rawBody) ? rawBody : Buffer.alloc(0);
+  return core.channels.inbound(params.name, { headers, raw });
+}
+
+/** 飞书：开始扫码创建应用（官方 registerApp，链接/二维码由飞书返回）。 */
+async function feishuRegisterStart({ core }) {
+  assertInitialized(core);
+  const session = startFeishuRegister();
+  await waitFeishuReady(session.id);
+  if (!session.url && session.status === 'pending') {
+    session.status = 'error';
+    session.error = session.error || '飞书没有返回创建链接（检查网络或稍后重试）';
+  }
+  return { ok: true, ...publicFeishuSession(session) };
+}
+
+/** 飞书：查询扫码进度；成功后自动建成 koishi 渠道并重连。 */
+async function feishuRegisterStatus({ core, params }) {
+  assertInitialized(core);
+  const session = getFeishuRegister(params.id);
+  if (!session) throw notFound('这个扫码会话不存在或已过期');
+  if (session.status === 'done' && session.secret && !session.saved) {
+    core.state.upsertChannel({
+      name: 'feishu',
+      transport: 'koishi',
+      platform: 'feishu',
+      description: '扫码创建（飞书）',
+      enabled: true,
+      options: { appId: session.appId, appSecret: session.secret, protocol: 'ws' },
+    });
+    core.kick();
+    await core.channels.restartKoishi?.();
+    session.saved = true;
+  }
+  return { ok: true, ...publicFeishuSession(session), saved: Boolean(session.saved) };
+}
+
+/** QQ 官方：开始扫码创建机器人（腾讯官方 connector）。 */
+async function qqRegisterStart({ core }) {
+  assertInitialized(core);
+  const session = startQqRegister();
+  await waitQqReady(session.id);
+  if (!session.url && session.status === 'pending') {
+    session.status = 'error';
+    session.error = session.error || 'QQ 没有返回二维码（检查网络或稍后重试）';
+  }
+  return { ok: true, ...publicQqSession(session) };
+}
+
+/** QQ 官方：查询扫码进度；成功后自动建成 koishi 渠道并重连。 */
+async function qqRegisterStatus({ core, params }) {
+  assertInitialized(core);
+  const session = getQqRegister(params.id);
+  if (!session) throw notFound('这个扫码会话不存在或已过期');
+  if (session.status === 'done' && session.secret && !session.saved) {
+    core.state.upsertChannel({
+      name: 'qq',
+      transport: 'koishi',
+      platform: 'qq',
+      description: '扫码创建（QQ 官方）',
+      enabled: true,
+      options: { id: session.appId, secret: session.secret, type: 'private', protocol: 'websocket', intents: 33554432 },
+    });
+    core.kick();
+    await core.channels.restartKoishi?.();
+    session.saved = true;
+  }
+  return { ok: true, ...publicQqSession(session), saved: Boolean(session.saved) };
+}
+
+async function deviceExec({ core, body }) {
+  assertInitialized(core);
+  const tool = String(body?.tool || '');
+  const handler = core.deviceTools?.[tool];
+  if (!handler) throw badRequest(`未知的设备工具：${tool || '(空)'}`);
+  const result = await handler.run(body?.args || {}, { approved: Boolean(body?.approved) });
+  return { ok: true, result };
+}
+
+function voiceStatus({ core }) {
+  assertInitialized(core);
+  return { ok: true, ...core.voice.status() };
+}
+
+function updateVoiceConfig({ core, body }) {
+  assertInitialized(core);
+  core.state.updateVoice(body || {});
+  core.kick();
+  if (core.state.voice().enabled) core.voice.restart();
+  else core.voice.stop();
+  return { ok: true, ...core.voice.status() };
+}
+
+function armVoice({ core }) {
+  assertInitialized(core);
+  return { ok: true, ...core.voice.startPtt(30) };
+}
+
+function voicePtt({ core, body }) {
+  assertInitialized(core);
+  if (body?.action === 'stop') return { ok: true, ...core.voice.stopPtt() };
+  return { ok: true, ...core.voice.startPtt(30) };
+}
+
+/** 本机装了哪些离线识别器（只做 which/where，不猜）。 */
+function voiceEngines({ core }) {
+  assertInitialized(core);
+  return { ok: true, engines: detectRecognizers(), current: core.state.voice() };
+}
+
+/** 试跑一段识别命令，最多几秒，告诉用户「有没有真的识别出句子」。 */
+async function voiceTest({ core, body }) {
+  assertInitialized(core);
+  const config = core.state.voice();
+  const command = String(body?.command ?? config.sttCommand ?? '').trim();
+  const format = body?.format ? (body.format === 'lines' ? 'lines' : 'json') : config.sttFormat === 'lines' ? 'lines' : 'json';
+  const result = await testRecognitionCommand({ command, format, seconds: body?.seconds });
+  core.audit.append({
+    actor: 'local',
+    action: 'voice.test',
+    target: command.slice(0, 80),
+    ok: result.ok,
+    detail: { reason: result.reason, events: result.events.length },
+  });
+  return { ok: true, ...result };
+}
+
+/* ------------------------------- 模型 ------------------------------- */
+
+const POPULAR_PROVIDERS = [
+  'deepseek',
+  'openai',
+  'anthropic',
+  'google',
+  'openrouter',
+  'groq',
+  'mistral',
+  'xai',
+  'moonshotai',
+  'zhipuai',
+  'alibaba',
+  'siliconflow',
+  'ollama',
+];
+
+async function catalogFor(core) {
+  return loadCatalog({ cacheFile: core.paths.catalog, logger: core.logger });
+}
+
+function providerSummary(provider, config) {
+  const conf = config.providers[provider.id] || {};
+  return {
+    id: provider.id,
+    name: provider.name,
+    kind: providerKind(provider),
+    custom: Boolean(provider.custom),
+    baseURL: conf.baseURL || provider.api || '',
+    hasKey: Boolean(conf.apiKey),
+    keyHint: conf.apiKey ? `••••${String(conf.apiKey).slice(-4)}` : '',
+    modelCount: (provider.models || []).length,
+    configured: Boolean(conf.apiKey),
+  };
+}
+
+/** 输入框右下角的模型选择器：只列已配置 Key 的供应商与模型。 */
+async function quickModels({ core }) {
+  assertInitialized(core);
+  const { catalog } = await catalogFor(core);
+  const config = core.state.models();
+  const merged = mergeProviders(catalog, config);
+  const options = [];
+  for (const provider of merged) {
+    if (!config.providers[provider.id]?.apiKey) continue;
+    for (const model of (provider.models || []).slice(0, 80)) {
+      options.push({ provider: provider.id, providerName: provider.name, model: model.id, name: model.name || model.id });
+    }
+  }
+  return { ok: true, default: config.default, options };
+}
+
+/** 只切默认模型，不动供应商配置。 */
+function setDefaultModel({ core, body }) {
+  assertInitialized(core);
+  const provider = String(body?.provider || '').trim();
+  const model = String(body?.model || '').trim();
+  if (!provider || !model) throw badRequest('缺少 provider 或 model');
+  const config = core.state.models();
+  if (!config.providers[provider]?.apiKey) throw badRequest('这个供应商还没有配置 API Key');
+  core.state.setModels({ ...config, default: { provider, model } });
+  core.kick();
+  return { ok: true, default: { provider, model } };
+}
+
+async function listModels({ core }) {  assertInitialized(core);
+  const { catalog, source } = await catalogFor(core);
+  const config = core.state.models();
+  const merged = mergeProviders(catalog, config);
+  const providers = merged.map((provider) => providerSummary(provider, config));
+  const rank = (provider) => (provider.configured ? 0 : POPULAR_PROVIDERS.includes(provider.id) ? 1 : 2);
+  providers.sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name));
+  const defaultProvider = config.default?.provider ? providers.find((item) => item.id === config.default.provider) : null;
+  return {
+    ok: true,
+    source,
+    updatedAt: catalog.updatedAt,
+    default: config.default,
+    defaultProvider: defaultProvider || null,
+    providers,
+  };
+}
+
+async function modelCatalog({ core, url }) {
+  assertInitialized(core);
+  const { catalog, source } = await catalogFor(core);
+  const config = core.state.models();
+  const query = String(url.searchParams.get('q') || '').trim().toLowerCase();
+  const exactId = String(url.searchParams.get('id') || '').trim();
+  const merged = mergeProviders(catalog, config);
+
+  let providers = merged;
+  if (exactId) {
+    // 点开某个供应商时按 id 精确查找：不能再用 q（“deepseek”会命中一堆提供 deepseek 模型的供应商）。
+    const match = merged.find((provider) => provider.id === exactId);
+    if (!match) throw notFound(`供应商不存在：${exactId}`);
+    providers = [match];
+  } else if (query) {
+    providers = merged.filter(
+      (provider) =>
+        provider.id.toLowerCase().includes(query) ||
+        provider.name.toLowerCase().includes(query) ||
+        (provider.models || []).some(
+          (model) => model.id.toLowerCase().includes(query) || model.name.toLowerCase().includes(query),
+        ),
+    );
+  } else {
+    const popular = POPULAR_PROVIDERS.map((id) => merged.find((provider) => provider.id === id)).filter(Boolean);
+    const rest = merged.filter((provider) => !POPULAR_PROVIDERS.includes(provider.id));
+    providers = [...popular, ...rest];
+  }
+
+  const limit = Number(url.searchParams.get('limit')) || (query ? 40 : 60);
+  return {
+    ok: true,
+    source,
+    updatedAt: catalog.updatedAt,
+    total: providers.length,
+    providers: providers.slice(0, limit).map((provider) => {
+      const conf = config.providers[provider.id] || {};
+      const models = (provider.models || [])
+        .filter(
+          (model) =>
+            !query || model.id.toLowerCase().includes(query) || model.name.toLowerCase().includes(query) || provider.name.toLowerCase().includes(query),
+        )
+        .slice(0, query ? 120 : 80)
+        .map((model) => ({
+          id: model.id,
+          name: model.name,
+          reasoning: Boolean(model.reasoning),
+          toolCall: Boolean(model.toolCall),
+          context: model.context || 0,
+          costIn: model.costIn,
+          costOut: model.costOut,
+        }));
+      return {
+        ...providerSummary(provider, config),
+        baseURL: conf.baseURL || provider.api || '',
+        doc: provider.doc || '',
+        models,
+      };
+    }),
+  };
+}
+
+async function saveModelProvider({ core, body }) {
+  assertInitialized(core);
+  const input = body?.provider || {};
+  const id = String(input.id || '').trim();
+  if (!/^[A-Za-z0-9._:-]{1,64}$/.test(id)) throw badRequest('供应商 ID 只能包含字母、数字、. _ : -');
+
+  const config = core.state.models();
+  const providers = { ...config.providers };
+  const existing = providers[id] || {};
+  const isCustom = Boolean(input.custom ?? existing.custom ?? id.startsWith('custom_'));
+  const baseURL = input.baseURL !== undefined ? String(input.baseURL).trim().replace(/\/+$/, '') : existing.baseURL || '';
+  if (isCustom && !baseURL) throw badRequest('自定义供应商需要填写接口地址');
+
+  const next = {
+    ...existing,
+    name: String(input.name || existing.name || id).slice(0, 80),
+    baseURL,
+    kind: input.kind || existing.kind || 'openai',
+    custom: isCustom,
+    updatedAt: new Date().toISOString(),
+  };
+  if (input.apiKey !== undefined) {
+    const key = String(input.apiKey).trim();
+    if (key) next.apiKey = key.slice(0, 400);
+    else delete next.apiKey;
+  }
+  if (Array.isArray(input.models) && input.models.length) {
+    next.models = input.models
+      .map((model) => ({ id: String(model.id || '').slice(0, 120), name: String(model.name || model.id || '').slice(0, 160) }))
+      .filter((model) => model.id)
+      .slice(0, 200);
+  }
+  providers[id] = next;
+
+  let def = config.default;
+  const requestedModel = String(body?.makeDefault?.model || body?.model || '').trim();
+  if (body?.makeDefault || !def) {
+    if (!requestedModel) throw badRequest('请选择一个默认模型');
+    def = { provider: id, model: requestedModel };
+  }
+
+  core.state.setModels({ ...config, providers, default: def });
+  core.kick();
+  return { ok: true, default: def, provider: maskProvider(next) };
+}
+
+function removeModelProvider({ core, url }) {
+  assertInitialized(core);
+  const id = url.searchParams.get('provider');
+  if (!id) throw badRequest('缺少 provider');
+  const config = core.state.models();
+  if (!config.providers[id]) throw notFound('该供应商还没有配置');
+  const providers = { ...config.providers };
+  delete providers[id];
+  const def = config.default?.provider === id ? null : config.default;
+  core.state.setModels({ ...config, providers, default: def });
+  core.kick();
+  return { ok: true };
+}
+
+async function resolveProviderConfig(core, providerId) {
+  const { catalog } = await catalogFor(core);
+  const config = core.state.models();
+  const provider = mergeProviders(catalog, config).find((item) => item.id === providerId);
+  if (!provider) throw notFound('供应商不存在');
+  const conf = config.providers[providerId] || {};
+  return { provider, conf, config };
+}
+
+async function testModel({ core, body }) {
+  assertInitialized(core);
+  const providerId = String(body?.providerId || '').trim();
+  if (!providerId) throw badRequest('缺少 providerId');
+  const { provider, conf } = await resolveProviderConfig(core, providerId);
+  const apiKey = String(body?.apiKey || conf.apiKey || '').trim();
+  if (!apiKey) throw badRequest('请先填写 API Key');
+  const model =
+    String(body?.model || '').trim() ||
+    (core.state.models().default?.provider === providerId ? core.state.models().default.model : '') ||
+    provider.models?.[0]?.id;
+  const result = await testProvider({
+    provider,
+    apiKey,
+    baseURL: conf.baseURL,
+    model,
+  });
+  core.audit.append({ actor: 'local', action: 'model.test', target: providerId, ok: true, detail: { model, latencyMs: result.latencyMs } });
+  return { ok: true, ...result };
+}
+
+async function modelChat({ core, body }) {
+  assertInitialized(core);
+  const config = core.state.models();
+  const providerId = String(body?.providerId || config.default?.provider || '').trim();
+  if (!providerId) throw badRequest('还没有配置模型供应商');
+  const { provider, conf } = await resolveProviderConfig(core, providerId);
+  if (!conf.apiKey) throw badRequest('该供应商还没有 API Key');
+  const model = String(body?.model || (config.default?.provider === providerId ? config.default.model : '') || '').trim();
+  if (!model) throw badRequest('请选择模型');
+
+  const messages = Array.isArray(body?.messages) && body.messages.length
+    ? body.messages.map((message) => ({ role: String(message.role || 'user'), content: String(message.content || '') })).slice(-20)
+    : [{ role: 'user', content: String(body?.prompt || '').slice(0, 8000) }];
+  if (!messages[0]?.content) throw badRequest('请输入内容');
+
+  const result = await chatCompletion({
+    provider,
+    apiKey: conf.apiKey,
+    baseURL: conf.baseURL,
+    model,
+    messages,
+    system: typeof body?.system === 'string' ? body.system : core.state.personaPrompt(),
+    temperature: body?.temperature !== undefined ? Number(body.temperature) : undefined,
+    maxTokens: body?.maxTokens ? Number(body.maxTokens) : 800,
+  });
+  core.audit.append({ actor: 'local', action: 'model.chat', target: `${providerId}/${model}`, detail: { chars: (result.text || '').length } });
+  return { ok: true, ...result };
+}
+
+/* ------------------------------- 审计/附件 ------------------------------- */
+
+async function browserStatus({ core }) {
+  assertInitialized(core);
+  return { ok: true, ...(await core.browser.status()) };
+}
+
+/** 已安装但桥接没跑时，一键启动（官方 CLI 的 start 幂等）。 */
+async function browserStart({ core }) {
+  assertInitialized(core);
+  const status = await core.browser.start();
+  core.audit.append({ actor: 'local', action: 'browser.start', target: 'kimi-webbridge', ok: Boolean(status.running) });
+  return { ok: true, ...status };
+}
+
+function listAudit({ core, url }) {
+  assertInitialized(core);
+  return { ok: true, entries: core.audit.tail(Number(url.searchParams.get('limit')) || 100) };
+}
+
+async function getBlob({ core, params, res }) {
+  assertInitialized(core);
+  let buffer;
+  if (core.blobs.has(params.sha)) {
+    buffer = core.blobs.read(params.sha);
+  } else {
+    // 本机没有：去集群里找（另一台电脑发的图片，手机/服务器也能看到）。
+    buffer = await core.fetchBlobFromCluster?.(params.sha);
+    if (!buffer) throw notFound('文件不存在');
+  }
+  const mime = buffer[0] === 0x89 && buffer[1] === 0x50
+    ? 'image/png'
+    : buffer[0] === 0xff && buffer[1] === 0xd8
+      ? 'image/jpeg'
+      : buffer[0] === 0x47 && buffer[1] === 0x49
+        ? 'image/gif'
+        : 'application/octet-stream';
+  res.writeHead(200, {
+    'content-type': mime,
+    'content-length': buffer.length,
+    'cache-control': 'public, max-age=31536000, immutable',
+  });
+  res.end(buffer);
+  return HANDLED;
+}
+
+/** 给「跨设备取附件」用的 base64 版本（JSON 通道传不了裸二进制）。 */
+function getBlobBase64({ core, params }) {
+  assertInitialized(core);
+  const buffer = core.blobs.read(params.sha);
+  return { ok: true, sha: params.sha, bytes: buffer.length, base64: buffer.toString('base64') };
+}
+
+/** 一键导出备份到软件目录旁边。 */
+function createBackup({ core, body }) {
+  assertInitialized(core);
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+  const fallback = join(dirname(core.home), `${basename(core.home)}-backup-${stamp}`);
+  const out = String(body?.out || '').trim() || fallback;
+  const manifest = exportHarness({ home: core.home, out });
+  core.audit.append({ actor: 'local', action: 'backup.export', target: out });
+  return { ok: true, path: out, manifest };
+}
+
+async function putBlob({ core, rawBody }) {
+  assertInitialized(core);
+  const raw = Buffer.isBuffer(rawBody) ? rawBody : Buffer.alloc(0);
+  const result = await core.blobs.put(raw);
+  return { ok: true, ...result };
+}
+
+/* -------------------------------- SSE -------------------------------- */
+
+function events({ core, req, res }) {
+  assertInitialized(core);
+  initSse(res);
+  writeSse(res, 'hello', { version: VERSION, time: new Date().toISOString() });
+
+  const forward = (event) => (payload) => writeSse(res, event, payload);
+  const subscriptions = [
+    ['task.updated', forward('task.updated')],
+    ['task.output', forward('task.output')],
+    ['device.updated', forward('device.updated')],
+    ['discovery.updated', forward('discovery.updated')],
+    ['chat.event', forward('chat.event')],
+    ['state.updated', forward('state.updated')],
+    ['schedule.updated', forward('schedule.updated')],
+  ];
+  for (const [event, handler] of subscriptions) core.events.on(event, handler);
+
+  const heartbeat = setInterval(() => {
+    try {
+      res.write(`: ping ${Date.now()}\n\n`);
+    } catch {
+      /* ignore */
+    }
+  }, 20_000);
+  heartbeat.unref?.();
+
+  const cleanup = () => {
+    clearInterval(heartbeat);
+    for (const [event, handler] of subscriptions) core.events.off(event, handler);
+  };
+  req.on('close', cleanup);
+  res.on('close', cleanup);
+  return HANDLED;
+}
+
+/* ------------------------------- 静态文件 ------------------------------- */
+
+export function serveStatic(req, res, pathname) {
+  let relative = normalize(decodeURIComponent(pathname)).replace(/^([/\\])+/, '');
+  if (!relative || relative === '.') relative = 'index.html';
+  const file = resolve(join(WEB_DIR, relative));
+  if (!file.startsWith(WEB_DIR)) {
+    sendJson(res, 403, { ok: false, error: { code: 'forbidden', message: '非法路径' } });
+    return true;
+  }
+  if (!existsSync(file) || !statSync(file).isFile()) {
+    sendJson(res, 404, { ok: false, error: { code: 'not_found', message: '文件不存在' } });
+    return true;
+  }
+  res.writeHead(200, {
+    'content-type': MIME[extname(file).toLowerCase()] || 'application/octet-stream',
+    'content-length': statSync(file).size,
+    // 本地应用：宁可每次重新加载，也不要升级后还跑着缓存的旧前端。
+    'cache-control': 'no-store',
+    'content-security-policy':
+      "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'",
+  });
+  createReadStream(file).pipe(res);
+  return true;
+}
+
+/* -------------------------------- 工具 -------------------------------- */
+
+function matchPath(pattern, pathname) {
+  const a = pattern.split('/').filter(Boolean);
+  const b = pathname.split('/').filter(Boolean);
+  if (a.length !== b.length) return null;
+  const params = {};
+  for (let i = 0; i < a.length; i++) {
+    if (a[i].startsWith(':')) params[a[i].slice(1)] = decodeURIComponent(b[i]);
+    else if (a[i] !== b[i]) return null;
+  }
+  return params;
+}
+
+function shouldParseBody(req, url) {
+  if (url?.pathname === '/api/blobs') return false;
+  return ['POST', 'PUT', 'PATCH'].includes(req.method);
+}
+
+function parseJson(raw) {
+  try {
+    return JSON.parse(raw.toString('utf8'));
+  } catch {
+    throw badRequest('请求体不是合法 JSON');
+  }
+}
+
+/** 支持三种粘贴格式：n0ts:// 链接、base64 配对串、或纯 JSON。 */
+/**
+ * @param {string} input
+ * @returns {{ endpoint: string, code: string } | null}
+ */
+export function parsePairingInput(input) {
+  const text = String(input || '').trim();
+  if (!text) return null;
+  try {
+    if (text.startsWith('n0ts://')) {
+      const url = new URL(text);
+      return { endpoint: url.searchParams.get('endpoint') || '', code: url.searchParams.get('code') || '' };
+    }
+    if (text.startsWith('{')) {
+      const parsed = JSON.parse(text);
+      return { endpoint: parsed.endpoint, code: parsed.code };
+    }
+    const parsed = JSON.parse(Buffer.from(text, 'base64url').toString('utf8'));
+    return { endpoint: parsed.endpoint, code: parsed.code };
+  } catch {
+    return null;
+  }
+}
+
+export { nextRun, parseCron };

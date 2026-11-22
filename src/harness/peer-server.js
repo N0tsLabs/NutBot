@@ -10,14 +10,14 @@ import { createLogger } from '../core/logger.js';
 import { badRequest, notFound } from '../core/errors.js';
 import { VERSION } from '../core/config.js';
 import { acceptPair, verifySignature } from './pairing.js';
-import { readBody, sendJson } from './http.js';
+import { sendJson } from './http.js';
 
 const PAIR_WINDOW_MS = 10 * 60 * 1000;
 const PAIR_MAX_ATTEMPTS = 20;
 
 export class PeerServer {
   /**
-   * @param {{ settings: any, state: any, memory: any, tasks: any, blobs?: any, codeStore: any, nonces: any, logger?: any }} options
+   * @param {{ settings: any, state: any, memory: any, tasks: any, blobs?: any, codeStore: any, nonces: any, logger?: any, linkServer?: any, localFetch?: Function }} options
    */
   constructor(options) {
     this.settings = options.settings;
@@ -115,14 +115,24 @@ export class PeerServer {
 
     if (path === '/peer/rpc' && req.method === 'POST') {
       const body = parseJson(rawBody);
-      if (!body?.path) throw badRequest('缺少 path');
       // 服务器模式：支持 target 路由；局域网直连：只在本机执行。
       if (this.linkServer) {
-        if (!body.target) throw badRequest('缺少 target');
+        if (!body?.target) throw badRequest('缺少 target');
+        if (body.enc) {
+          // 端到端加密：服务器只转发密文，既不解密也不判断内容。
+          const result = await this.linkServer.rpc(body.target, 'POST', '/peer/rpc', undefined, {
+            enc: body.enc,
+            from: body.from,
+          });
+          sendJson(res, 200, result);
+          return true;
+        }
+        if (!body.path) throw badRequest('缺少 path');
         const result = await this.linkServer.rpc(body.target, body.method || 'GET', body.path, body.body);
         sendJson(res, 200, result);
         return true;
       }
+      if (!body?.path) throw badRequest('缺少 path');
       if (!this.localFetch) throw notFound('当前设备不支持中继');
       const result = await this.localFetch(body.path, body.method || 'GET', body.body);
       sendJson(res, 200, result);

@@ -7,6 +7,8 @@ import { badRequest } from '../core/errors.js';
 import { randomId } from '../core/ids.js';
 import { MemoryStore, validateKey } from './store.js';
 import { OpLog } from './oplog.js';
+import { FACT_PREFIX, normalizeFact, oneLine, scoreFact, tokenize } from './facts.js';
+import { lastTidyAt, tidyFacts } from './consolidate.js';
 
 const VALID_KINDS = new Set(['mem.set', 'mem.del', 'mem.append']);
 
@@ -180,8 +182,56 @@ export class MemoryService {
     return this.store.search(query, limit);
   }
 
+  /**
+   * 按当前问题召回上下文：profile 永远带，fact 按「相关度 + 新近度 + 重要度」排序后按预算截断。
+   * 这取代了「按更新时间取前 N 条」——同样的预算里，与这句话相关的事实优先。
+   * @param {string} query 用户这句话
+   * @param {{ maxChars?: number, now?: number }} [options]
+   */
+  recall(query, options = {}) {
+    const maxChars = Math.max(100, Number(options.maxChars) || 1500);
+    const now = options.now || Date.now();
+    const lines = [];
+    let used = 0;
+    const push = (line) => {
+      if (used + line.length + 1 > maxChars) return false;
+      lines.push(line);
+      used += line.length + 1;
+      return true;
+    };
+
+    for (const entry of this.list({ prefix: 'profile/', limit: 50 })) {
+      if (entry.type !== 'value' || entry.deleted || entry.value === '' || entry.value == null) continue;
+      push(`- ${String(entry.key).replace(/^profile\//, '')}: ${oneLine(entry.value, 200)}`);
+    }
+
+    const tokens = tokenize(query);
+    const facts = this.list({ prefix: FACT_PREFIX, limit: 500 })
+      .filter((entry) => entry.type === 'value' && !entry.deleted)
+      .map((entry) => ({ key: entry.key, updatedAt: entry.updatedAt || 0, fact: normalizeFact(entry.value) }))
+      .filter((item) => item.fact.text && !item.fact.validTo)
+      .map((item) => ({ ...item, score: scoreFact(item.fact, tokens, now) }))
+      .sort((a, b) => b.score - a.score || b.updatedAt - a.updatedAt);
+
+    for (const item of facts) {
+      if (!push(`- ${item.fact.text}`)) break;
+    }
+    return lines.join('\n');
+  }
+
+  /** 兼容旧接口：不带问题，按新近度取。 */
   prompt(maxChars) {
-    return this.store.toPrompt(maxChars);
+    return this.recall('', { maxChars });
+  }
+
+  /** 整理：归档重复与过期事实，返回报告。 */
+  tidy(options = {}) {
+    return tidyFacts(this, options);
+  }
+
+  /** 上次整理时间（毫秒）。 */
+  lastTidyAt() {
+    return lastTidyAt(this);
   }
 
   stats() {

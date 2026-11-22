@@ -1,0 +1,493 @@
+/**
+ * 会话管理：主会话一个，任务会话若干。
+ *
+ * 每个会话一个 ChatService 实例（历史、审批、压缩、终止互相独立），
+ * 共享同一份 core（模型、记忆、工具、op log）。
+ *
+ * 双层结构：主助理管理任务会话；任务通过 session-event 上报进展/待决策/完成，
+ * 主助理读事件后验收、打回或继续。任务不再「跑完一轮就停」。
+ */
+import { ChatService } from './chat.js';
+import { randomId } from '../core/ids.js';
+import {
+  MAIN_SESSION,
+  appendSessionEvent,
+  bumpRound,
+  consumeSessionEvents,
+  createTask,
+  listSessionEvents,
+  listSessions,
+  markRead,
+  pendingSessionEvents,
+  readSession,
+  updateSession,
+} from './sessions.js';
+
+export class SessionService {
+  constructor(options) {
+    this.core = options.core;
+    this.logger = options.logger || null;
+    this.chats = new Map();
+    /** 任务默认自动续轮；测试可关掉。 */
+    this.autoContinue = options.autoContinue !== false;
+    this.continueDelayMs = Number.isFinite(options.continueDelayMs) ? Number(options.continueDelayMs) : 350;
+    this.continueTimers = new Map();
+    /** 测试可以注入一个假的 ChatService 工厂。 */
+    this.createChat = options.createChat || ((sid) => new ChatService({
+      core: this.core,
+      sessionId: sid,
+      logger: this.logger,
+    }));
+  }
+
+  chat(sid = MAIN_SESSION) {
+    if (!this.chats.has(sid)) this.chats.set(sid, this.createChat(sid));
+    return this.chats.get(sid);
+  }
+
+  get main() {
+    return this.chat(MAIN_SESSION);
+  }
+
+  list() {
+    return listSessions(this.core);
+  }
+
+  get(sid) {
+    return readSession(this.core, sid);
+  }
+
+  touch(sid, patch) {
+    try {
+      return updateSession(this.core, sid, patch);
+    } catch {
+      return null;
+    }
+  }
+
+  markRead(sid) {
+    try {
+      return markRead(this.core, sid);
+    } catch {
+      return null;
+    }
+  }
+
+  /* ------------------------------ 事件 ------------------------------ */
+
+  appendEvent(sid, event) {
+    const saved = appendSessionEvent(this.core, sid, event);
+    this.core.events.emit('chat.event', { type: 'session.event', sessionId: sid, event: saved });
+    return saved;
+  }
+
+  events(sid, options = {}) {
+    return listSessionEvents(this.core, { sid, ...options });
+  }
+
+  pendingEvents(limit = 50) {
+    return pendingSessionEvents(this.core, limit);
+  }
+
+  consumeEvents(sid) {
+    const events = listSessionEvents(this.core, { sid, unconsumedOnly: true, limit: 200 });
+    return consumeSessionEvents(this.core, events);
+  }
+
+  /* ------------------------------ 任务 ------------------------------ */
+
+  /** 建一个任务并立刻开跑。 */
+  createTask(input = {}) {
+    const session = createTask(this.core, input);
+    this.chat(session.id);
+    this.start(session.id);
+    this.core.events.emit('chat.event', { type: 'session.created', sessionId: session.id, session });
+    return session;
+  }
+
+  /** 开始 / 继续一个任务会话。 */
+  start(sid) {
+    const session = readSession(this.core, sid);
+    if (!session) return false;
+    if (['done', 'cancelled', 'blocked', 'review'].includes(session.status)) return false;
+    if (session.rounds >= session.maxRounds) {
+      this.failTask(sid, `已跑满 ${session.maxRounds} 轮，等你决定`);
+      return false;
+    }
+    const chat = this.chat(sid);
+    if (chat.active) return false;
+    updateSession(this.core, sid, { status: 'running' });
+    this.emitUpdated(sid);
+    const prompt = buildTaskPrompt(session);
+    void chat.send({ text: prompt, internal: true }).catch((err) => {
+      this.logger?.warn?.('任务启动失败', { session: sid, error: err.message });
+      this.failTask(sid, `启动失败：${err.message}`);
+    });
+    return true;
+  }
+
+  /** 一轮结束后继续下一轮；由 scheduleContinue 调用。 */
+  continueTask(sid, note = '') {
+    const session = readSession(this.core, sid);
+    if (!session) return false;
+    if (['done', 'cancelled', 'blocked', 'review', 'waiting'].includes(session.status)) return false;
+    if (session.rounds >= session.maxRounds) {
+      this.failTask(sid, `已跑满 ${session.maxRounds} 轮，等你决定`);
+      return false;
+    }
+    const chat = this.chat(sid);
+    if (chat.active) return false;
+    updateSession(this.core, sid, { status: 'running' });
+    this.emitUpdated(sid);
+    const text = buildContinuePrompt(session, note);
+    void chat.send({ text, internal: true }).catch((err) => {
+      this.logger?.warn?.('任务续行失败', { session: sid, error: err.message });
+      this.failTask(sid, `续行失败：${err.message}`);
+    });
+    return true;
+  }
+
+  scheduleContinue(sid) {
+    if (!this.autoContinue) return;
+    const old = this.continueTimers.get(sid);
+    if (old) clearTimeout(old);
+    const timer = setTimeout(() => {
+      this.continueTimers.delete(sid);
+      const latest = readSession(this.core, sid);
+      if (!latest || latest.status !== 'running') return;
+      if (latest.rounds >= latest.maxRounds) {
+        this.failTask(sid, `已跑满 ${latest.maxRounds} 轮，等你决定`);
+        return;
+      }
+      this.continueTask(sid);
+    }, Math.max(0, this.continueDelayMs));
+    timer.unref?.();
+    this.continueTimers.set(sid, timer);
+  }
+
+  /** 往会话里塞一句话（不打断当前步）。 */
+  message(sid, text) {
+    const session = readSession(this.core, sid);
+    if (!session) return false;
+    const chat = this.chat(sid);
+    if (chat.active) {
+      // 正在跑：只写历史，下一步会读到。
+      chat.append({
+        id: randomId('msg', 12),
+        role: 'user',
+        kind: 'text',
+        text: String(text).slice(0, 4000),
+        at: new Date().toISOString(),
+        deviceId: this.core.deviceId,
+        internal: true,
+      });
+      return true;
+    }
+    void chat.send({ text: String(text).slice(0, 4000) }).catch(() => {});
+    return true;
+  }
+
+  /** 主助理发给任务的内部指示（不进用户可见聊天流）。 */
+  deliver(sid, text) {
+    const session = readSession(this.core, sid);
+    if (!session) return false;
+    const chat = this.chat(sid);
+    if (chat.active) {
+      chat.append({
+        id: randomId('msg', 12),
+        role: 'user',
+        kind: 'text',
+        text: String(text).slice(0, 4000),
+        at: new Date().toISOString(),
+        deviceId: this.core.deviceId,
+        internal: true,
+      });
+      return true;
+    }
+    void chat.send({ text: String(text).slice(0, 4000), internal: true }).catch(() => {});
+    return true;
+  }
+
+  stop(sid) {
+    const timer = this.continueTimers.get(sid);
+    if (timer) clearTimeout(timer);
+    this.continueTimers.delete(sid);
+    const chat = this.chats.get(sid);
+    if (!chat) return false;
+    return chat.stop();
+  }
+
+  /* ------------------------------ 生命周期 ------------------------------ */
+
+  /** run.end 之后由事件回调。 */
+  handleRunEnd(sid, payload) {
+    if (sid === MAIN_SESSION) return;
+    const session = readSession(this.core, sid);
+    if (!session) return;
+    const before = session.status;
+    let status = before;
+    let lastLine = session.lastLine;
+    let event = null;
+
+    if (payload?.stopped) {
+      status = 'cancelled';
+      lastLine = '已停止';
+    } else if (!payload?.ok) {
+      status = 'blocked';
+      lastLine = payload?.error || '出错了';
+      event = { type: 'failed', summary: lastLine };
+    } else if (['review', 'done', 'blocked', 'cancelled', 'waiting'].includes(before)) {
+      // finish_task / report_progress(needs_decision) 已经定好状态，不覆盖。
+    } else {
+      const nextRounds = session.rounds + 1;
+      if (this.autoContinue && nextRounds < session.maxRounds) {
+        status = 'running';
+        lastLine = `第 ${nextRounds} 轮完成，继续`;
+      } else if (nextRounds >= session.maxRounds) {
+        status = 'blocked';
+        lastLine = `已跑满 ${session.maxRounds} 轮，等你决定`;
+        event = { type: 'failed', summary: lastLine };
+      } else {
+        status = 'waiting';
+        lastLine = '这一轮说完了，等下一步';
+        event = { type: 'needs_decision', summary: lastLine };
+      }
+    }
+
+    const terminal = ['waiting', 'review', 'done', 'blocked', 'cancelled'].includes(status);
+    const updated = updateSession(this.core, sid, {
+      status,
+      unread: (session.unread || 0) + (terminal ? 1 : 0),
+      lastLine,
+    });
+    bumpRound(this.core, sid);
+    if (event) this.appendEvent(sid, event);
+    this.emitUpdated(sid);
+
+    if ((event || status === 'cancelled') && session.notify !== false) this.notifyMain(updated, payload);
+    if (status === 'running') this.scheduleContinue(sid);
+  }
+
+  /** 任务要权限 / 要决策时，上报事件并点亮主会话。 */
+  handleWaiting(sid, reason) {
+    if (sid === MAIN_SESSION) return;
+    const session = readSession(this.core, sid);
+    if (!session) return;
+    const summary = String(reason || '需要你决定').slice(0, 200);
+    const updated = updateSession(this.core, sid, {
+      status: 'waiting',
+      unread: (session.unread || 0) + 1,
+      lastLine: summary,
+    });
+    this.appendEvent(sid, { type: 'needs_decision', summary });
+    this.emitUpdated(sid);
+    this.notifyMain(updated, { error: summary });
+  }
+
+  /** 审批结束（允许/拒绝/超时）后回到 running，避免整轮结束被当成「等你决定」。 */
+  handleApprovalResolved(sid) {
+    if (sid === MAIN_SESSION) return;
+    const session = readSession(this.core, sid);
+    if (!session || session.status !== 'waiting') return;
+    if (!String(session.lastLine || '').startsWith('要权限')) return;
+    updateSession(this.core, sid, { status: 'running', lastLine: '审批已处理，继续' });
+    this.emitUpdated(sid);
+  }
+
+  /**
+   * 任务主动上报阶段进展或待决策。
+   * @param {string} sid
+   * @param {{ type?: string, summary?: string, data?: any }} [progress]
+   */
+  reportProgress(sid, progress = {}) {
+    const { type = 'progress', summary = '', data } = progress;
+    const session = readSession(this.core, sid);
+    if (!session) throw new Error('会话不存在');
+    const eventType = ['progress', 'needs_decision', 'blocked'].includes(type) ? type : 'progress';
+    const text = String(summary || '').slice(0, 300);
+    const event = this.appendEvent(sid, { type: eventType, summary: text, data });
+    if (eventType === 'progress') {
+      updateSession(this.core, sid, { lastLine: text || session.lastLine });
+      this.emitUpdated(sid);
+      return event;
+    }
+    const updated = updateSession(this.core, sid, {
+      status: eventType === 'blocked' ? 'blocked' : 'waiting',
+      unread: (session.unread || 0) + 1,
+      lastLine: text || (eventType === 'blocked' ? '任务卡住了' : '需要你决定'),
+    });
+    this.emitUpdated(sid);
+    this.notifyMain(updated, { error: text });
+    return event;
+  }
+
+  /** 任务做完，提交主助理验收（不是直接 done）。 */
+  submitForReview(sid, note = '') {
+    const session = readSession(this.core, sid);
+    if (!session) throw new Error('会话不存在');
+    const summary = String(note || '任务提交验收').slice(0, 200);
+    const updated = updateSession(this.core, sid, {
+      status: 'review',
+      unread: (session.unread || 0) + 1,
+      lastLine: summary,
+    });
+    this.appendEvent(sid, { type: 'done', summary });
+    this.emitUpdated(sid);
+    this.notifyMain(updated, {});
+    return updated;
+  }
+
+  failTask(sid, note = '') {
+    const session = readSession(this.core, sid);
+    if (!session) return null;
+    const summary = String(note || '任务失败').slice(0, 200);
+    const updated = updateSession(this.core, sid, {
+      status: 'blocked',
+      unread: (session.unread || 0) + 1,
+      lastLine: summary,
+    });
+    this.appendEvent(sid, { type: 'blocked', summary });
+    this.emitUpdated(sid);
+    this.notifyMain(updated, { error: summary });
+    return updated;
+  }
+
+  /**
+   * 主助理验收：accept 通过、rework 打回重做、continue 让它继续。
+   * 打回时如果预算已用完，额外给 5 轮，避免“刚打回就超预算”。
+   */
+  review(sid, decision = 'accept', note = '') {
+    const task = readSession(this.core, sid);
+    if (!task) throw new Error('任务不存在');
+    const action = String(decision || '').toLowerCase();
+    if (['accept', 'approve', 'done', 'pass'].includes(action)) {
+      this.consumeEvents(sid);
+      const updated = updateSession(this.core, sid, {
+        status: 'done',
+        unread: 0,
+        lastLine: String(note || '验收通过').slice(0, 200),
+      });
+      this.appendEvent(sid, { type: 'progress', summary: `验收通过：${note || '符合验收标准'}`, consumed: true });
+      this.emitUpdated(sid);
+      return updated;
+    }
+    if (['rework', 'reject', 'redo'].includes(action)) {
+      this.consumeEvents(sid);
+      const reason = String(note || '请按验收标准修改后重新提交').slice(0, 300);
+      const maxRounds = task.rounds >= task.maxRounds
+        ? Math.min(120, task.maxRounds + 5)
+        : task.maxRounds;
+      const updated = updateSession(this.core, sid, {
+        status: 'running',
+        unread: 0,
+        lastLine: `打回：${reason}`,
+        maxRounds,
+      });
+      this.appendEvent(sid, { type: 'progress', summary: `主助理打回：${reason}`, consumed: true });
+      this.emitUpdated(sid);
+      this.deliver(sid, `[主助理打回] ${reason}。请按意见修改，完成后再次调用 finish_task 提交验收。`);
+      return updated;
+    }
+    if (action === 'continue') {
+      this.consumeEvents(sid);
+      const reason = String(note || '').slice(0, 300);
+      const maxRounds = task.rounds >= task.maxRounds
+        ? Math.min(120, task.maxRounds + 5)
+        : task.maxRounds;
+      updateSession(this.core, sid, { status: 'running', unread: 0, maxRounds, lastLine: reason || task.lastLine });
+      this.emitUpdated(sid);
+      this.deliver(sid, reason
+        ? `[主助理指示] ${reason}。继续推进，完成后调用 finish_task 提交验收。`
+        : '[主助理] 继续推进，完成后调用 finish_task 提交验收。');
+      return readSession(this.core, sid);
+    }
+    throw new Error(`不支持的验收动作：${decision}`);
+  }
+
+  emitUpdated(sid) {
+    const session = readSession(this.core, sid);
+    if (!session) return;
+    this.core.events.emit('chat.event', { type: 'session.updated', sessionId: sid, session });
+  }
+
+  /** 往主会话插一张卡片；主会话空闲就让助理读事件并做管理决策。 */
+  notifyMain(task, payload) {
+    const main = this.main;
+    const status = task.status;
+    const title = task.title || task.id;
+    const headline = status === 'review'
+      ? `《${title}》提交验收：${task.lastLine || '请检查是否符合验收标准'}`
+      : status === 'blocked'
+        ? `《${title}》卡住了：${task.lastLine || payload?.error || '没有完成'}`
+        : status === 'done'
+          ? `《${title}》完成了。`
+          : status === 'cancelled'
+            ? `《${title}》已停止。`
+            : `《${title}》需要你决定：${task.lastLine || '停下来了'}`;
+    const message = {
+      id: randomId('msg', 12),
+      role: 'assistant',
+      kind: 'text',
+      text: headline,
+      taskCard: {
+        id: task.id,
+        title: task.title,
+        status: task.status,
+        summary: task.lastLine,
+      },
+      at: new Date().toISOString(),
+      deviceId: this.core.deviceId,
+      internal: false,
+    };
+    main.append(message);
+    main.emit({ type: 'message', message });
+    if (main.active) return;
+
+    const events = this.pendingEvents(8).map((event) => {
+      const owner = readSession(this.core, event.sessionId);
+      return `- [${event.type}] ${owner?.title || event.sessionId}：${event.summary}`;
+    });
+    const instruction = status === 'review'
+      ? '这是验收请求：按任务验收标准检查；通过调用 review_task（decision=accept），不通过调用 reject_task 并写清原因。'
+      : status === 'blocked'
+        ? '先看事件，决定继续、打回或告诉用户卡在哪。'
+        : '先看事件，决定继续、打回或向用户汇报。';
+    const text = [
+      `[会话事件] ${headline}`,
+      events.length ? `待处理事件：\n${events.join('\n')}` : '',
+      instruction,
+      '处理完用一句话向用户汇报；不要把所有细节倒出来。',
+    ].filter(Boolean).join('\n');
+    void main.send({ text, internal: true }).catch(() => {});
+  }
+}
+
+function buildTaskPrompt(session) {
+  return [
+    `你现在在一个独立的任务会话里，任务是《${session.title}》。`,
+    `目标：${session.objective}`,
+    session.acceptance ? `验收标准：${session.acceptance}` : '',
+    session.workdir ? `工作目录：${session.workdir}` : '',
+    `预算：最多 ${session.maxRounds} 轮。`,
+    '规则：专注把这件事做完；不要处理其它无关请求。',
+    '每完成一个阶段，调用 report_progress（type=progress）上报一句进展。',
+    '需要用户决定时，调用 report_progress（type=needs_decision）说明，然后停下；不要自己猜。',
+    '完成后调用 finish_task（status=done）提交验收；主助理验收通过才算真正完成。',
+    '做不下去调用 finish_task（status=blocked）说明卡在哪。',
+  ]
+    .filter(Boolean)
+    .join('\n');
+}
+
+function buildContinuePrompt(session, note = '') {
+  return [
+    `[任务续行] 继续推进《${session.title}》，当前第 ${session.rounds + 1}/${session.maxRounds} 轮。`,
+    `目标：${session.objective}`,
+    session.acceptance ? `验收标准：${session.acceptance}` : '',
+    session.lastLine ? `最近进展：${session.lastLine}` : '',
+    note ? `主助理指示：${note}` : '',
+    '做下一步；有阶段成果调用 report_progress；需要用户决定调用 report_progress(needs_decision) 后停下；做完调用 finish_task 提交验收。',
+  ]
+    .filter(Boolean)
+    .join('\n');
+}

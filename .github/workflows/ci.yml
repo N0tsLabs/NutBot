@@ -1,0 +1,22 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  check:
+    # 语音测试依赖 Windows 的 System.Speech，所以固定跑 Windows。
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: 类型检查（纯 JS + JSDoc）
+        run: npm run typecheck
+      - name: 测试
+        run: npm test

@@ -13,13 +13,21 @@ import { sleep } from '../core/ids.js';
 
 export class ServerLink {
   /**
-   * @param {{ settings: any, logger?: any, localFetch: Function, onStatus?: Function }} options
+   * @param {{
+   *   settings: any, logger?: any, localFetch: Function, onStatus?: Function,
+   *   decrypt?: (from: string, envelope: any) => any,
+   *   encrypt?: (to: string, payload: any) => any,
+   *   onChatEvent?: (payload: any) => void,
+   * }} options
    */
   constructor(options) {
     this.settings = options.settings;
     this.logger = options.logger;
     this.localFetch = options.localFetch;
     this.onStatus = options.onStatus;
+    this.onChatEvent = options.onChatEvent || null;
+    this.decrypt = options.decrypt || null;
+    this.encrypt = options.encrypt || null;
     this.stopped = true;
     this.controller = null;
     this.attempt = 0;
@@ -115,6 +123,13 @@ export class ServerLink {
         const event = parseFrame(frame);
         if (!event) continue;
         if (event.event === 'rpc') void this.handleRpc(event.data);
+        if (event.event === 'chat') {
+          try {
+            this.onChatEvent?.(event.data);
+          } catch (err) {
+            this.logger?.warn?.('转发对话事件失败', { error: err.message });
+          }
+        }
         if (event.event === 'hello') this.logger?.debug?.('通道就绪', event.data);
       }
     }
@@ -123,6 +138,13 @@ export class ServerLink {
 
   async handleRpc(message) {
     if (!message?.id) return;
+
+    // 密文路径：只解密给「发起方」，响应再加密回去；服务器全程看不见内容。
+    if (message.enc) {
+      await this.handleEncryptedRpc(message);
+      return;
+    }
+
     let payload;
     try {
       const result = await this.localFetch(message.path, message.method || 'GET', message.body);
@@ -139,6 +161,51 @@ export class ServerLink {
       await this.post('/link/rpc-result', payload);
     } catch (err) {
       this.logger?.warn?.('回传 RPC 结果失败', { error: err.message });
+    }
+  }
+
+  async handleEncryptedRpc(message) {
+    const from = String(message.from || '');
+    let request;
+    try {
+      request = this.decrypt?.(from, message.enc);
+      if (!request) throw new Error('没有可用的解密器');
+    } catch (err) {
+      this.logger?.warn?.('无法解密中继请求', { from, error: err.message });
+      try {
+        await this.post('/link/rpc-result', {
+          id: message.id,
+          ok: false,
+          status: 400,
+          error: { code: 'e2e_open_failed', message: `无法解密来自「${from}」的请求：${err.message}` },
+        });
+      } catch {
+        /* 连接断了由主循环重连 */
+      }
+      return;
+    }
+
+    let result;
+    try {
+      const body = await this.localFetch(request.path, request.method || 'GET', request.body);
+      result = { ok: true, status: 200, body };
+    } catch (err) {
+      result = {
+        ok: false,
+        status: err.status || 500,
+        error: { code: err.code || 'local_error', message: err.message },
+      };
+    }
+
+    const sealed = this.encrypt?.(from, result);
+    if (!sealed) {
+      this.logger?.warn?.('缺少对方公钥，无法加密响应', { from });
+      return;
+    }
+    try {
+      await this.post('/link/rpc-result', { id: message.id, enc: sealed });
+    } catch (err) {
+      this.logger?.warn?.('回传加密 RPC 结果失败', { error: err.message });
     }
   }
 

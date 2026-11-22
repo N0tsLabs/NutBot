@@ -108,6 +108,14 @@ export function defaultVoice() {
     autoSpeak: true,
     culture: 'zh-CN',
     hotkey: 'Ctrl+Shift+Space',
+    /** sttCommand 的输出格式：json = 我们的协议；lines = 每行一句话 */
+    sttFormat: 'json',
+    /** 可选：外部识别命令（按行输出 JSON），跨平台接 sherpa-onnx / whisper.cpp */
+    sttCommand: '',
+    /** 可选：外部朗读命令（文本从 stdin 进），跨平台接 piper 等 */
+    ttsCommand: '',
+    /** macOS `say -v <name>` 用的音色名 */
+    voiceName: '',
     updatedAt: null,
   };
 }

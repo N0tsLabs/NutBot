@@ -39,6 +39,33 @@ test('KimiBrowser.status 在 daemon 不在线时返回未连接', async () => {
   assert.match(status.installCommand, /kimi\.com/);
 });
 
+test('KimiBrowser.start 调用官方 start 并返回新状态', async () => {
+  const spawned = [];
+  let online = false;
+  const bridge = new KimiBrowser({
+    binaryPath: process.execPath,
+    spawnImpl: (command, args, options) => {
+      spawned.push({ command, args, options });
+      online = true;
+      return { unref() {} };
+    },
+    fetchImpl: async () => (online
+      ? json({ running: true, extension_connected: true, extension_version: '2.0.37', version: 'v2.0.28', port: 10086 })
+      : json({ running: false, extension_connected: false })),
+  });
+  const status = await bridge.start();
+  assert.equal(spawned.length, 1);
+  assert.deepEqual(spawned[0].args, ['start']);
+  assert.equal(spawned[0].options.detached, true);
+  assert.equal(status.running, true);
+  assert.equal(status.connected, true);
+});
+
+test('KimiBrowser.start 在没安装时明确报错', async () => {
+  const bridge = new KimiBrowser({ binaryPath: 'Z:\\missing\\kimi-webbridge.exe', spawnImpl: () => ({ unref() {} }) });
+  await assert.rejects(() => bridge.start(), /还没有安装/);
+});
+
 test('KimiBrowser.command 发送 action/args/session', async () => {
   const calls = [];
   const bridge = new KimiBrowser({

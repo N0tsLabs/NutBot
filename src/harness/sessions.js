@@ -1,0 +1,257 @@
+/**
+ * 会话：主会话只有一个，任务会话由助理自己开。
+ *
+ * 存储：
+ *   session/<sid>        { id, title, kind, status, owner, objective, acceptance, workdir, budget, rounds, ... }
+ *   消息仍然是 thread/msg/<id>，但每条带 sessionId（老的没有就当 main）
+ *
+ * 这样老数据不用迁移，新会话只是多一个维度过滤。
+ */
+import { randomId } from '../core/ids.js';
+import { N0tsError } from '../core/errors.js';
+
+export const SESSION_PREFIX = 'session/';
+export const SESSION_EVENT_PREFIX = 'session-event/';
+export const MAIN_SESSION = 'main';
+export const MAX_ACTIVE_TASKS = 3;
+
+export const SESSION_STATES = ['idle', 'running', 'waiting', 'review', 'done', 'blocked', 'cancelled'];
+export const SESSION_EVENT_TYPES = ['progress', 'needs_decision', 'blocked', 'done', 'failed'];
+
+/** 读一个会话。 */
+export function readSession(core, sid) {
+  const value = core.state.get(`${SESSION_PREFIX}${sid}`, null);
+  if (!value || typeof value !== 'object') return null;
+  return normalizeSession(value, sid);
+}
+
+function normalizeSession(value, sid) {
+  return {
+    id: String(value.id || sid),
+    title: String(value.title || '未命名任务'),
+    kind: value.kind === 'main' ? 'main' : 'task',
+    status: SESSION_STATES.includes(value.status) ? value.status : 'idle',
+    owner: value.owner === 'user' ? 'user' : 'assistant',
+    objective: String(value.objective || ''),
+    acceptance: String(value.acceptance || ''),
+    workdir: String(value.workdir || ''),
+    notify: value.notify !== false,
+    archived: Boolean(value.archived),
+    unread: Number(value.unread) || 0,
+    lastLine: String(value.lastLine || ''),
+    rounds: Number(value.rounds) || 0,
+    maxRounds: Number(value.maxRounds) || 20,
+    parentId: value.parentId || MAIN_SESSION,
+    createdAt: value.createdAt || new Date().toISOString(),
+    updatedAt: value.updatedAt || new Date().toISOString(),
+  };
+}
+
+export function saveSession(core, session) {
+  const next = { ...session, updatedAt: new Date().toISOString() };
+  core.state.set(`${SESSION_PREFIX}${next.id}`, next);
+  core.kick?.();
+  return next;
+}
+
+/** 主会话不存在时补一个（老数据升级）。 */
+export function ensureMainSession(core) {
+  const existing = readSession(core, MAIN_SESSION);
+  if (existing) return existing;
+  return saveSession(core, {
+    id: MAIN_SESSION,
+    title: '主会话',
+    kind: 'main',
+    status: 'idle',
+    owner: 'user',
+    objective: '',
+    acceptance: '',
+    workdir: '',
+    notify: false,
+    unread: 0,
+    lastLine: '',
+    rounds: 0,
+    maxRounds: 0,
+    parentId: '',
+    createdAt: new Date().toISOString(),
+  });
+}
+
+/** 所有会话，主会话永远排第一；任务按创建时间稳定排序（点谁都不会跳到前面）。 */
+export function listSessions(core) {
+  const items = core.state
+    .memory
+    .list({ prefix: SESSION_PREFIX, limit: 500 })
+    .map((entry) => normalizeSession(entry.value, entry.key.slice(SESSION_PREFIX.length)));
+  const main = items.find((item) => item.id === MAIN_SESSION) || null;
+  const tasks = items
+    .filter((item) => item.id !== MAIN_SESSION)
+    .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
+  return { main, tasks, archived: tasks.filter((item) => item.archived) };
+}
+
+export function activeTaskCount(core) {
+  return listSessions(core).tasks
+    .filter((item) => !item.archived && ['running', 'waiting', 'idle'].includes(item.status)).length;
+}
+
+/** 会话目录：给模型看的一小段，控制 token。 */
+export function sessionDirectory(core, { limit = 10, currentId = MAIN_SESSION } = {}) {
+  const { tasks } = listSessions(core);
+  const visible = tasks.filter((task) => !task.archived);
+  if (!visible.length) return '';
+  const lines = visible.slice(0, limit).map((task) => {
+    const mark = task.id === currentId ? '（当前）' : '';
+    const status = {
+      idle: '排队', running: '进行中', waiting: '等你决定', done: '已完成', blocked: '卡住', cancelled: '已取消',
+    }[task.status] || task.status;
+    const tail = task.lastLine ? ` · 最近：${task.lastLine.slice(0, 40)}` : '';
+    return `- ${task.title}${mark} · ${status} ${task.rounds}/${task.maxRounds}${tail}`;
+  });
+  const more = visible.length > limit ? `\n- 还有 ${visible.length - limit} 个更早的任务（可用 list_tasks 查看）` : '';
+  return lines.join('\n') + more;
+}
+
+export function createTask(core, input = {}) {
+  const objective = String(input.objective || '').trim();
+  if (!objective) throw badInput('任务要有目标');
+  const title = String(input.title || objective).trim().slice(0, 40) || '未命名任务';
+  if (activeTaskCount(core) >= MAX_ACTIVE_TASKS) {
+    throw new N0tsError(`同时最多 ${MAX_ACTIVE_TASKS} 个任务在跑，先等一个结束`, { code: 'task_limit', status: 429 });
+  }
+  const session = saveSession(core, {
+    id: randomId('task', 8),
+    title,
+    kind: 'task',
+    status: 'idle',
+    owner: input.owner === 'user' ? 'user' : 'assistant',
+    objective: objective.slice(0, 600),
+    acceptance: String(input.acceptance || '').slice(0, 400),
+    workdir: String(input.workdir || '').slice(0, 400),
+    notify: input.notify !== false,
+    unread: 0,
+    lastLine: '',
+    rounds: 0,
+    maxRounds: Math.min(60, Math.max(1, Number(input.maxRounds) || 20)),
+    parentId: MAIN_SESSION,
+    createdAt: new Date().toISOString(),
+  });
+  return session;
+}
+
+export function updateSession(core, sid, patch = {}) {
+  const session = readSession(core, sid);
+  if (!session) throw badInput('会话不存在');
+  const next = { ...session };
+  if (patch.status !== undefined) {
+    if (!SESSION_STATES.includes(patch.status)) throw badInput(`不支持的状态：${patch.status}`);
+    next.status = patch.status;
+  }
+  if (patch.title !== undefined) next.title = String(patch.title).slice(0, 40) || next.title;
+  if (patch.lastLine !== undefined) next.lastLine = String(patch.lastLine).slice(0, 120);
+  if (patch.unread !== undefined) next.unread = Math.max(0, Number(patch.unread) || 0);
+  if (patch.rounds !== undefined) next.rounds = Math.max(0, Number(patch.rounds) || 0);
+  if (patch.maxRounds !== undefined) next.maxRounds = Math.min(120, Math.max(1, Number(patch.maxRounds) || next.maxRounds));
+  if (patch.notify !== undefined) next.notify = Boolean(patch.notify);
+  if (patch.archived !== undefined) next.archived = Boolean(patch.archived);
+  return saveSession(core, next);
+}
+
+export function bumpRound(core, sid) {
+  const session = readSession(core, sid);
+  if (!session) return null;
+  return updateSession(core, sid, { rounds: session.rounds + 1 });
+}
+
+export function markRead(core, sid) {
+  return updateSession(core, sid, { unread: 0 });
+}
+
+/** 归档 = 从标签栏和默认列表里收起来，但内容和记录都还在，可以还原。 */
+export function archiveSession(core, sid) {
+  if (sid === MAIN_SESSION) throw badInput('主会话不能归档');
+  const session = readSession(core, sid);
+  if (!session) throw badInput('会话不存在');
+  return saveSession(core, { ...session, archived: true });
+}
+
+export function unarchiveSession(core, sid) {
+  const session = readSession(core, sid);
+  if (!session) throw badInput('会话不存在');
+  return saveSession(core, { ...session, archived: false });
+}
+
+/**
+ * 彻底删除：会话条目和它名下的消息一起从状态里移除。
+ * op log 是不可变的，所以历史操作仍在（审计/同步用），但界面和后续对话都不再可见。
+ */
+export function deleteSession(core, sid) {
+  if (sid === MAIN_SESSION) throw badInput('主会话不能删除');
+  const session = readSession(core, sid);
+  if (!session) throw badInput('会话不存在');
+  const messages = core.state
+    .memory
+    .list({ prefix: 'thread/msg/', limit: 5000 })
+    .filter((entry) => (entry.value?.sessionId || MAIN_SESSION) === sid);
+  for (const entry of messages) core.memory.remove(entry.key);
+  core.memory.remove(`${SESSION_PREFIX}${sid}`);
+  core.state.set(`thread/${sid}`, null);
+  core.kick?.();
+  return { ok: true, removed: messages.length + 1 };
+}
+
+/**
+ * 会话事件：任务把自己的进展/阻塞/待决策/完成上报给主助理。
+ * 事件是独立 key，避免每次改整个数组；consumed 只置位不删除，留审计。
+ */
+export function appendSessionEvent(core, sid, event = {}) {
+  const type = SESSION_EVENT_TYPES.includes(event.type) ? event.type : 'progress';
+  const value = {
+    id: randomId('evt', 10),
+    sessionId: sid,
+    type,
+    summary: String(event.summary || '').slice(0, 300),
+    at: new Date().toISOString(),
+    consumed: event.consumed === true,
+    ...(event.data && typeof event.data === 'object' ? { data: event.data } : {}),
+  };
+  core.state.set(`${SESSION_EVENT_PREFIX}${sid}/${value.id}`, value);
+  core.kick?.();
+  return value;
+}
+
+/** 按时间列出事件；sid 为空时列全部（主会话收件箱）。 */
+export function listSessionEvents(core, { sid = '', unconsumedOnly = false, limit = 100 } = {}) {
+  const prefix = sid ? `${SESSION_EVENT_PREFIX}${sid}/` : SESSION_EVENT_PREFIX;
+  const items = core.state.memory
+    .list({ prefix, limit: 2000 })
+    .map((entry) => entry.value)
+    .filter((event) => event && typeof event === 'object' && event.id)
+    .filter((event) => (unconsumedOnly ? !event.consumed : true))
+    .sort((a, b) => String(a.at).localeCompare(String(b.at)) || String(a.id).localeCompare(String(b.id)));
+  return items.slice(-limit);
+}
+
+export function pendingSessionEvents(core, limit = 50) {
+  return listSessionEvents(core, { unconsumedOnly: true, limit });
+}
+
+/** 主助理处理完事件后置为已读。 */
+export function consumeSessionEvents(core, events = []) {
+  let consumed = 0;
+  for (const event of events) {
+    if (!event?.sessionId || !event?.id || event.consumed) continue;
+    core.state.set(`${SESSION_EVENT_PREFIX}${event.sessionId}/${event.id}`, {
+      ...event,
+      consumed: true,
+      consumedAt: new Date().toISOString(),
+    });
+    consumed += 1;
+  }
+  if (consumed) core.kick?.();
+  return consumed;
+}
+
+function badInput(message) {
+  return new N0tsError(message, { code: 'session_bad_state', status: 400 });
+}

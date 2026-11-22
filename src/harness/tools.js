@@ -5,7 +5,7 @@
  * 写文件/执行命令必须有审批，那是 P1 的事。先把「看得到、说得清」跑通。
  */
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
-import { basename, resolve, sep } from 'node:path';
+import { resolve } from 'node:path';
 import { homedir } from 'node:os';
 import { N0tsError } from '../core/errors.js';
 
@@ -37,6 +37,7 @@ function displayPath(target) {
   return target.startsWith(home) ? `~${target.slice(home.length)}` : target;
 }
 
+/** @param {{ core?: any }} [options] */
 export function createLocalTools({ core } = {}) {
   const logger = core?.logger;
 

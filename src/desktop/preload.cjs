@@ -17,6 +17,14 @@ contextBridge.exposeInMainWorld('n0tsDesktop', {
   setAutoLaunch: (enabled) => ipcRenderer.invoke('n0ts:set-auto-launch', enabled),
   getAutoLaunch: () => ipcRenderer.invoke('n0ts:get-auto-launch'),
   openPath: (path) => ipcRenderer.invoke('n0ts:open-path', path),
+  getVersion: () => ipcRenderer.invoke('n0ts:version'),
+  getUpdateStatus: () => ipcRenderer.invoke('n0ts:update-status'),
+  checkUpdate: () => ipcRenderer.invoke('n0ts:update-check'),
+  downloadUpdate: () => ipcRenderer.invoke('n0ts:update-download'),
+  installUpdate: () => ipcRenderer.invoke('n0ts:update-install'),
+  onUpdateStatus: (callback) => {
+    ipcRenderer.on('update-status', (_event, status) => callback(status));
+  },
   onPairLink: (callback) => {
     ipcRenderer.on('pair-link', (_event, link) => callback(link));
   },

@@ -12,11 +12,9 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import {
-  DEFAULT_PORT,
   VERSION,
   loadLocalSettings,
   n0tsPaths,
-  platformInfo,
   resolveHomeDir,
 } from './core/config.js';
 import { HarnessCore } from './harness/core.js';

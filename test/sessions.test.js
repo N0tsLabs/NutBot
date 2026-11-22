@@ -1,0 +1,266 @@
+/**
+ * 多会话：主会话 + 任务会话，消息隔离、状态流转、完成回报。
+ */
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { SessionService } from '../src/harness/session-service.js';
+import { ChatService } from '../src/harness/chat.js';
+import {
+  MAIN_SESSION,
+  MAX_ACTIVE_TASKS,
+  appendSessionEvent,
+  ensureMainSession,
+  listSessionEvents,
+  listSessions,
+  pendingSessionEvents,
+  readSession,
+} from '../src/harness/sessions.js';
+import { createGoal, readGoal } from '../src/harness/goal.js';
+import { createLogger } from '../src/core/logger.js';
+
+const silent = createLogger('test', { level: 'silent' });
+
+function stubCore(options = {}) {
+  const entries = new Map();
+  const replies = [];
+  const core = {
+    paths: { catalog: join(tmpdir(), `n0ts-sess-${Date.now()}.json`), uploadsDir: join(tmpdir(), 'n0ts-sess') },
+    logger: silent,
+    events: new EventEmitter(),
+    deviceId: 'dev_sess',
+    harnessId: 'hs_sess',
+    mode: 'peer',
+    settings: { device: { name: '测试机', platform: 'win32' }, key: 'k' },
+    audit: { append() {} },
+    kick() {},
+    blobs: { has: () => true, read: () => Buffer.from('') },
+    state: {
+      get: (key, fallback = null) => (entries.has(key) ? entries.get(key) : fallback),
+      set: (key, value) => { entries.set(key, value); return { key, value }; },
+      models: () => ({
+        default: { provider: 'fake', model: 'fake' },
+        providers: { fake: { apiKey: 'k', baseURL: 'http://127.0.0.1:1/v1', kind: 'openai', models: [] } },
+      }),
+      personaPrompt: () => '你是测试助手。',
+      identity: () => ({ userName: '' }),
+      policy: () => ({ allow: [], ask: [], deny: [] }),
+      memory: {
+        list: ({ prefix = '', limit = 1000 } = {}) => [...entries.entries()]
+          .filter(([key]) => key.startsWith(prefix))
+          .map(([key, value]) => ({ key, value }))
+          .slice(0, limit),
+      },
+    },
+    memory: { extract: async () => {} },
+    mcp: { asTools: () => ({}) },
+    async remoteMcpTools() { return {}; },
+    entries,
+    replies,
+  };
+  // 假模型：按会话 id 返回不同的固定回答，永远是纯文本（不调工具）。
+  core.sessionReplies = new Map();
+  core.sessions = new SessionService({
+    core,
+    logger: silent,
+    autoContinue: options.autoContinue === true,
+    continueDelayMs: 0,
+    createChat: (sid) => new ChatService({
+      core,
+      sessionId: sid,
+      replyDelayMs: 0,
+      logger: silent,
+      chatFn: async () => ({ text: core.sessionReplies.get(sid) || '收到', toolCalls: [], raw: null }),
+    }),
+  });
+  ensureMainSession(core);
+  core.chat = core.sessions.main;
+  // 任务结束由 core 的事件转发（真实实现里在 core.js）；测试里显式接上。
+  core.events.on('chat.event', (payload) => {
+    if (payload?.type === 'run.end' && payload.sessionId && payload.sessionId !== MAIN_SESSION) {
+      core.sessions.handleRunEnd(payload.sessionId, payload);
+    }
+  });
+  return core;
+}
+
+test('会话：主会话自动创建，任务会话独立', () => {
+  const core = stubCore();
+  const { main, tasks } = listSessions(core);
+  assert.equal(main.id, MAIN_SESSION);
+  assert.equal(tasks.length, 0);
+
+  const task = core.sessions.createTask({ title: '写测试', objective: '把 sessions 测一遍', owner: 'user' });
+  assert.ok(task.id.startsWith('task_'));
+  assert.equal(readSession(core, task.id).status, 'running');
+  assert.equal(listSessions(core).tasks.length, 1);
+});
+
+test('会话：消息互相隔离', () => {
+  const core = stubCore();
+  const task = core.sessions.createTask({ title: '隔离测试', objective: 'x' });
+  core.sessions.main.append({ id: 'm1', role: 'user', kind: 'text', text: '主会话的话', at: new Date().toISOString() });
+  core.sessions.chat(task.id).append({ id: 't1', role: 'user', kind: 'text', text: '任务里的话', at: new Date().toISOString() });
+
+  const mainMessages = core.sessions.main.messages(10).messages.map((m) => m.text);
+  const taskMessages = core.sessions.chat(task.id).messages(10).messages.map((m) => m.text);
+  assert.ok(mainMessages.includes('主会话的话'));
+  assert.ok(!mainMessages.includes('任务里的话'));
+  assert.ok(taskMessages.includes('任务里的话'));
+  assert.ok(!taskMessages.includes('主会话的话'));
+});
+
+test('会话：活跃任务数量有上限', () => {
+  const core = stubCore();
+  for (let index = 0; index < MAX_ACTIVE_TASKS; index += 1) {
+    core.sessions.createTask({ title: `任务${index}`, objective: `做第 ${index} 件` });
+  }
+  assert.throws(() => core.sessions.createTask({ title: '多余', objective: '不该成功' }), /最多/);
+});
+
+test('会话：任务跑完一轮但没 finish_task → 标记为等你，而不是完成', async () => {
+  const core = stubCore();
+  core.sessionReplies.set(MAIN_SESSION, '它停下来了，要你确认下一步。');
+  core.sessionReplies.set('task', '我做完一半，剩下的要你决定。');
+
+  const task = core.sessions.createTask({ title: '半截任务', objective: '做一半' });
+  await new Promise((resolve) => setTimeout(resolve, 400));
+
+  assert.equal(readSession(core, task.id).status, 'waiting');
+  const mainTexts = core.sessions.main.messages(20).messages.map((m) => m.text || '');
+  assert.ok(mainTexts.some((text) => text.includes('半截任务')), '主会话应该收到卡片');
+  assert.ok(mainTexts.some((text) => text.includes('要你确认下一步')), '主会话应该自动问一句');
+});
+
+test('会话：finish_task 提交验收，主助理 accept 后才 done', async () => {
+  const core = stubCore();
+  core.sessionReplies.set(MAIN_SESSION, '好，写完了。');
+
+  const task = core.sessions.createTask({ title: '写文档', objective: '写一份说明', acceptance: '文档存在且可读' });
+  const taskChat = core.sessions.chat(task.id);
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  assert.equal(readSession(core, task.id).status, 'waiting');
+
+  await taskChat.tools.finish_task.run({ status: 'done', note: '文档写好了' });
+  assert.equal(readSession(core, task.id).status, 'review');
+  assert.equal(readSession(core, task.id).lastLine, '文档写好了');
+
+  const reviewed = await core.sessions.main.tools.review_task.run({ id: task.id, decision: 'accept', note: '验收通过' });
+  assert.equal(reviewed.task.status, 'done');
+  assert.equal(readSession(core, task.id).status, 'done');
+});
+
+test('会话：finish_task 只能任务会话用', async () => {
+  const core = stubCore();
+  const mainTools = core.sessions.main.tools;
+  await assert.rejects(() => mainTools.finish_task.run({ status: 'done' }), /任务会话/);
+  await assert.rejects(() => core.sessions.main.tools.report_progress.run({ type: 'progress', summary: 'x' }), /任务会话/);
+
+  const task = core.sessions.createTask({ title: '收尾测试', objective: 'x' });
+  const tools = core.sessions.chat(task.id).tools;
+  const result = await tools.finish_task.run({ status: 'done', note: '做完了' });
+  assert.equal(result.ok, true);
+  assert.equal(result.status, 'review');
+  assert.equal(readSession(core, task.id).status, 'review');
+  assert.equal(readSession(core, task.id).lastLine, '做完了');
+
+  await assert.rejects(() => tools.review_task.run({ id: task.id, decision: 'accept' }), /主会话/);
+});
+
+test('会话工具：spawn / list / read / message', async () => {
+  const core = stubCore();
+  const mainTools = core.sessions.main.tools;
+  const spawned = await mainTools.spawn_task.run({ title: '整理数据', objective: '把 Q4 数据整理成表' });
+  assert.equal(spawned.ok, true);
+  assert.equal(spawned.task.title, '整理数据');
+
+  const listed = await mainTools.list_tasks.run({});
+  assert.equal(listed.tasks.length, 1);
+  assert.equal(listed.tasks[0].title, '整理数据');
+
+  const read = await mainTools.read_task.run({ id: '整理数据' });
+  assert.equal(read.task.title, '整理数据');
+  assert.ok(Array.isArray(read.messages));
+  assert.ok(Array.isArray(read.events));
+
+  const sent = await mainTools.message_task.run({ id: spawned.task.id, text: '只保留最近三个月' });
+  assert.equal(sent.ok, true);
+});
+
+test('会话事件：进展/待决策进入主会话收件箱', async () => {
+  const core = stubCore();
+  core.sessionReplies.set('task', '先停一下。');
+  const task = core.sessions.createTask({ title: '事件测试', objective: '上报进展' });
+  await new Promise((resolve) => setTimeout(resolve, 250));
+
+  const tools = core.sessions.chat(task.id).tools;
+  await tools.report_progress.run({ type: 'progress', summary: '已完成第一步' });
+  assert.ok(pendingSessionEvents(core).some((event) => event.summary === '已完成第一步'));
+  assert.ok(listSessionEvents(core, { sid: task.id }).some((event) => event.summary === '已完成第一步'));
+
+  await tools.report_progress.run({ type: 'needs_decision', summary: '需要用户选方案' });
+  assert.equal(readSession(core, task.id).status, 'waiting');
+  const pending = pendingSessionEvents(core);
+  assert.ok(pending.length >= 2);
+  assert.ok(pending.some((event) => event.type === 'needs_decision'));
+
+  // 主会话提示词应带上待处理事件和管理规则。
+  const prompt = core.sessions.main.sessionPrompt();
+  assert.match(prompt, /待处理会话事件/);
+  assert.match(prompt, /\[needs_decision\]/);
+  assert.match(prompt, /review_task/);
+});
+
+test('会话验收：打回后继续，再次提交并通过', async () => {
+  const core = stubCore();
+  core.sessionReplies.set('task', '我改好了。');
+  const task = core.sessions.createTask({ title: '验收测试', objective: '做一件事', acceptance: '结果正确' });
+  const chat = core.sessions.chat(task.id);
+  await new Promise((resolve) => setTimeout(resolve, 250));
+
+  await chat.tools.finish_task.run({ status: 'done', note: '初版' });
+  assert.equal(readSession(core, task.id).status, 'review');
+
+  const rejected = await core.sessions.main.tools.reject_task.run({ id: task.id, reason: '缺少边界情况' });
+  assert.equal(rejected.task.status, 'running');
+  assert.equal(pendingSessionEvents(core).length, 0);  await new Promise((resolve) => setTimeout(resolve, 250));
+
+  await chat.tools.finish_task.run({ status: 'done', note: '补上边界情况' });
+  assert.equal(readSession(core, task.id).status, 'review');
+  const accepted = await core.sessions.main.tools.review_task.run({ id: task.id, decision: 'accept', note: '通过' });
+  assert.equal(accepted.task.status, 'done');
+  assert.equal(readSession(core, task.id).status, 'done');
+});
+
+test('会话自动续轮：maxRounds 用完后 blocked', async () => {
+  const core = stubCore({ autoContinue: true });
+  core.sessionReplies.set('task', '又做了一点。');
+  const task = core.sessions.createTask({ title: '长任务', objective: '一直做', maxRounds: 2 });
+  await new Promise((resolve) => setTimeout(resolve, 600));
+  const session = readSession(core, task.id);
+  assert.equal(session.rounds, 2);
+  assert.equal(session.status, 'blocked');
+  assert.match(session.lastLine, /跑满 2 轮/);
+  assert.ok(listSessionEvents(core, { sid: task.id }).some((event) => event.type === 'blocked' || event.type === 'failed'));
+});
+
+test('任务会话不推进主目标轮次', async () => {
+  const core = stubCore({ autoContinue: true });
+  createGoal(core, { objective: '主目标', maxRounds: 10 });
+  core.sessionReplies.set('task', '任务在跑。');
+  core.sessions.createTask({ title: '并行任务', objective: '做子任务', maxRounds: 2, notify: false });
+  await new Promise((resolve) => setTimeout(resolve, 600));
+  assert.equal(readGoal(core).rounds, 0);
+});
+
+test('审批结束后任务回到 running，不被当成待决策', async () => {
+  const core = stubCore();
+  const task = core.sessions.createTask({ title: '审批测试', objective: '执行一个要批准的命令' });
+  await new Promise((resolve) => setTimeout(resolve, 250));
+  core.sessions.handleWaiting(task.id, '要权限：run');
+  assert.equal(readSession(core, task.id).status, 'waiting');
+  core.sessions.handleApprovalResolved(task.id);
+  assert.equal(readSession(core, task.id).status, 'running');
+});
