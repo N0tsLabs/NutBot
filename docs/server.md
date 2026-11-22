@@ -175,6 +175,49 @@ n0ts task "echo hello" --wait
 - [ ] 不要把 `harness.json` 提交到 Git 或发到聊天里；
 - [ ] 有条件就上 Tailscale 或 TLS，成本很低。
 
+### 内置限流（单进程）
+
+服务端已经内置内存限流，公网部署仍需反代层再兜一层：
+
+| 接口 | 限制 |
+|---|---|
+| `POST /api/login` | 30 次/分钟/IP；连续 10 次错误 token 锁 5 分钟 |
+| `POST /join/challenge` | 30 次/分钟/IP，超限锁 10 分钟 |
+| `POST /join/complete` | 连续 8 次失败锁 10 分钟 |
+| `POST /api/phone/pair` | 10 次/分钟/IP，超限锁 10 分钟 |
+
+超限返回 `429` + `{ error: { code: "rate_limited" } }`。多节点部署时这些内存计数不共享，需要在反代/网关做全局限流。
+
+### Nginx 限流示例
+
+```nginx
+# http 段
+limit_req_zone $binary_remote_addr zone=n0ts_auth:10m rate=10r/m;
+limit_req_zone $binary_remote_addr zone=n0ts_join:10m rate=30r/m;
+
+server {
+    # ... TLS 配置同 deploy/nginx.conf ...
+
+    location ~ ^/(api/login|api/phone/pair)$ {
+        limit_req zone=n0ts_auth burst=5 nodelay;
+        proxy_pass http://n0ts_backend;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    }
+
+    location ^~ /join/ {
+        limit_req zone=n0ts_join burst=10 nodelay;
+        proxy_pass http://n0ts_backend;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    }
+}
+```
+
+> 单机模式默认只允许本机访问 UI；服务器模式才开放远程网页入口。
+> 手机配对/长轮询接口带独立令牌，不依赖 UI 登录。
+
+
 ---
 
 ## 9. 常见问题

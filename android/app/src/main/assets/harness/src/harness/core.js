@@ -84,6 +84,8 @@ export class HarnessCore {  /**
     this.proactive = null;
     this.voice = null;
     this.linkServer = null;
+    /** @type {{ login: any, loginFail: any, phonePair: any } | null} */
+    this.rateLimit = null;
     this.serverLink = null;
     this.discovery = null;
     this.activated = false;

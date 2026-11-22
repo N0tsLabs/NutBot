@@ -18,6 +18,7 @@ import { randomId } from '../core/ids.js';
 import { readJson, writeJsonAtomic, VERSION } from '../core/config.js';
 import { initSse, sendJson, writeSse } from './http.js';
 import { completeJoin, JoinChallenges } from './join.js';
+import { RateLimiter } from '../core/rate-limit.js';
 
 const ONLINE_TTL_MS = 75_000;
 const RPC_TIMEOUT_MS = 15_000;
@@ -34,6 +35,9 @@ export class LinkServer {
     this.localFetch = options.localFetch;
     this.onDeviceOnline = options.onDeviceOnline || null;
     this.challenges = new JoinChallenges();
+    // 加入接口限流：challenge 防刷，complete 只对失败计数并锁定。
+    this.joinLimiter = new RateLimiter({ max: 30, windowMs: 60_000, lockMs: 600_000 });
+    this.joinFailLimiter = new RateLimiter({ max: 8, windowMs: 60_000, lockMs: 600_000 });
     /** @type {Map<string, any>} deviceId -> SSE response */
     this.channels = new Map();
     /** @type {Map<string, { resolve: Function, timer: NodeJS.Timeout }>} */
@@ -101,12 +105,24 @@ export class LinkServer {
       return true;
     }
     if (url.pathname === '/join/challenge' && req.method === 'POST') {
+      const gate = this.joinLimiter.hit(requestIp(req));
+      if (!gate.ok) throw rateLimited(gate.retryAfterMs);
       sendJson(res, 200, this.joinChallenge(parseJson(raw)));
       return true;
     }
     if (url.pathname === '/join/complete' && req.method === 'POST') {
-      sendJson(res, 200, this.joinComplete(parseJson(raw)));
-      return true;
+      const ip = requestIp(req);
+      const blocked = this.joinFailLimiter.blocked(ip);
+      if (blocked.blocked) throw rateLimited(blocked.retryAfterMs);
+      try {
+        const result = this.joinComplete(parseJson(raw));
+        this.joinFailLimiter.clear(ip);
+        sendJson(res, 200, result);
+        return true;
+      } catch (err) {
+        this.joinFailLimiter.fail(ip);
+        throw err;
+      }
     }
     sendJson(res, 404, { ok: false, error: { code: 'not_found', message: '未知加入接口' } });
     return true;
@@ -390,6 +406,18 @@ export class LinkServer {
 
 function hashToken(token) {
   return createHash('sha256').update(`n0ts:link:v1:${token}`).digest('hex');
+}
+
+function requestIp(req) {
+  return String(req?.socket?.remoteAddress || 'unknown').replace(/^::ffff:/, '');
+}
+
+function rateLimited(retryAfterMs) {
+  const seconds = Math.max(1, Math.ceil((Number(retryAfterMs) || 1000) / 1000));
+  return new N0tsError(`请求过于频繁，请 ${seconds} 秒后再试`, {
+    code: 'rate_limited',
+    status: 429,
+  });
 }
 
 function parseJson(raw) {

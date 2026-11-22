@@ -18,6 +18,7 @@ import { assertInitialized } from './core.js';
 import { logFilePath } from '../core/logger.js';
 import { exportHarness } from '../core/backup.js';
 import { detectRecognizers } from './voice/presets.js';
+import { RateLimiter } from '../core/rate-limit.js';
 import { buildManualFact } from '../memory/remember.js';
 import { clearGoal, createGoal, editGoal, readGoal, setGoalStatus } from './goal.js';
 import { archiveSession, deleteSession, unarchiveSession } from './sessions.js';
@@ -45,6 +46,12 @@ const MIME = {
  * @param {import('./core.js').HarnessCore} core
  */
 export function createApi(core) {
+  // 登录/配对限流：单进程内存版，够单节点部署用。
+  core.rateLimit = {
+    login: new RateLimiter({ max: 30, windowMs: 60_000, lockMs: 300_000 }),
+    loginFail: new RateLimiter({ max: 10, windowMs: 60_000, lockMs: 300_000 }),
+    phonePair: new RateLimiter({ max: 10, windowMs: 60_000, lockMs: 600_000 }),
+  };
   /** @type {Array<[string, string, 'public'|'init'|'admin', (ctx: any) => any]>} */
   const routes = [
     ['GET', '/api/health', 'public', health],
@@ -230,9 +237,18 @@ function bootstrap({ core }) {
   return { ok: true, ...core.snapshot() };
 }
 
-function login({ core, body }) {
+function login({ core, body, req }) {
+  const ip = requestIp(req);
+  const gate = core.rateLimit?.login?.hit(ip);
+  if (gate && !gate.ok) throw rateLimited(gate.retryAfterMs);
+  const blocked = core.rateLimit?.loginFail?.blocked(ip);
+  if (blocked?.blocked) throw rateLimited(blocked.retryAfterMs);
   const token = String(body?.token || '');
-  if (!core.initialized || !safeEqual(token, core.settings.uiToken)) throw unauthorized('访问令牌无效');
+  if (!core.initialized || !safeEqual(token, core.settings.uiToken)) {
+    core.rateLimit?.loginFail?.fail(ip);
+    throw unauthorized('访问令牌无效');
+  }
+  core.rateLimit?.loginFail?.clear(ip);
   return { ok: true, version: VERSION };
 }
 
@@ -1311,8 +1327,11 @@ function phoneBlob({ core, url, res }) {
 }
 
 /** 手机端：用配对码换令牌。 */
-function phonePair({ core, body }) {
+function phonePair({ core, body, req }) {
   assertInitialized(core);
+  const ip = requestIp(req);
+  const gate = core.rateLimit?.phonePair?.hit(ip);
+  if (gate && !gate.ok) throw rateLimited(gate.retryAfterMs);
   const result = core.phone.pair({
     code: body?.code,
     name: body?.name,
@@ -2091,6 +2110,20 @@ export function parsePairingInput(input) {
   } catch {
     return null;
   }
+}
+
+/* ------------------------------- 工具 ------------------------------- */
+
+function requestIp(req) {
+  return String(req?.socket?.remoteAddress || 'unknown').replace(/^::ffff:/, '');
+}
+
+function rateLimited(retryAfterMs) {
+  const seconds = Math.max(1, Math.ceil((Number(retryAfterMs) || 1000) / 1000));
+  return new N0tsError(`请求过于频繁，请 ${seconds} 秒后再试`, {
+    code: 'rate_limited',
+    status: 429,
+  });
 }
 
 export { nextRun, parseCron };

@@ -75,8 +75,18 @@ CI run [45069637280](https://github.com/n0tssss/N0tsBot/actions/runs/45069637280
 - `n0ts server` 使用 `strictPort`，端口被占用直接报 `port_in_use`，不再静默 +1。
 - 测试 `test/server-hardening.test.js` 覆盖单实例锁、关闭后重启、严格端口。
 
+### 9. 登录/加入/配对限流
+
+- 新增 `src/core/rate-limit.js` 内存限流器（窗口 + 锁定期，可注入时钟）；
+- `/api/login`：30 次/分钟/IP，连续 10 次错误 token 锁 5 分钟；
+- `/join/challenge`：30 次/分钟/IP，超限锁 10 分钟；
+- `/join/complete`：连续 8 次失败锁 10 分钟；
+- `/api/phone/pair`：10 次/分钟/IP，超限锁 10 分钟；
+- 超限返回 429 `rate_limited`；`docs/server.md` 增加 Nginx `limit_req` 示例。
+
 ## 待补
 
-- 反代 TLS/限流部署示例、隐私说明、token 存储加固；
+- 隐私说明、明文 HTTP 风险提示、token 存储加固；
 - Android 仪器测试（目前只有 Node 侧测试）。
+
 
