@@ -149,16 +149,32 @@ export class ChannelService {
     if (!channel) return { ok: false, reason: 'no_primary' };
     const body = String(text || '').slice(0, 4000);
     if (!body) return { ok: false, reason: 'empty' };
-    try {
-      if (channel.transport === 'koishi') {
-        if (!this.koishi) throw new Error('Koishi 宿主未启动');
-        return await this.koishi.send(channel, body, meta);
+    let lastError = null;
+    let attempts = 0;
+    for (let attempt = 1; attempt <= 3; attempt += 1) {
+      attempts = attempt;
+      try {
+        const result = channel.transport === 'koishi'
+          ? await (this.koishi ? this.koishi.send(channel, body, meta) : Promise.reject(new Error('Koishi 宿主未启动')))
+          : await this.sendWebhook(channel, body, meta);
+        return { ...result, attempts };
+      } catch (err) {
+        lastError = err;
+        const retryable = !(Number(err?.status) >= 400 && Number(err?.status) < 500);
+        if (!retryable || attempt >= 3) break;
+        await new Promise((resolve) => setTimeout(resolve, 400 * attempt));
       }
-      return await this.sendWebhook(channel, body, meta);
-    } catch (err) {
-      this.logger?.warn?.('主渠道推送失败', { channel: channel.name, error: err.message });
-      return { ok: false, reason: err.message };
     }
+    const reason = lastError?.message || '推送失败';
+    this.logger?.warn?.('主渠道推送失败', { channel: channel.name, error: reason, attempts });
+    this.core.events?.emit?.('chat.event', {
+      type: 'channel.push_failed',
+      channel: channel.name,
+      error: reason,
+      attempts,
+      at: Date.now(),
+    });
+    return { ok: false, reason, attempts };
   }
 
   /** 通用 webhook 出站：和入站用同一套 HMAC 签名，接收方可验签。 */
@@ -181,7 +197,10 @@ export class ChannelService {
         body: raw,
         signal: controller.signal,
       });
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      if (!response.ok) {
+        const error = Object.assign(new Error(`HTTP ${response.status}`), { status: response.status });
+        throw error;
+      }
       return { ok: true, channel: channel.name, status: response.status };
     } finally {
       clearTimeout(timer);

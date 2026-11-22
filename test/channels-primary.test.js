@@ -15,14 +15,16 @@ import { KoishiHost } from '../src/harness/channels-koishi.js';
 const silent = createLogger('test', { level: 'silent' });
 const SECRET = 'primary-channel-secret';
 
-async function receiver() {
+async function receiver({ failFirst = 0 } = {}) {
   const messages = [];
+  let count = 0;
   const server = createServer((req, res) => {
     let raw = '';
     req.on('data', (chunk) => { raw += chunk; });
     req.on('end', () => {
-      messages.push({ headers: req.headers, raw });
-      res.writeHead(200, { 'content-type': 'text/plain' });
+      count += 1;
+      messages.push({ headers: req.headers, raw, status: count <= failFirst ? 500 : 200 });
+      res.writeHead(count <= failFirst ? 500 : 200, { 'content-type': 'text/plain' });
       res.end('ok');
     });
   });
@@ -60,6 +62,16 @@ test('主要渠道：唯一、webhook 主动推送带签名', { timeout: 30_000 
   }, Buffer.from(message.raw));
   assert.equal(checked.ok, true);
 
+  core.tasks.events.emit('task.updated', {
+    id: 'task-schedule-1',
+    scheduleId: 'sch-1',
+    title: '每日日报',
+    status: 'succeeded',
+  });
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  assert.equal(sink.messages.length, 2);
+  assert.match(sink.messages[1].raw, /定时任务《每日日报》已完成/);
+
   core.state.upsertChannel({ name: 'hook2', transport: 'webhook', secret: SECRET, primary: true, target: sink.url });
   assert.equal(core.state.channel('hook').primary, false);
   assert.equal(core.state.primaryChannel().name, 'hook2');
@@ -81,6 +93,25 @@ test('主要渠道：没有配置时 outbound 安全返回', async () => {
     await server.close();
     rmSync(home, { recursive: true, force: true });
   }
+});
+
+test('主要渠道：5xx 自动重试后成功', { timeout: 30_000 }, async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'n0ts-primary-retry-'));
+  const sink = await receiver({ failFirst: 1 });
+  const server = await startHarness({ home, port: 0, host: '127.0.0.1', logger: silent, init: { name: '坚果', deviceName: '本机' } });
+  t.after(async () => {
+    await server.close();
+    await sink.close();
+    rmSync(home, { recursive: true, force: true });
+  });
+  const core = server.core;
+  core.state.upsertChannel({ name: 'hook', transport: 'webhook', secret: SECRET, primary: true, target: sink.url });
+  const pushed = await core.channels.outbound('重试一次');
+  assert.equal(pushed.ok, true);
+  assert.equal(pushed.attempts, 2);
+  assert.equal(sink.messages.length, 2);
+  assert.equal(sink.messages[0].status, 500);
+  assert.equal(sink.messages[1].status, 200);
 });
 
 test('主要渠道：Koishi bot 出站走 sendMessage(target)', async () => {

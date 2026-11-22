@@ -516,7 +516,20 @@ export class HarnessCore {  /**
 
     if (options.save) saveLocalSettings(settings, { home: this.home });
 
-    this.tasks.events.on('task.updated', (task) => this.events.emit('task.updated', task));
+    this.tasks.events.on('task.updated', (task) => {
+      this.events.emit('task.updated', task);
+      // 定时任务的结果主动推到主要渠道（成功/失败/超时/拒绝）。
+      if (task?.scheduleId && ['succeeded', 'failed', 'timeout', 'rejected'].includes(task.status)) {
+        const summary = task.status === 'succeeded'
+          ? '已完成'
+          : `失败：${String(task.error || task.status).slice(0, 160)}`;
+        this.channels?.notifyPrimary?.(`定时任务《${task.title}》${summary}`, {
+          source: 'schedule',
+          taskId: task.id,
+          scheduleId: task.scheduleId,
+        });
+      }
+    });
     this.tasks.events.on('task.output', (payload) => this.events.emit('task.output', payload));
     this.peers.events.on('peer.updated', (payload) => this.events.emit('device.updated', payload));
 

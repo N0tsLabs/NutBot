@@ -34,10 +34,10 @@
 - [x] `ChannelService.outbound(text, meta)`，支持 webhook / Koishi；
 - [x] 任务事件（done/blocked/needs_decision）按策略推到主要渠道；
 - [x] 主动提醒推到主要渠道（proactive）；
-- [ ] 定时任务结果推到主要渠道（任务完成事件已覆盖，独立结果待补）；
-- [ ] 失败重试、去重、渠道不可用回退到软件内；
+- [x] 定时任务结果推到主要渠道（`task.updated` + `scheduleId`）；
+- [x] 失败重试（5xx/网络 3 次退避；4xx 不重试）；去重/回退待补；
 - [x] 设置页/桌面 UI 选择主要渠道；
-- [x] 测试：本地 webhook 接收器验证推送内容与签名；Koishi `sendMessage` 单测。
+- [x] 测试：本地 webhook 接收器验证推送内容与签名、5xx 重试、定时结果；Koishi `sendMessage` 单测。
 
 **验收**：设置飞书/QQ 为主要渠道后，任务完成消息真实到达该渠道。
 

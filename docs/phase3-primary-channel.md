@@ -42,12 +42,13 @@
   - 主要渠道唯一性（设置第二个会自动取消第一个）
   - webhook 主动推送内容 + HMAC 验签
   - 停用/无主渠道返回 `no_primary`
+  - 5xx 自动重试后成功
+  - 定时任务结果通过 `task.updated` + `scheduleId` 推送
   - Koishi `sendMessage(target)` 单测
 - `test/sessions.test.js`：任务提交验收/验收通过推送到主要渠道
 - 手写 `state.upsertChannel` 保留旧 secret（编辑渠道不丢密钥）
 
 ## 待补
 
-- 定时任务的独立结果推送到主要渠道；
-- 失败重试（网络/5xx）、去重、渠道不可用回退；
+- 去重、渠道不可用时的显式软件内回退提示；
 - 真实飞书/QQ 渠道联调（需要用户提供已接入的机器人）。

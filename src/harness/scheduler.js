@@ -148,6 +148,7 @@ export class ScheduleRunner {
         timeoutSec: schedule.timeoutSec || undefined,
         skill: schedule.skill || undefined,
         deviceId: this.deviceId,
+        scheduleId: schedule.id,
       },
       actor,
     );
