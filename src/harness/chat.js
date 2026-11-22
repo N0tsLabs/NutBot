@@ -19,7 +19,7 @@ const ANDROID_KEEP_TOOLS = new Set([
 
 /** 主会话的任务管理工具；任务会话只保留上报与提交验收。 */
 const ANDROID_MAIN_TASK_TOOLS = new Set([
-  'spawn_task', 'list_tasks', 'read_task', 'message_task', 'cancel_task', 'review_task', 'reject_task',
+  'spawn_task', 'list_tasks', 'read_task', 'message_task', 'cancel_task', 'review_task', 'reject_task', 'wait_tasks',
 ]);
 const ANDROID_TASK_TOOLS = new Set(['finish_task', 'report_progress']);
 
@@ -61,6 +61,7 @@ const TOOL_TIMEOUTS = {
   read_file: 30_000,
   write_file: 30_000,
   list_dir: 15_000,
+  wait_tasks: 300_000,
 };
 const DEFAULT_TOOL_TIMEOUT = 60_000;
 
@@ -380,6 +381,7 @@ export class ChatService {
         `你正在任务会话《${task.title}》里（${task.rounds}/${task.maxRounds} 轮）。`,
         `任务目标：${task.objective}`,
         task.acceptance ? `验收标准：${task.acceptance}` : '',
+        task.device ? `目标设备：${task.device}。带 device 参数的工具默认落到这台设备，除非任务明确要求另一台。` : '',
         '专注这件任务；不要顺手做别的无关事情。',
         '每完成一个阶段调用 report_progress（type=progress）上报一句。',
         '需要用户决定时调用 report_progress（type=needs_decision）说明，然后停下，不要自己猜。',
@@ -397,6 +399,7 @@ export class ChatService {
       '什么时候开任务：预计要调很多次工具、要写文件/跑命令、可能持续几分钟、有明确产物，'
         + '或者和当前话题无关时，调用 spawn_task 开一个任务，然后一句话告诉用户「我开个任务去做」。',
       '什么时候不要开：一句话能答的、只要查一次工具就能回答的、用户只是在追问澄清的，直接在当前对话里做完。',
+      '多设备分工：spawn_task 传 devices:["A电脑","B电脑"] 会一次开多个任务并行做；全部开完后调用 wait_tasks 等它们跑到待验收/结束，再逐个 review_task 或汇总。',
       '任务会通过 session-event 主动上报进展、待决策和提交验收；不要空转轮询，但收到事件必须处理。',
       '每轮先看下面的「待处理会话事件」，逐条决策：',
       '- progress：判断是否需要干预，通常让它继续；',

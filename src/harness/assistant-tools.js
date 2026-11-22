@@ -16,6 +16,7 @@ const execFileAsync = promisify(execFile);
 import { randomId } from '../core/ids.js';
 import { detectObstacle, isAppAllowed } from './phone-adb.js';
 import { join } from 'node:path';
+import { MAX_ACTIVE_TASKS } from './sessions.js';
 
 /**
  * 把一张本地图片发到聊天里：存成 blob，再追加一条带 images 的 assistant 消息。
@@ -116,8 +117,9 @@ export function createAssistantTools({ core, sessionId = 'main' }) {
     description: '目标设备名称或 ID；auto 表示由你根据上下文选择（默认本机）',
   };
   const inTask = sessionId !== 'main';
+  const boundDevice = inTask ? String(core.sessions?.get?.(sessionId)?.device || '') : '';
 
-  return {
+  const tools = {
     list_devices: {
       description: '列出这个 Harness 里的所有电脑及在线状态。需要知道能操作哪些设备时先调用。',
       approval: false,
@@ -710,9 +712,10 @@ export function createAssistantTools({ core, sessionId = 'main' }) {
     spawn_task: {
       description:
         '开一个独立的任务会话去做一件需要多步、跨回合或有产物的事。'
+        + '传 device 绑定一台设备；传 devices:["A","B"] 会一次开多个任务并行做。'
         + '只有当这件事预计要调很多次工具、需要写文件/跑命令、可能持续几分钟，'
         + '或者和当前话题无关时才用。一句话能答的不要开。'
-        + '开完立刻返回，任务在后台自己跑，你做别的事就行。',
+        + '开完立刻返回，任务在后台自己跑；多设备任务开完调用 wait_tasks 等结果。',
       approval: false,
       parameters: {
         type: 'object',
@@ -721,6 +724,8 @@ export function createAssistantTools({ core, sessionId = 'main' }) {
           objective: { type: 'string', description: '要做到什么，写清楚' },
           acceptance: { type: 'string', description: '怎么算做完（可验证的标准）' },
           workdir: { type: 'string', description: '任务的工作目录（可选）' },
+          device: { type: 'string', description: '绑定一台设备（名称或 ID）' },
+          devices: { type: 'array', items: { type: 'string' }, description: '一次绑定多台设备，每台开一个任务并行做' },
           maxRounds: { type: 'number', description: '最多几轮，默认 20' },
         },
         required: ['title', 'objective'],
@@ -728,15 +733,27 @@ export function createAssistantTools({ core, sessionId = 'main' }) {
       },
       async run(args = {}) {
         if (!core.sessions) throw new N0tsError('会话服务还没准备好', { code: 'sessions_missing', status: 500 });
-        const session = core.sessions.createTask({
-          title: args.title,
+        const names = Array.isArray(args.devices) ? args.devices.map((name) => String(name).trim()).filter(Boolean) : [];
+        if (args.device) names.push(String(args.device).trim());
+        const devices = [...new Set(names)];
+        if (!devices.length) devices.push('');
+        const active = core.sessions.list().tasks.filter((task) => !task.archived && ['idle', 'running', 'waiting'].includes(task.status)).length;
+        if (active + devices.length > MAX_ACTIVE_TASKS) {
+          throw new N0tsError(`同时最多 ${MAX_ACTIVE_TASKS} 个活跃任务，当前 ${active} 个，再开 ${devices.length} 个会超限`, {
+            code: 'task_limit',
+            status: 429,
+          });
+        }
+        const tasks = devices.map((device) => core.sessions.createTask({
+          title: devices.length > 1 ? `${args.title} · ${device}`.slice(0, 40) : args.title,
           objective: args.objective,
           acceptance: args.acceptance,
           workdir: args.workdir,
+          device,
           maxRounds: args.maxRounds,
           owner: 'assistant',
-        });
-        return { ok: true, task: session };
+        }));
+        return { ok: true, tasks, task: tasks[0] };
       },
     },
 
@@ -781,9 +798,38 @@ export function createAssistantTools({ core, sessionId = 'main' }) {
             owner: task.owner,
             rounds: `${task.rounds}/${task.maxRounds}`,
             last: task.lastLine,
+            device: task.device,
             pendingEvents: pending.filter((event) => event.sessionId === task.id).length,
           })),
         };
+      },
+    },
+
+    wait_tasks: {
+      description:
+        '主会话里用：等一组任务跑到需要你决策（待验收/等你决定）或结束。'
+        + '传 ids 指定任务；不传就等所有未完成任务。不要用轮询代替它。',
+      approval: false,
+      parameters: {
+        type: 'object',
+        properties: {
+          ids: { type: 'array', items: { type: 'string' }, description: '任务 id 或任务名；不传等全部' },
+          timeoutMs: { type: 'number', description: '最多等多久，默认 120000，最大 600000' },
+        },
+        additionalProperties: false,
+      },
+      async run(args = {}) {
+        if (inTask) throw new N0tsError('wait_tasks 只能在主会话里用', { code: 'tool_wrong_session', status: 400 });
+        const ids = Array.isArray(args.ids)
+          ? args.ids.map((id) => {
+            try {
+              return resolveTask(core, id).id;
+            } catch {
+              return String(id);
+            }
+          })
+          : [];
+        return core.sessions.waitTasks(ids, args.timeoutMs);
       },
     },
 
@@ -1187,6 +1233,16 @@ export function createAssistantTools({ core, sessionId = 'main' }) {
       },
     },
   };
+
+  // 任务绑定设备后，所有带 device 参数的工具默认落到目标设备；显式传 device 仍可覆盖。
+  if (boundDevice) {
+    for (const tool of Object.values(tools)) {
+      if (!tool?.parameters?.properties?.device || typeof tool.run !== 'function') continue;
+      const original = tool.run;
+      tool.run = (args = {}, context) => original.call(tool, { device: boundDevice, ...(args || {}) }, context);
+    }
+  }
+  return tools;
 }
 
 /** 是否允许助理直接操作手机（不再每次确认）。 */

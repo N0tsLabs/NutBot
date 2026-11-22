@@ -57,6 +57,24 @@ function stubCore(options = {}) {
     memory: { extract: async () => {} },
     mcp: { asTools: () => ({}) },
     async remoteMcpTools() { return {}; },
+    async cluster() {
+      return {
+        devices: [{
+          id: core.deviceId,
+          name: core.settings.device.name,
+          platform: 'win32',
+          online: true,
+          role: 'device',
+        }, {
+          id: 'dev_b',
+          name: '电脑B',
+          platform: 'win32',
+          online: true,
+          role: 'device',
+        }],
+      };
+    },
+    deviceTools: {},
     entries,
     replies,
   };
@@ -263,4 +281,51 @@ test('审批结束后任务回到 running，不被当成待决策', async () => 
   assert.equal(readSession(core, task.id).status, 'waiting');
   core.sessions.handleApprovalResolved(task.id);
   assert.equal(readSession(core, task.id).status, 'running');
+});
+
+test('多设备：spawn_task 传 devices 一次开多个并绑定设备', async () => {
+  const core = stubCore();
+  const result = await core.sessions.main.tools.spawn_task.run({
+    title: '巡检',
+    objective: '各设备跑一遍',
+    devices: ['电脑A', '电脑B'],
+  });
+  assert.equal(result.tasks.length, 2);
+  assert.equal(readSession(core, result.tasks[0].id).device, '电脑A');
+  assert.equal(readSession(core, result.tasks[1].id).device, '电脑B');
+  assert.ok(result.tasks[0].title.includes('电脑A'));
+});
+
+test('任务绑定设备后，带 device 参数的工具默认落到该设备', async () => {
+  const core = stubCore();
+  let seen = null;
+  core.mode = 'server';
+  core.rpc = async (id, method, path, body) => {
+    seen = { id, method, path, body };
+    return { ok: true, result: { entries: [] } };
+  };
+  const task = core.sessions.createTask({ title: '绑定设备', objective: '列目录', device: '电脑B' });
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  const tools = core.sessions.chat(task.id).tools;
+  await tools.list_dir.run({ path: '/' });
+  assert.equal(seen.id, 'dev_b');
+  assert.equal(seen.path, '/api/device/exec');
+  assert.equal(seen.body.tool, 'list_dir');
+});
+
+test('wait_tasks 等任务到待决策状态并返回摘要', async () => {
+  const core = stubCore();
+  const spawned = await core.sessions.main.tools.spawn_task.run({
+    title: '并行',
+    objective: '做一点',
+    devices: ['电脑A', '电脑B'],
+  });
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  const waited = await core.sessions.main.tools.wait_tasks.run({
+    ids: spawned.tasks.map((task) => task.id),
+    timeoutMs: 1000,
+  });
+  assert.equal(waited.timedOut, false);
+  assert.equal(waited.tasks.length, 2);
+  assert.ok(waited.tasks.every((task) => task.status === 'waiting'));
 });

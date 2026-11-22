@@ -94,6 +94,36 @@ export class SessionService {
     return consumeSessionEvents(this.core, events);
   }
 
+  /**
+   * 等一组任务跑到「需要主助理决策」（review/waiting）或终态。
+   * 不等待 review→done，否则主助理自己会被 wait_tasks 占住、无法验收。
+   */
+  async waitTasks(ids = [], timeoutMs = 120000) {
+    const wanted = (Array.isArray(ids) ? ids : [ids]).map(String).filter(Boolean);
+    const targetIds = wanted.length
+      ? wanted
+      : this.list().tasks.filter((task) => !task.archived && !['done', 'cancelled'].includes(task.status)).map((task) => task.id);
+    const deadline = Date.now() + Math.min(600_000, Math.max(1_000, Number(timeoutMs) || 120_000));
+    for (;;) {
+      const tasks = targetIds.map((id) => readSession(this.core, id)).filter(Boolean);
+      const missing = targetIds.filter((id) => !tasks.some((task) => task.id === id));
+      const running = tasks.filter((task) => ['idle', 'running'].includes(task.status));
+      const view = tasks.map((task) => ({
+        id: task.id,
+        title: task.title,
+        status: task.status,
+        device: task.device,
+        rounds: task.rounds,
+        maxRounds: task.maxRounds,
+        lastLine: task.lastLine,
+        pendingEvents: this.pendingEvents(200).filter((event) => event.sessionId === task.id).length,
+      }));
+      if (!running.length) return { ok: true, timedOut: false, tasks: view, missing };
+      if (Date.now() >= deadline) return { ok: true, timedOut: true, tasks: view, missing };
+      await new Promise((resolve) => setTimeout(resolve, 400));
+    }
+  }
+
   /* ------------------------------ 任务 ------------------------------ */
 
   /** 建一个任务并立刻开跑。 */
@@ -468,6 +498,7 @@ function buildTaskPrompt(session) {
     `目标：${session.objective}`,
     session.acceptance ? `验收标准：${session.acceptance}` : '',
     session.workdir ? `工作目录：${session.workdir}` : '',
+    session.device ? `目标设备：${session.device}。带 device 参数的工具默认落到这台设备，除非任务明确要求另一台。` : '',
     `预算：最多 ${session.maxRounds} 轮。`,
     '规则：专注把这件事做完；不要处理其它无关请求。',
     '每完成一个阶段，调用 report_progress（type=progress）上报一句进展。',
@@ -484,6 +515,7 @@ function buildContinuePrompt(session, note = '') {
     `[任务续行] 继续推进《${session.title}》，当前第 ${session.rounds + 1}/${session.maxRounds} 轮。`,
     `目标：${session.objective}`,
     session.acceptance ? `验收标准：${session.acceptance}` : '',
+    session.device ? `目标设备：${session.device}。工具默认落到这台设备。` : '',
     session.lastLine ? `最近进展：${session.lastLine}` : '',
     note ? `主助理指示：${note}` : '',
     '做下一步；有阶段成果调用 report_progress；需要用户决定调用 report_progress(needs_decision) 后停下；做完调用 finish_task 提交验收。',

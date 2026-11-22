@@ -13,7 +13,7 @@ import { N0tsError } from '../core/errors.js';
 export const SESSION_PREFIX = 'session/';
 export const SESSION_EVENT_PREFIX = 'session-event/';
 export const MAIN_SESSION = 'main';
-export const MAX_ACTIVE_TASKS = 3;
+export const MAX_ACTIVE_TASKS = 8;
 
 export const SESSION_STATES = ['idle', 'running', 'waiting', 'review', 'done', 'blocked', 'cancelled'];
 export const SESSION_EVENT_TYPES = ['progress', 'needs_decision', 'blocked', 'done', 'failed'];
@@ -35,6 +35,7 @@ function normalizeSession(value, sid) {
     objective: String(value.objective || ''),
     acceptance: String(value.acceptance || ''),
     workdir: String(value.workdir || ''),
+    device: String(value.device || ''),
     notify: value.notify !== false,
     archived: Boolean(value.archived),
     unread: Number(value.unread) || 0,
@@ -128,6 +129,7 @@ export function createTask(core, input = {}) {
     objective: objective.slice(0, 600),
     acceptance: String(input.acceptance || '').slice(0, 400),
     workdir: String(input.workdir || '').slice(0, 400),
+    device: String(input.device || '').slice(0, 120),
     notify: input.notify !== false,
     unread: 0,
     lastLine: '',
@@ -153,6 +155,7 @@ export function updateSession(core, sid, patch = {}) {
   if (patch.rounds !== undefined) next.rounds = Math.max(0, Number(patch.rounds) || 0);
   if (patch.maxRounds !== undefined) next.maxRounds = Math.min(120, Math.max(1, Number(patch.maxRounds) || next.maxRounds));
   if (patch.notify !== undefined) next.notify = Boolean(patch.notify);
+  if (patch.device !== undefined) next.device = String(patch.device).slice(0, 120);
   if (patch.archived !== undefined) next.archived = Boolean(patch.archived);
   return saveSession(core, next);
 }
