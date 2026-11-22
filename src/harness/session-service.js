@@ -320,6 +320,26 @@ export class SessionService {
     if (status === 'running') this.scheduleContinue(sid);
   }
 
+  /**
+   * 进程重启后把「上次还在跑」的任务标成中断，交给主助理/用户决定继续。
+   * 不自动跑模型，避免启动时无谓消耗；事件会进入主会话收件箱。
+   */
+  resumeOnBoot() {
+    const interrupted = [];
+    for (const task of this.list().tasks) {
+      if (!['running', 'idle'].includes(task.status) || task.archived) continue;
+      const updated = updateSession(this.core, task.id, {
+        status: 'waiting',
+        unread: (task.unread || 0) + 1,
+        lastLine: '进程重启，任务中断；回复「继续」恢复',
+      });
+      this.appendEvent(task.id, { type: 'failed', summary: '进程重启，任务中断' });
+      this.emitUpdated(task.id);
+      interrupted.push(updated);
+    }
+    return interrupted;
+  }
+
   /** 任务要权限 / 要决策时，上报事件并点亮主会话。 */
   handleWaiting(sid, reason) {
     if (sid === MAIN_SESSION) return;

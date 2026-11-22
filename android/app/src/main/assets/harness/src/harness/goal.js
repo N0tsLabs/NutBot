@@ -10,7 +10,7 @@ import { N0tsError } from '../core/errors.js';
 export const GOAL_KEY = 'chat/goal';
 export const DEFAULT_MAX_ROUNDS = 40;
 
-/** @returns {null | { id: string, objective: string, status: string, rounds: number, maxRounds: number, note: string, createdAt: string, updatedAt: string }} */
+/** @returns {null | { id: string, objective: string, status: string, rounds: number, maxRounds: number, staleRounds: number, note: string, createdAt: string, updatedAt: string }} */
 export function readGoal(core) {
   const value = core.state.get(GOAL_KEY, null);
   if (!value || typeof value !== 'object' || !value.objective) return null;
@@ -20,6 +20,7 @@ export function readGoal(core) {
     status: String(value.status || 'active'),
     rounds: Number(value.rounds) || 0,
     maxRounds: Number(value.maxRounds) || DEFAULT_MAX_ROUNDS,
+    staleRounds: Number(value.staleRounds) || 0,
     note: String(value.note || ''),
     createdAt: value.createdAt || new Date().toISOString(),
     updatedAt: value.updatedAt || new Date().toISOString(),
@@ -48,6 +49,7 @@ export function createGoal(core, options = {}) {
     status: 'active',
     rounds: 0,
     maxRounds: Math.min(200, Math.max(1, Number(maxRounds) || DEFAULT_MAX_ROUNDS)),
+    staleRounds: 0,
     note: '',
     createdAt: new Date().toISOString(),
     updatedAt: new Date().toISOString(),
@@ -84,13 +86,22 @@ export function clearGoal(core) {
   return null;
 }
 
-/** 一轮跑完后推进；返回是否应该继续。 */
-export function advanceGoalRound(core) {
+/** 一轮跑完后推进；返回是否应该继续。progressed=false 表示这轮没有工具/文件等实际推进。 */
+export function advanceGoalRound(core, options = {}) {
   const goal = readGoal(core);
-  if (!goal || goal.status !== 'active') return { goal, continue: false };
-  const next = { ...goal, rounds: goal.rounds + 1 };
+  if (!goal || goal.status !== 'active') return { goal, continue: false, reason: 'inactive' };
+  const progressed = options.progressed !== false;
+  const staleRounds = progressed ? 0 : (goal.staleRounds || 0) + 1;
+  const next = { ...goal, rounds: goal.rounds + 1, staleRounds };
+  if (staleRounds >= 3) {
+    next.status = 'paused';
+    next.note = '连续 3 轮没有实际进展，已暂停；确认卡点后说「继续目标」恢复';
+    save(core, next);
+    return { goal: next, continue: false, reason: 'stale' };
+  }
   save(core, next);
-  return { goal: next, continue: next.rounds < next.maxRounds };
+  if (next.rounds >= next.maxRounds) return { goal: next, continue: false, reason: 'max' };
+  return { goal: next, continue: true, reason: '' };
 }
 
 /** 给模型看的目标段落。 */
@@ -98,6 +109,7 @@ export function goalPrompt(goal) {
   if (!goal || goal.status !== 'active') return '';
   return [
     `当前长期目标（第 ${goal.rounds + 1}/${goal.maxRounds} 轮）：${goal.objective}`,
+    goal.staleRounds ? `注意：已经连续 ${goal.staleRounds} 轮没有实际进展，先确认卡点，不要重复空转。` : '',
     '每轮先把这一轮要做的推进一点点，做完就停下来汇报进度，不要一次做完所有事。',
     '目标已经达成时调用 update_goal 传 status=complete；确实做不下去时传 status=blocked 并说明卡在哪。',
     '不要为了凑轮数而做无用功。',

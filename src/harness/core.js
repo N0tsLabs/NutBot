@@ -387,6 +387,7 @@ export class HarnessCore {  /**
     this.sessions = new SessionService({ core: this, logger: this.logger.child('session') });
     ensureMainSession(this);
     this.chat = this.sessions.main;
+    this.sessions.resumeOnBoot();
 
     // 手机桥：安卓端长轮询领命令、回结果（无障碍树 / 截图 / 点击 / 输入）。
     // 同时挂上 adb 驱动：没装 App 或 App 被系统冻住时，USB 直连可以兜底。

@@ -71,6 +71,20 @@ test('目标：创建、推进轮次、完成', () => {
   assert.equal(readGoal(core), null);
 });
 
+test('目标：连续 3 轮无实际进展自动暂停', () => {
+  const { core } = stubCore();
+  createGoal(core, { objective: '写一个不会自己推进的目标' });
+  assert.equal(advanceGoalRound(core, { progressed: false }).continue, true);
+  assert.equal(advanceGoalRound(core, { progressed: false }).continue, true);
+  const third = advanceGoalRound(core, { progressed: false });
+  assert.equal(third.continue, false);
+  assert.equal(third.reason, 'stale');
+  const goal = readGoal(core);
+  assert.equal(goal.status, 'paused');
+  assert.equal(goal.staleRounds, 3);
+  assert.match(goal.note, /没有实际进展/);
+});
+
 test('目标：同时只能有一个进行中的目标；可编辑上限', () => {
   const { core } = stubCore();
   createGoal(core, { objective: 'A' });

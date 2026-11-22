@@ -7,7 +7,7 @@ import { EventEmitter } from 'node:events';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ChatService } from '../src/harness/chat.js';
-import { SUMMARY_KEY, estimateTokens, estimateMessages, maybeCompact } from '../src/harness/compaction.js';
+import { SUMMARY_KEY, estimateTokens, estimateMessages, maybeCompact, summaryKeyFor } from '../src/harness/compaction.js';
 import { createLogger } from '../src/core/logger.js';
 
 const silent = createLogger('test', { level: 'silent' });
@@ -59,6 +59,32 @@ function longMessages(count = 14) {
     text: `第 ${index} 条`,
   }));
 }
+
+test('压缩：不同会话写不同摘要 key，互不覆盖', async () => {
+  const { core } = stubCore();
+  const messages = Array.from({ length: 8 }, (_, index) => ({
+    id: `m${index}`,
+    role: index % 2 ? 'assistant' : 'user',
+    content: `第 ${index} 条很长的历史消息 ${'内容'.repeat(120)}`,
+  }));
+  const chatFn = async () => ({ text: '这一段是摘要' });
+  await maybeCompact({
+    core, chatFn, provider: 'fake', apiKey: 'k', baseURL: 'http://x', model: 'fake',
+    messages, threshold: 100, keepRecent: 2, force: true,
+    summaryKey: 'chat/summary/task_a',
+  });
+  await maybeCompact({
+    core, chatFn, provider: 'fake', apiKey: 'k', baseURL: 'http://x', model: 'fake',
+    messages: messages.map((message) => ({ ...message, id: `b${message.id}` })),
+    threshold: 100, keepRecent: 2, force: true,
+    summaryKey: 'chat/summary/task_b',
+  });
+  assert.equal(core.state.get('chat/summary/task_a').text, '这一段是摘要');
+  assert.equal(core.state.get('chat/summary/task_b').text, '这一段是摘要');
+  assert.equal(core.state.get(SUMMARY_KEY), null);
+  assert.equal(summaryKeyFor('main'), SUMMARY_KEY);
+  assert.equal(summaryKeyFor('task_a'), 'chat/summary/task_a');
+});
 
 test('token 估算：中文按字，英文按四字符', () => {
   assert.equal(estimateTokens('你好世界'), 4);

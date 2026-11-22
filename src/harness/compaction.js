@@ -12,6 +12,11 @@ import { N0tsError } from '../core/errors.js';
 
 export const SUMMARY_KEY = 'chat/summary';
 
+/** 每个会话独立摘要；主会话沿用旧 key，升级不丢历史摘要。 */
+export function summaryKeyFor(sessionId = 'main') {
+  return sessionId === 'main' ? SUMMARY_KEY : `chat/summary/${sessionId}`;
+}
+
 /** 粗略估算 token：中文约 1 字 1 token，英文约 4 字符 1 token。 */
 export function estimateTokens(text) {
   const value = String(text || '');
@@ -67,9 +72,9 @@ export function selectWindow(messages, budget, maxCount = 40) {
  * 决定是否需要压缩，并生成新摘要。
  * @returns {Promise<{ summary: object|null, reason: string }>}
  */
-export async function maybeCompact({ core, chatFn, provider, apiKey, baseURL, model, messages, threshold = DEFAULT_COMPACT_THRESHOLD, keepRecent = DEFAULT_KEEP_RECENT, force = false }) {
+export async function maybeCompact({ core, chatFn, provider, apiKey, baseURL, model, messages, threshold = DEFAULT_COMPACT_THRESHOLD, keepRecent = DEFAULT_KEEP_RECENT, force = false, summaryKey = SUMMARY_KEY }) {
   const all = (messages || []).filter((message) => message.role === 'user' || message.role === 'assistant');
-  const existing = core.state.get(SUMMARY_KEY, null);
+  const existing = core.state.get(summaryKey, null);
   const pending = existing?.upToId
     ? all.slice(Math.max(0, all.findIndex((message) => message.id === existing.upToId) + 1))
     : all;
@@ -114,7 +119,7 @@ export async function maybeCompact({ core, chatFn, provider, apiKey, baseURL, mo
     covered: older.length,
   };
   // 压缩结果只写一次状态，不污染消息流。
-  core.state.set(SUMMARY_KEY, summary);
+  core.state.set(summaryKey, summary);
   return { summary, reason: 'compacted' };
 }
 

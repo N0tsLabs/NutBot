@@ -40,7 +40,7 @@ import { chatCompletion, resolveDefaultModel } from './models.js';
 import { createAssistantTools } from './assistant-tools.js';
 import { MemoryExtractor } from './memory-extract.js';
 import { toolSchemas } from './tools.js';
-import { DEFAULT_COMPACT_THRESHOLD, SUMMARY_KEY, estimateTokens, maybeCompact, selectWindow, summaryMessage } from './compaction.js';
+import { DEFAULT_COMPACT_THRESHOLD, estimateTokens, maybeCompact, selectWindow, summaryKeyFor, summaryMessage } from './compaction.js';
 import { advanceGoalRound, continuationPrompt, goalPrompt, readGoal } from './goal.js';
 import { sessionDirectory } from './sessions.js';
 
@@ -208,6 +208,7 @@ export class ChatService {
     }
     this.memory = new MemoryExtractor({ core: this.core, chatFn: this.chatFn });
     this.active = null;
+    this.lastRunToolCalls = 0;
     this.pendingApprovals = new Map();
     /** approval id -> { id, tool, args, at }，给手机端轮询展示 */
     this.pendingMeta = new Map();
@@ -348,14 +349,19 @@ export class ChatService {
     const goal = readGoal(this.core);
     if (!goal || goal.status !== 'active') return;
     if (this.failed) return;
-    const { goal: next, continue: shouldContinue } = advanceGoalRound(this.core);
+    const { goal: next, continue: shouldContinue, reason } = advanceGoalRound(this.core, {
+      progressed: (this.lastRunToolCalls || 0) > 0,
+    });
     this.emit({ type: 'goal.updated', goal: next });
     if (!shouldContinue) {
+      const text = reason === 'stale'
+        ? '目标连续 3 轮没有实际进展，已暂停。先确认卡在哪，再说「继续目标」恢复。'
+        : `目标已经跑满 ${next.maxRounds} 轮，先停在这里。要继续就新建一个目标。`;
       this.emit({ type: 'message', message: this.append({
         id: randomId('msg', 12),
         role: 'assistant',
         kind: 'text',
-        text: `目标已经跑满 ${next.maxRounds} 轮，先停在这里。要继续就新建一个目标。`,
+        text,
         at: new Date().toISOString(),
         deviceId: this.core.deviceId,
       }) });
@@ -428,7 +434,8 @@ export class ChatService {
    */
   async compactIfNeeded({ provider, conf, model }) {
     const threshold = this.compactThreshold || DEFAULT_COMPACT_THRESHOLD;
-    if (threshold <= 0) return this.core.state.get(SUMMARY_KEY, null);
+    const key = summaryKeyFor(this.sessionId);
+    if (threshold <= 0) return this.core.state.get(key, null);
     try {
       const messages = this.messages(200).messages;
       const result = await maybeCompact({
@@ -440,15 +447,16 @@ export class ChatService {
         model,
         messages,
         threshold,
+        summaryKey: key,
       });
       if (result.summary) {
-        this.logger?.info?.('对话已压缩', { covered: result.summary.covered });
+        this.logger?.info?.('对话已压缩', { covered: result.summary.covered, session: this.sessionId });
         this.emit({ type: 'compacted', summary: result.summary });
       }
-      return result.summary || this.core.state.get(SUMMARY_KEY, null);
+      return result.summary || this.core.state.get(key, null);
     } catch (err) {
       this.logger?.warn?.('压缩失败，继续用原文', { error: err.message });
-      return this.core.state.get(SUMMARY_KEY, null);
+      return this.core.state.get(key, null);
     }
   }
 
@@ -944,6 +952,7 @@ export class ChatService {
 
       const finalText = String(reply.text || '').trim() || '（模型没有返回内容）';
       if (signal.aborted) {
+        this.lastRunToolCalls = calls;
         this.emit({ type: 'run.end', runId, ok: false, stopped: true, steps, tools: calls, usage });
         return;
       }
@@ -958,6 +967,7 @@ export class ChatService {
         // 正好停在句末：把用量和用时补到最后一条上，保证每轮都有「已完成 · 用时」。
         finalizeLast(reply.usage, reply.model || model);
       }
+      this.lastRunToolCalls = calls;
       this.emit({ type: 'run.end', runId, ok: true, steps, tools: calls, usage });
       void this.memory
         .extract({ userText: text, assistantText: finalText, runId })

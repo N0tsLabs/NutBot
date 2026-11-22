@@ -365,3 +365,15 @@ test('任务会话的审批也能被手机面板看到和批准', async () => {
   const decision = await pending;
   assert.equal(decision.approved, true);
 });
+
+test('重启恢复：running 任务标为中断并写事件', async () => {
+  const core = stubCore();
+  const task = core.sessions.createTask({ title: '重启任务', objective: '跑到一半', notify: false });
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  core.sessions.touch(task.id, { status: 'running', lastLine: '正在跑' });
+  const interrupted = core.sessions.resumeOnBoot();
+  assert.equal(interrupted.length, 1);
+  assert.equal(readSession(core, task.id).status, 'waiting');
+  assert.match(readSession(core, task.id).lastLine, /进程重启/);
+  assert.ok(listSessionEvents(core, { sid: task.id }).some((event) => event.type === 'failed'));
+});

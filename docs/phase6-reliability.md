@@ -1,0 +1,47 @@
+# 阶段 6：助理可靠性（进行中）
+
+> 2026-11-23。目标 `goal-4f58c250`。
+> 已完成：任务重启恢复、会话级摘要隔离、目标连续无进展暂停。
+
+## 已完成
+
+### 1. 任务重启恢复
+
+- `SessionService.resumeOnBoot()`：
+  - `running` / `idle` 的任务在进程重启后标记为 `waiting`；
+  - 写入 `failed` 事件「进程重启，任务中断」；
+  - 不自动跑模型，主助理/用户在下一轮收到事件后决定；
+- 主助理可 `review_task(decision=continue)` 恢复，或 `reject_task` 打回；
+- `core.boot()` 里在创建主会话后调用。
+
+### 2. 会话级摘要隔离
+
+- 新增 `summaryKeyFor(sessionId)`：
+  - 主会话继续用 `chat/summary`（兼容旧数据）；
+  - 任务会话用 `chat/summary/<sid>`；
+- `maybeCompact` 接受 `summaryKey`，ChatService 按会话写入；
+- 任务摘要不再覆盖主会话，主会话摘要也不污染任务。
+
+### 3. 目标连续无进展暂停
+
+- `advanceGoalRound(core, { progressed })`：
+  - 本轮有工具调用 → `staleRounds = 0`；
+  - 连续 3 轮没有工具调用 → 目标 `paused`，note 写明原因；
+  - 超轮数仍是 `max` 停止；
+- 目标提示词会提示「已连续 N 轮没有实际进展」；
+- 用户/主助理说「继续目标」可恢复（`update_goal status=active`）。
+
+## 验证
+
+- `test/sessions.test.js`：重启恢复任务标 waiting + failed 事件
+- `test/compaction.test.js`：两个会话摘要独立、主会话 key 不变
+- `test/goal.test.js`：连续 3 轮无进展自动暂停
+- 全量测试 + 类型检查后提交。
+
+## 待补
+
+- 记忆工具 `memory_search` / `memory_write`
+- prompt injection 边界（网页/IM/手机界面内容不可信）
+- 模型 429/5xx fallback
+- 工具结果进入下一轮历史
+- acceptance checklist 可执行化
