@@ -37,6 +37,7 @@ test('按文字点击：命中按钮而不是同名的标题', async () => {
   const phone = new AdbPhone({});
   const tapped = [];
   // 不碰真机：替换掉树和点击
+  phone.ensure = async () => ({ connected: true });
   phone.tree = async () => ({ package: 'com.android.settings', nodes: parseUiDump(XML, 20) });
   phone.tapPoint = async (x, y, by) => { tapped.push({ x, y, by }); return { tapped: true, x, y, by }; };
 
@@ -49,6 +50,7 @@ test('按文字点击：命中按钮而不是同名的标题', async () => {
 test('按文字点击：找不到就退回坐标', async () => {
   const phone = new AdbPhone({});
   const tapped = [];
+  phone.ensure = async () => ({ connected: true });
   phone.tree = async () => ({ package: 'x', nodes: parseUiDump(XML, 20) });
   phone.tapPoint = async (x, y, by) => { tapped.push({ x, y, by }); return { tapped: true, x, y, by }; };
   await phone.click({ text: '不存在的按钮', x: 10, y: 20 });
