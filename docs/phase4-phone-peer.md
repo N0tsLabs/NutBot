@@ -44,7 +44,18 @@ pushed 11 accepted 11
 
 ## 待做
 
-- 手机本地已有数据时加入服务器（不是 peer，而是 service client）的合并/迁移；
+- 手机本地已有数据时加入服务器的合并/迁移；
 - 手机 UI 同步进度、冲突提示；
 - 语音：PTT 流式对话、离线唤醒词；
 - 相册读取/发送工具。
+
+## 追加：本机数据合并到服务器
+
+- `core.mergeIntoServer`：
+  - 用当前设备身份完成服务器加入（密码 + 挑战）；
+  - 把本地物化条目转成带 HLC 的 op（跳过 `harness/`、`server/`、`phone/`、`link/`、`config/uiToken`、`config/models`）；
+  - 分批推给服务器 `/peer/sync`（500 条/批）；
+  - 写入 client 配置（serverUrl/token/harnessId/key），返回 `restartRequired: true`；
+- `POST /api/server/merge` admin 接口；
+- 手机设置页「加入服务器（合并本机数据）」：输入地址+密码 → 合并 → 重启内嵌内核切到 client；
+- 测试 `test/server-merge.test.js`：本地 fact 合并后服务器可查，手机 harness.json 变 client。

@@ -60,6 +60,7 @@ export function createApi(core) {
     ['POST', '/api/harness/init', 'init', initHarness],
     ['POST', '/api/pair/join', 'init', joinHarnessHandler],
     ['POST', '/api/server/join', 'init', joinServerHandler],
+    ['POST', '/api/server/merge', 'admin', mergeServerHandler],
     ['GET', '/api/setup/catalog', 'public', setupCatalog],
     ['POST', '/api/setup/test', 'public', setupTest],
 
@@ -352,6 +353,16 @@ async function joinServerHandler({ core, body }) {
   if (!password) throw badRequest('请填写密码');
   const snapshot = await core.joinServer({ serverUrl, password, deviceName: body?.deviceName });
   return { ok: true, ...snapshot, uiToken: core.settings.uiToken };
+}
+
+/** 本机已有数据时加入服务器：先把本地状态推上去，再写 client 配置。 */
+async function mergeServerHandler({ core, body }) {
+  assertInitialized(core);
+  const result = await core.mergeIntoServer({
+    serverUrl: String(body?.serverUrl || '').trim(),
+    password: String(body?.password || ''),
+  });
+  return { ok: true, ...result };
 }
 
 /* ------------------------------- Harness ------------------------------- */

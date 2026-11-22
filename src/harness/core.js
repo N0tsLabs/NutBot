@@ -315,9 +315,84 @@ export class HarnessCore {  /**
     return this.snapshot();
   }
 
+  /**
+   * 本机已有数据时加入服务器：把本地状态作为 op 推给服务器，再写入 client 配置。
+   * 当前进程不切换模式；调用方重启内核后，client 模式会从服务器拉全量并完成合并。
+   */
+  async mergeIntoServer(options = {}) {
+    if (!this.initialized) return this.joinServer(options);
+    if (this.mode !== 'peer') {
+      throw conflict('只有本机 peer 模式可以合并到服务器；客户端/服务器模式不需要');
+    }
+    const serverUrl = String(options.serverUrl || '').trim().replace(/\/+$/, '');
+    const password = String(options.password || '');
+    if (!serverUrl || !password) throw badRequest('需要服务器地址和密码');
+
+    const payload = await joinWithPassword({
+      serverUrl,
+      password,
+      device: {
+        id: this.settings.device.id,
+        name: this.settings.device.name,
+        platform: this.settings.device.platform,
+        endpoint: this.endpoint(),
+      },
+    });
+
+    // 本地可能已经 compact 成快照：直接导出物化条目，转成带 HLC 的 op 推给服务器。
+    const entries = this.memory?.store?.export?.() || [];
+    const skip = /^(config\/(uiToken|models)|harness\/|server\/|phone\/|link\/)/;
+    const ops = entries
+      .filter((entry) => entry?.key && entry.hlc && !skip.test(entry.key))
+      .map((entry) => ({
+        id: randomId('op', 12),
+        hlc: entry.hlc,
+        deviceId: entry.deviceId || this.settings.device.id,
+        key: entry.key,
+        value: entry.value,
+        tags: entry.tags || [],
+        kind: entry.deleted ? 'mem.del' : (entry.type === 'append' ? 'mem.append' : 'mem.set'),
+        ts: entry.updatedAt || Date.now(),
+      }));
+
+    let accepted = 0;
+    for (let index = 0; index < ops.length; index += 500) {
+      const batch = ops.slice(index, index + 500);
+      const response = await peerRequest({
+        endpoint: serverUrl,
+        key: payload.harnessKey,
+        deviceId: this.settings.device.id,
+        path: '/peer/sync',
+        body: { since: 0, ops: batch },
+        timeoutMs: 30_000,
+      });
+      accepted += Number(response?.accepted) || 0;
+    }
+
+    const next = {
+      ...this.settings,
+      mode: 'client',
+      harnessId: payload.harnessId,
+      key: payload.harnessKey,
+      createdAt: payload.createdAt || this.settings.createdAt,
+      serverUrl: payload.serverUrl,
+      serverToken: payload.token,
+      serverName: payload.serverName || '',
+      serverId: payload.serverId || '',
+    };
+    saveLocalSettings(next, { home: this.home });
+    return {
+      ok: true,
+      mergedEntries: entries.length,
+      pushedOps: ops.length,
+      accepted,
+      server: { url: payload.serverUrl, name: payload.serverName || '', id: payload.serverId || '' },
+      restartRequired: true,
+    };
+  }
+
   /** 服务器模式：设置/重置加入密码（不落明文，只存 scrypt 结果）。 */
-  setServerPassword(password, options = {}) {
-    if (!this.settings) throw new N0tsError('还没有 Harness', { code: 'not_initialized' });
+  setServerPassword(password, options = {}) {    if (!this.settings) throw new N0tsError('还没有 Harness', { code: 'not_initialized' });
     if (!password) throw badRequest('密码不能为空');
     if (!this.settings.joinSalt) {
       Object.assign(this.settings, generateServerCredentials(password));

@@ -1109,6 +1109,58 @@ class MainActivity : AppCompatActivity() {
 
     /* ------------------------------ 设置 ------------------------------ */
 
+    /** 手机已有数据时加入服务器：先推本地状态，再重启内核切 client。 */
+    private fun showMergeServerDialog() {
+        val address = EditText(this).apply { hint = "服务器地址，如 https://bot.example.com" }
+        val password = EditText(this).apply { hint = "服务器密码"; setSingleLine(true) }
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(8), dp(20), 0)
+            addView(address)
+            addView(password)
+        }
+        MaterialAlertDialogBuilder(this)
+            .setTitle("加入服务器并合并本机数据")
+            .setMessage("会把手机本地的记忆、会话、配置打成 op 推到服务器，成功后重启内嵌内核并切到 client 模式。密码只用于这一次请求。")
+            .setView(box)
+            .setPositiveButton("合并并重启") { _, _ ->
+                val url = address.text.toString().trim().trimEnd('/')
+                val pass = password.text.toString()
+                if (url.isEmpty() || pass.isEmpty()) {
+                    toast("地址和密码都要填")
+                    return@setPositiveButton
+                }
+                toast("正在合并…")
+                Thread {
+                    val body = JSONObject().put("serverUrl", url).put("password", pass)
+                    val result = runCatching {
+                        JSONObject(LocalHarness.postWithToken(this, "/api/server/merge", body))
+                    }.getOrDefault(JSONObject())
+                    val ok = result.optBoolean("ok")
+                    runOnUiThread {
+                        if (!ok) {
+                            val error = result.optJSONObject("error")?.optString("message") ?: "合并失败"
+                            toast(error)
+                            return@runOnUiThread
+                        }
+                        val merged = result.optInt("mergedEntries")
+                        val accepted = result.optInt("accepted")
+                        toast("已合并 $merged 条，服务器接受 $accepted 条；正在重启内核…")
+                        Thread {
+                            val restarted = NodeRuntime.restartHarness(this)
+                            if (restarted) Thread.sleep(2500)
+                            runOnUiThread {
+                                toast(if (restarted) "内核已切到服务器模式" else "合并成功，但内核重启失败")
+                                showSettings()
+                            }
+                        }.start()
+                    }
+                }.start()
+            }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
     /** 悬浮权限引导：解释用途 → 跳系统页 → 返回后由 onResume 复查。 */
     private fun showOverlayGuide() {
         MaterialAlertDialogBuilder(this)
@@ -1286,6 +1338,13 @@ class MainActivity : AppCompatActivity() {
                 .setNegativeButton("取消", null)
                 .show()
         }
+        addSetting(
+            assistantList,
+            "加入服务器（合并本机数据）",
+            "把手机本地记忆/会话推到服务器，重启内核后按 client 模式同步",
+            "去设置",
+            "muted",
+        ) { showMergeServerDialog() }
         if (lanAccess) {
             addSetting(
                 assistantList,
@@ -1293,8 +1352,7 @@ class MainActivity : AppCompatActivity() {
                 "在电脑「设备 → 配对」输入配对码，加入同一 Harness 并同步数据",
                 "生成",
                 "muted",
-            ) {
-                Thread {
+            ) {                Thread {
                     val result = runCatching {
                         JSONObject(LocalHarness.postWithToken(this, "/api/pair/start", JSONObject()))
                     }.getOrDefault(JSONObject())
