@@ -86,7 +86,14 @@ CI run [45069637280](https://github.com/n0tssss/N0tsBot/actions/runs/45069637280
 
 ## 待补
 
-- Android 仪器测试（目前只有 Node 侧测试）。
+- 无（Android 仪器测试已补冒烟）。
+
+## 追加：Android 仪器测试
+
+- `androidTestImplementation`：androidx.test core/runner/ext-junit/espresso；
+- `MainActivitySmokeTest`：`ActivityScenario` 启动主界面，断言根布局存在；
+- 真机 Android 真机 运行 `connectedDebugAndroidTest`：**1 test passed**；
+- CI 增加 `assembleDebugAndroidTest`，保证测试代码可编译。
 
 ## 追加：token 本地加密
 

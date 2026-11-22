@@ -42,3 +42,6 @@ jobs:
       - name: 构建 debug APK（Gradle wrapper）
         working-directory: android
         run: ./gradlew assembleDebug --no-daemon
+      - name: 编译仪器测试
+        working-directory: android
+        run: ./gradlew assembleDebugAndroidTest --no-daemon

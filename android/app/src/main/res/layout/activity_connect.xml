@@ -114,6 +114,16 @@
             app:cornerRadius="14dp"
             app:strokeColor="#2c2c2e" />
 
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btn_local"
+            style="@style/Widget.Material3.Button.TextButton"
+            android:layout_width="match_parent"
+            android:layout_height="48dp"
+            android:layout_marginTop="10dp"
+            android:text="只用这台手机（本机模式）"
+            android:textColor="#2997ff"
+            android:textSize="14sp" />
+
         <TextView
             android:id="@+id/status"
             android:layout_width="match_parent"

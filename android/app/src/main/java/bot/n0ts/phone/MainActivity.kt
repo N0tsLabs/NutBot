@@ -129,6 +129,50 @@ class MainActivity : AppCompatActivity() {
         findViewById<View>(R.id.btn_scan).setOnClickListener { startScan() }
         findViewById<View>(R.id.btn_paste).setOnClickListener { pasteLink() }
         findViewById<View>(R.id.btn_connect).setOnClickListener { pair() }
+        findViewById<View>(R.id.btn_local).setOnClickListener { startLocalMode() }
+    }
+
+    /** 首次使用本机模式：启动内嵌内核 → 没模型就配置 → 自配对 → 进聊天。 */
+    private fun startLocalMode() {
+        getSharedPreferences("nutbot", MODE_PRIVATE).edit().putBoolean("useLocal", true).apply()
+        toast("正在启动本机内核…")
+        Thread {
+            val ok = NodeRuntime.startHarness(this)
+            if (ok) {
+                var tries = 0
+                while (tries < 20 && !NodeRuntime.health().contains("\"ok\":true")) {
+                    Thread.sleep(300)
+                    tries += 1
+                }
+            }
+            val health = NodeRuntime.health()
+            runOnUiThread {
+                if (!ok) {
+                    toast("本机内核启动失败，检查日志")
+                } else if (health.contains("\"initialized\":true")) {
+                    completeLocalSetup()
+                } else {
+                    promptLocalModel(health)
+                }
+            }
+        }.start()
+    }
+
+    /** 本机 Harness 已初始化：自配对拿手机 token，然后进聊天。 */
+    private fun completeLocalSetup() {
+        Thread {
+            val paired = LocalHarness.selfPair(this)
+            runOnUiThread {
+                if (!paired) {
+                    toast("本机配对失败，检查内核是否在运行")
+                    return@runOnUiThread
+                }
+                loadSession()
+                PhoneConnectionService.start(this)
+                showShell()
+                toast("本机模式已就绪")
+            }
+        }.start()
     }
 
     private fun pasteLink() {
@@ -2048,15 +2092,24 @@ class MainActivity : AppCompatActivity() {
                     val response = if (before.contains("\"initialized\":true")) "已初始化，跳过 init" else LocalHarness.initialize(this, "坚果", base, name, apiKey)
                     val saved = LocalHarness.configureModel(this, base, name, apiKey)
                     val check = LocalHarness.get("/api/health")
-                    if (check.contains("\"initialized\":true")) {
+                    val ready = check.contains("\"initialized\":true")
+                    if (ready) {
                         getSharedPreferences("nutbot", MODE_PRIVATE).edit().putBoolean("useLocal", true).apply()
                     }
+                    val paired = if (ready) LocalHarness.selfPair(this) else false
                     runOnUiThread {
-                        MaterialAlertDialogBuilder(this)
-                            .setTitle(if (check.contains("\"initialized\":true")) "本地模型已就绪" else "初始化失败")
-                            .setMessage("初始化：${response.take(200)}\n模型写入：${saved.take(300)}\n\n健康检查：\n$check")
-                            .setPositiveButton("好", null)
-                            .show()
+                        if (ready && paired) {
+                            loadSession()
+                            PhoneConnectionService.start(this)
+                            showShell()
+                            toast("本机模式已就绪")
+                        } else {
+                            MaterialAlertDialogBuilder(this)
+                                .setTitle(if (ready) "本机配对失败" else "初始化失败")
+                                .setMessage("初始化：${response.take(200)}\n模型写入：${saved.take(300)}\n\n健康检查：\n$check")
+                                .setPositiveButton("好", null)
+                                .show()
+                        }
                     }
                 }.start()
             }
