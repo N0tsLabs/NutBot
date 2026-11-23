@@ -77,6 +77,36 @@ test('流式：按句落成多条 assistant 消息', async () => {
   assert.deepEqual(messages[2].usage, { prompt_tokens: 3, completion_tokens: 4 });
 });
 
+test('SSE：供应商忽略 stream 时回退解析整段 JSON', async () => {
+  const server = createServer((req, res) => {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({
+      model: 'm',
+      choices: [{ message: { role: 'assistant', content: '整段回复。' } }],
+      usage: { prompt_tokens: 2, completion_tokens: 3 },
+    }));
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  try {
+    const deltas = [];
+    const result = await chatCompletion({
+      provider: { id: 'fake', name: 'Fake', env: [], models: [] },
+      apiKey: 'sk-fake',
+      baseURL: `http://127.0.0.1:${port}/v1`,
+      model: 'm',
+      messages: [{ role: 'user', content: 'hi' }],
+      stream: true,
+      onDelta: (chunk) => deltas.push(chunk),
+    });
+    assert.deepEqual(deltas, ['整段回复。']);
+    assert.equal(result.text, '整段回复。');
+    assert.equal(result.usage.completion_tokens, 3);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
+
 test('SSE：chatCompletion 流式解析 delta', async () => {
   const server = createServer((req, res) => {
     res.writeHead(200, { 'content-type': 'text/event-stream' });

@@ -350,28 +350,31 @@ export async function chatCompletion(options) {
       body: JSON.stringify(payload),
       signal,
     }, fetchImpl);
-    if (response.ok) {
-      const message = data?.choices?.[0]?.message || {};
-      const toolCalls = Array.isArray(message.tool_calls)
-        ? message.tool_calls.map((call) => ({
-            id: call.id || `call_${Math.random().toString(36).slice(2, 10)}`,
-            name: call.function?.name || '',
-            arguments: call.function?.arguments || '{}',
-          }))
-        : [];
-      return {
-        text: message.content || message.reasoning_content || '',
-        toolCalls,
-        raw: message,
-        usage: data?.usage || null,
-        model: data?.model || model,
-        provider: provider.id,
-      };
-    }
+    if (response.ok) return readOpenAiMessage(data, model, provider);
     lastError = explainError(response.status, data);
     if (![404, 405].includes(response.status)) throw lastError;
   }
   throw lastError || new N0tsError('模型调用失败', { code: 'model_error' });
+}
+
+/** 把非流式的 OpenAI 兼容响应整理成统一结构（流式请求被供应商忽略时也走这里）。 */
+function readOpenAiMessage(data, model, provider) {
+  const message = data?.choices?.[0]?.message || {};
+  const toolCalls = Array.isArray(message.tool_calls)
+    ? message.tool_calls.map((call) => ({
+        id: call.id || `call_${Math.random().toString(36).slice(2, 10)}`,
+        name: call.function?.name || '',
+        arguments: call.function?.arguments || '{}',
+      }))
+    : [];
+  return {
+    text: message.content || message.reasoning_content || '',
+    toolCalls,
+    raw: message,
+    usage: data?.usage || null,
+    model: data?.model || model,
+    provider: provider.id,
+  };
 }
 
 /** OpenAI 兼容的流式对话：边读边回调，最后返回完整文本和工具调用。 */
@@ -392,6 +395,24 @@ async function streamOpenAI(options) {
       data = { raw: text.slice(0, 500) };
     }
     throw explainError(response.status, data);
+  }
+  // 有些「OpenAI 兼容」供应商会忽略 stream:true，直接回一整段 JSON。
+  // 这时按普通响应解析，别让用户以为模型没有回复。
+  const contentType = String(response.headers?.get?.('content-type') || '');
+  if (contentType && !/text\/event-stream/i.test(contentType)) {
+    const text = await response.text();
+    let data = null;
+    try {
+      data = text ? JSON.parse(text) : null;
+    } catch {
+      throw new N0tsError('供应商返回了无法解析的流式响应', {
+        code: 'stream_bad_response',
+        status: 502,
+      });
+    }
+    const result = readOpenAiMessage(data, model, provider);
+    if (result.text) onDelta?.(result.text);
+    return result;
   }
   if (!response.body) throw new N0tsError('供应商没有返回流式响应', { code: 'stream_unavailable', status: 502 });
 

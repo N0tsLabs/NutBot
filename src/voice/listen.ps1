@@ -1,4 +1,10 @@
 $ErrorActionPreference = 'Stop'
+
+# Node 按 UTF-8 读取 stdout；Windows PowerShell 默认用控制台代码页（中文系统是 936），
+# 不显式设置的话识别结果里的中文会变成乱码，唤醒词和指令都无法匹配。
+[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
+$OutputEncoding = [Console]::OutputEncoding
+
 Add-Type -AssemblyName System.Speech
 
 $culture = if ($args.Count -gt 0 -and $args[0]) { $args[0] } else { 'zh-CN' }

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { VoiceService, parseWake } from '../src/harness/voice.js';
@@ -371,6 +371,11 @@ test('引擎选择：sttFormat 透传给命令引擎', async () => {
 });
 
 /* --------------------------- Windows 真机测试 --------------------------- */
+test('Windows 监听脚本强制 UTF-8 输出（中文唤醒词不乱码）', () => {
+  const script = readFileSync(new URL('../src/voice/listen.ps1', import.meta.url), 'utf8');
+  assert.match(script, /\[Console\]::OutputEncoding\s*=\s*New-Object System\.Text\.UTF8Encoding/);
+});
+
 test('Windows 离线 TTS + 唤醒词语法能识别「坚果」', { skip: process.platform !== 'win32' }, (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'n0ts-voice-'));
   const wav = join(dir, 'wake.wav');
@@ -396,7 +401,7 @@ test('Windows 离线 TTS + 唤醒词语法能识别「坚果」', { skip: proces
       [
         '-NoProfile',
         '-Command',
-        `Add-Type -AssemblyName System.Speech; $e=$null; foreach($i in [System.Speech.Recognition.SpeechRecognitionEngine]::InstalledRecognizers()){ if($i.Culture.Name -eq 'zh-CN'){ $e=New-Object System.Speech.Recognition.SpeechRecognitionEngine $i; break } }; if(-not $e){ exit 3 }; $c=New-Object System.Speech.Recognition.Choices; $c.Add('坚果'); $c.Add('你好坚果'); $b=New-Object System.Speech.Recognition.GrammarBuilder; $b.Culture=$e.RecognizerInfo.Culture; $b.Append($c); $g=New-Object System.Speech.Recognition.Grammar($b); $g.Name='wake'; $d=New-Object System.Speech.Recognition.DictationGrammar; $d.Name='dictation'; $e.LoadGrammar($g); $e.LoadGrammar($d); $e.SetInputToWaveFile('${wav.replace(/'/g, "''")}'); $r=$e.Recognize(); if($r){"$($r.Grammar.Name)|$($r.Text)"}; $e.Dispose()`,
+        `[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); Add-Type -AssemblyName System.Speech; $e=$null; foreach($i in [System.Speech.Recognition.SpeechRecognitionEngine]::InstalledRecognizers()){ if($i.Culture.Name -eq 'zh-CN'){ $e=New-Object System.Speech.Recognition.SpeechRecognitionEngine $i; break } }; if(-not $e){ exit 3 }; $c=New-Object System.Speech.Recognition.Choices; $c.Add('坚果'); $c.Add('你好坚果'); $b=New-Object System.Speech.Recognition.GrammarBuilder; $b.Culture=$e.RecognizerInfo.Culture; $b.Append($c); $g=New-Object System.Speech.Recognition.Grammar($b); $g.Name='wake'; $d=New-Object System.Speech.Recognition.DictationGrammar; $d.Name='dictation'; $e.LoadGrammar($g); $e.LoadGrammar($d); $e.SetInputToWaveFile('${wav.replace(/'/g, "''")}'); $r=$e.Recognize(); if($r){"$($r.Grammar.Name)|$($r.Text)"}; $e.Dispose()`,
       ],
       { timeout: 60_000, encoding: 'utf8' },
     );
