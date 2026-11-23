@@ -415,7 +415,8 @@ class MainActivity : AppCompatActivity() {
         }
         renderSessionTabs()
         view.findViewById<TextView>(R.id.subtitle)?.text =
-            if (usingLocal()) "本机运行" else "执行在电脑上"
+            if (readHarnessConfig()?.optString("mode").orEmpty() == "client") "执行在服务器上"
+            else if (usingLocal()) "本机运行" else "执行在电脑上"
         val banner = view.findViewById<View>(R.id.permission_banner)
         banner.visibility = if (accessibilityEnabled()) View.GONE else View.VISIBLE
         banner.setOnClickListener { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
@@ -1440,6 +1441,13 @@ class MainActivity : AppCompatActivity() {
         val connectionList = view.findViewById<LinearLayout>(R.id.connection_list)
         val assistantList = view.findViewById<LinearLayout>(R.id.assistant_list)
         val dataList = view.findViewById<LinearLayout>(R.id.data_list)
+        val harnessConfig = readHarnessConfig()
+        val syncing = harnessConfig?.optString("mode").orEmpty() == "client"
+        val displayServer = if (syncing) {
+            harnessConfig?.optString("serverUrl").orEmpty().ifEmpty { server }
+        } else {
+            server
+        }
         // 首次进设置页时 overview 可能还没回来，先占位再刷新，避免一直显示「未连接」；
         // fromRefresh 防止请求失败时刷新回调又触发刷新，形成死循环。
         if (!fromRefresh && overview?.optJSONObject("harness") == null) refreshOverview(rerender = true)
@@ -1492,7 +1500,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        addSetting(connectionList, "电脑地址", server, "复制", "muted") { copyToClipboard(server) }
+        addSetting(connectionList, "服务器 / 电脑地址", displayServer, "复制", "muted") { copyToClipboard(displayServer) }
         addSetting(connectionList, "连接状态", "点一下重新检测", if (overview?.optJSONObject("harness") != null) "已连接" else "未连接", if (overview?.optJSONObject("harness") != null) "ok" else "bad") {
             refreshOverview(rerender = true)
             toast("正在重新检测…")
@@ -1526,13 +1534,11 @@ class MainActivity : AppCompatActivity() {
         addSetting(
             assistantList,
             "运行位置",
-            if (usingLocal()) "本机内核（不依赖电脑）" else ("电脑：" + server),
-            if (usingLocal()) "本机" else "电脑",
-            if (usingLocal()) "ok" else "muted",
+            if (syncing) "服务器大脑：" + displayServer
+            else if (usingLocal()) "本机内核（不依赖电脑）" else ("电脑：" + server),
+            if (syncing) "服务器" else if (usingLocal()) "本机" else "电脑",
+            if (syncing || usingLocal()) "ok" else "muted",
         ) { showModeDialog() }
-        val harnessConfig = readHarnessConfig()
-        val syncMode = harnessConfig?.optString("mode").orEmpty()
-        val syncing = syncMode == "client"
         val serverLabel = harnessConfig?.optString("serverName").orEmpty()
             .ifEmpty { harnessConfig?.optString("serverUrl").orEmpty() }
         addSetting(
