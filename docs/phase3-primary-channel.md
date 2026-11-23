@@ -48,7 +48,18 @@
 - `test/sessions.test.js`：任务提交验收/验收通过推送到主要渠道
 - 手写 `state.upsertChannel` 保留旧 secret（编辑渠道不丢密钥）
 
+## 渠道测试
+
+- 桌面「渠道」页每个渠道新增「发测试」按钮；
+- 调用 `POST /api/channels/:name/test`，走真实的 `sendTo`（webhook 签名 / Koishi sendMessage）；
+- 返回 `{ok, attempts, status/result, reason}`，成功/失败直接 toast；
+- 测试：`渠道测试：定向发送 + /api/channels/:name/test` 用本地 webhook 接收器验证。
+
 ## 待补
+
+- 真实飞书/QQ 凭据联调（代码已支持，需用户自己的开放平台凭据）；
+- 推送去重与显式回退。
+
 
 - 去重、渠道不可用时的显式软件内回退提示；
 - 真实飞书/QQ 渠道联调（需要用户提供已接入的机器人）。

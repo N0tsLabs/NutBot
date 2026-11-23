@@ -37,6 +37,33 @@ async function receiver({ failFirst = 0 } = {}) {
   };
 }
 
+test('渠道测试：定向发送 + /api/channels/:name/test', { timeout: 30_000 }, async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'n0ts-channel-test-'));
+  const sink = await receiver();
+  const server = await startHarness({ home, port: 0, host: '127.0.0.1', logger: silent, init: { name: '坚果', deviceName: '本机' } });
+  t.after(async () => {
+    await server.close();
+    await sink.close();
+    rmSync(home, { recursive: true, force: true });
+  });
+  server.core.state.upsertChannel({ name: 'hook', transport: 'webhook', secret: SECRET, primary: false, target: sink.url });
+
+  const response = await fetch(`http://127.0.0.1:${server.port}/api/channels/hook/test`, {
+    method: 'POST',
+    headers: {
+      authorization: `Bearer ${server.core.settings.uiToken}`,
+      'content-type': 'application/json',
+    },
+    body: JSON.stringify({ text: '测试消息' }),
+  });
+  const data = await response.json();
+  assert.equal(response.status, 200);
+  assert.equal(data.ok, true);
+  assert.equal(data.channel, 'hook');
+  assert.equal(sink.messages.length, 1);
+  assert.match(sink.messages[0].raw, /测试消息/);
+});
+
 test('主要渠道：唯一、webhook 主动推送带签名', { timeout: 30_000 }, async (t) => {
   const home = mkdtempSync(join(tmpdir(), 'n0ts-primary-'));
   const sink = await receiver();

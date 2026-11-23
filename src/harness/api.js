@@ -142,6 +142,7 @@ export function createApi(core) {
     ['PUT', '/api/channels', 'admin', putChannel],
     ['DELETE', '/api/channels', 'admin', deleteChannel],
     ['POST', '/api/channels/:name/inbound', 'public', channelInbound],
+    ['POST', '/api/channels/:name/test', 'admin', testChannel],
     ['POST', '/api/channels/feishu/register', 'admin', feishuRegisterStart],
     ['GET', '/api/channels/feishu/register/:id', 'admin', feishuRegisterStatus],
     ['POST', '/api/channels/qq/register', 'admin', qqRegisterStart],
@@ -1505,6 +1506,18 @@ function channelView(channel, core = null) {
     target: channel.target || '',
     updatedAt: channel.updatedAt,
   };
+}
+
+/** 渠道测试：真实发一条消息，把 HTTP 结果直接返回给设置页。 */
+async function testChannel({ core, params, body }) {
+  assertInitialized(core);
+  const name = String(params?.name || '').trim();
+  const channel = (core.state.channels?.() || []).find((item) => item.name === name);
+  if (!channel) throw badRequest(`没有渠道「${name}」`);
+  if (channel.enabled === false) throw badRequest(`渠道「${name}」已停用`);
+  const text = String(body?.text || '这是一条来自 NutBot 的测试消息。').slice(0, 500);
+  const result = await core.channels.sendTo(channel, text, { test: true });
+  return { ok: result.ok !== false, channel: name, text, ...result };
 }
 
 function listChannels({ core }) {

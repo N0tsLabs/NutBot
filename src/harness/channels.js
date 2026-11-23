@@ -147,6 +147,12 @@ export class ChannelService {
   async outbound(text, meta = {}) {
     const channel = this.primaryChannel();
     if (!channel) return { ok: false, reason: 'no_primary' };
+    return this.sendTo(channel, text, meta);
+  }
+
+  /** 定向推送到某个渠道（测试按钮/指定渠道用），不要求它是主要渠道。 */
+  async sendTo(channel, text, meta = {}) {
+    if (!channel) return { ok: false, reason: 'no_channel' };
     const body = String(text || '').slice(0, 4000);
     if (!body) return { ok: false, reason: 'empty' };
     let lastError = null;
@@ -166,7 +172,7 @@ export class ChannelService {
       }
     }
     const reason = lastError?.message || '推送失败';
-    this.logger?.warn?.('主渠道推送失败', { channel: channel.name, error: reason, attempts });
+    this.logger?.warn?.('渠道推送失败', { channel: channel.name, error: reason, attempts });
     this.core.events?.emit?.('chat.event', {
       type: 'channel.push_failed',
       channel: channel.name,

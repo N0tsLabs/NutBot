@@ -3936,6 +3936,24 @@ const views = {
               : null,
             h('button', {
               class: 'ghost sm',
+              onclick: async (event) => {
+                const button = event.currentTarget;
+                button.disabled = true;
+                try {
+                  const result = await api(`/api/channels/${encodeURIComponent(item.name)}/test`, {
+                    method: 'POST',
+                    body: { text: `NutBot 渠道测试：${item.name}` },
+                  });
+                  toast(result.ok ? '测试消息已发送' : `发送失败：${result.reason || '未知错误'}`, !result.ok);
+                } catch (err) {
+                  toast(err.message, true);
+                } finally {
+                  button.disabled = false;
+                }
+              },
+            }, '发测试'),
+            h('button', {
+              class: 'ghost sm',
               onclick: async () => {
                 try {
                   await api(`/api/channels?name=${encodeURIComponent(item.name)}`, { method: 'DELETE' });
