@@ -64,6 +64,38 @@ test('渠道测试：定向发送 + /api/channels/:name/test', { timeout: 30_000
   assert.match(sink.messages[0].raw, /测试消息/);
 });
 
+test('主要渠道：主渠道失败回退到备用渠道', { timeout: 30_000 }, async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'n0ts-channel-fallback-'));
+  const sink = await receiver();
+  const server = await startHarness({ home, port: 0, host: '127.0.0.1', logger: silent, init: { name: '坚果', deviceName: '本机' } });
+  t.after(async () => {
+    await server.close();
+    await sink.close();
+    rmSync(home, { recursive: true, force: true });
+  });
+  server.core.state.upsertChannel({
+    name: 'dead',
+    transport: 'webhook',
+    secret: SECRET,
+    primary: true,
+    target: 'http://127.0.0.1:1/dead',
+  });
+  server.core.state.upsertChannel({
+    name: 'backup',
+    transport: 'webhook',
+    secret: SECRET,
+    primary: false,
+    target: sink.url,
+  });
+
+  const result = await server.core.channels.outbound('回退测试');
+  assert.equal(result.ok, true);
+  assert.equal(result.fallback, true);
+  assert.equal(result.channel, 'backup');
+  assert.equal(sink.messages.length, 1);
+  assert.match(sink.messages[0].raw, /回退测试/);
+});
+
 test('主要渠道：唯一、webhook 主动推送带签名', { timeout: 30_000 }, async (t) => {
   const home = mkdtempSync(join(tmpdir(), 'n0ts-primary-'));
   const sink = await receiver();
@@ -80,6 +112,9 @@ test('主要渠道：唯一、webhook 主动推送带签名', { timeout: 30_000 
 
   const pushed = await core.channels.outbound('任务完成：A/B/C 都已跑完', { taskId: 't1' });
   assert.equal(pushed.ok, true);
+  assert.equal(sink.messages.length, 1);
+  const duplicate = await core.channels.outbound('任务完成：A/B/C 都已跑完', { taskId: 't1' });
+  assert.equal(duplicate.deduped, true);
   assert.equal(sink.messages.length, 1);
   const message = sink.messages[0];
   assert.match(message.raw, /任务完成/);

@@ -55,10 +55,19 @@
 - 返回 `{ok, attempts, status/result, reason}`，成功/失败直接 toast；
 - 测试：`渠道测试：定向发送 + /api/channels/:name/test` 用本地 webhook 接收器验证。
 
+## 去重与回退
+
+- `outbound` 默认按文本 SHA-1 去重，15 秒内重复推送返回 `{deduped:true}`，不重复发；
+  - 可用 `meta.dedupeKey` 自定义键，`meta.dedupe:false` 关闭；
+- 主渠道发送失败时，按名册顺序尝试其它本机渠道（最多 3 个）：
+  - 成功返回 `{fallback:true, channel:<备用>, primary:<主>}`，并写 `channel.fallback` 事件；
+  - 全失败返回 `tried` 列表和最后错误；
+- 测试：同文本第二次 `deduped`；主渠道指向死端口时备用 webhook 收到消息。
+
 ## 待补
 
-- 真实飞书/QQ 凭据联调（代码已支持，需用户自己的开放平台凭据）；
-- 推送去重与显式回退。
+- 真实飞书/QQ 凭据联调（代码已支持，需用户自己的开放平台凭据）。
+
 
 
 - 去重、渠道不可用时的显式软件内回退提示；

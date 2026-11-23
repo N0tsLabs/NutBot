@@ -15,6 +15,7 @@ import { KoishiHost } from './channels-koishi.js';
 const TS_WINDOW_MS = 5 * 60 * 1000;
 const DEDUPE_MS = 10 * 60 * 1000;
 const REPLY_TIMEOUT_MS = 120_000;
+const OUTBOUND_DEDUPE_MS = 15_000;
 
 /** 与 LangBot 的 HTTP Bot 相同的签名方案：sha256=HMAC(secret, "{ts}.{body}")。 */
 export function signWebhook(secret, timestamp, raw) {
@@ -49,7 +50,7 @@ export function extractText(payload = {}) {
 
 export class ChannelService {
   /**
-   * @param {{ core?: any, logger?: any }} [options]
+   * @param {{ core?: any, logger?: any, outboundDedupeMs?: number }} [options]
    */
   constructor(options = {}) {
     this.core = options.core;
@@ -62,6 +63,9 @@ export class ChannelService {
     this.active = null;
     /** 幂等键 -> 过期时间 */
     this.seen = new Map();
+    /** 主动推送去重：hash -> 最近发送时间 */
+    this.recentOutbound = new Map();
+    this.outboundDedupeMs = Number(options.outboundDedupeMs) || OUTBOUND_DEDUPE_MS;
     this.listener = null;
     this.koishi = null;
   }
@@ -147,7 +151,53 @@ export class ChannelService {
   async outbound(text, meta = {}) {
     const channel = this.primaryChannel();
     if (!channel) return { ok: false, reason: 'no_primary' };
-    return this.sendTo(channel, text, meta);
+    const body = String(text || '').slice(0, 4000);
+    if (!body) return { ok: false, reason: 'empty' };
+
+    // 同一段话在短时间内重复推送（任务事件抖动/重试）只发一次。
+    if (meta.dedupe !== false) {
+      const key = String(meta.dedupeKey || createHash('sha1').update(body).digest('hex'));
+      const now = Date.now();
+      for (const [item, at] of this.recentOutbound) {
+        if (now - at > this.outboundDedupeMs) this.recentOutbound.delete(item);
+      }
+      const last = this.recentOutbound.get(key);
+      if (last && now - last < this.outboundDedupeMs) {
+        return { ok: true, deduped: true, channel: channel.name, reason: 'duplicate' };
+      }
+      this.recentOutbound.set(key, now);
+    }
+
+    const primary = await this.sendTo(channel, body, meta);
+    if (primary.ok) return { ...primary, channel: channel.name };
+
+    // 主渠道失败：按名册顺序尝试其它本机渠道，避免通知彻底丢失。
+    const fallbacks = this.localChannels()
+      .filter((item) => item.name !== channel.name)
+      .slice(0, 3);
+    for (const fallback of fallbacks) {
+      const result = await this.sendTo(fallback, body, { ...meta, fallbackFrom: channel.name });
+      if (result.ok) {
+        this.logger?.warn?.('主渠道失败，已回退', { primary: channel.name, fallback: fallback.name });
+        this.core.events?.emit?.('chat.event', {
+          type: 'channel.fallback',
+          primary: channel.name,
+          fallback: fallback.name,
+          at: Date.now(),
+        });
+        return {
+          ...result,
+          channel: fallback.name,
+          fallback: true,
+          primary: channel.name,
+        };
+      }
+    }
+    return {
+      ...primary,
+      channel: channel.name,
+      tried: [channel.name, ...fallbacks.map((item) => item.name)],
+    };
   }
 
   /** 定向推送到某个渠道（测试按钮/指定渠道用），不要求它是主要渠道。 */

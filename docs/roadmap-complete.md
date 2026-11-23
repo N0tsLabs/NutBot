@@ -36,7 +36,8 @@
 - [x] 任务事件（done/blocked/needs_decision）按策略推到主要渠道；
 - [x] 主动提醒推到主要渠道（proactive）；
 - [x] 定时任务结果推到主要渠道（`task.updated` + `scheduleId`）；
-- [x] 失败重试（5xx/网络 3 次退避；4xx 不重试）；去重/回退待补；
+- [x] 失败重试（5xx/网络 3 次退避；4xx 不重试）；
+- [x] 推送去重（同一文本 15 秒内只发一次）+ 主渠道失败自动回退到其它本机渠道；
 - [x] 渠道测试：设置页「发测试」+ `POST /api/channels/:name/test`，直接返回 HTTP 结果，便于用真实凭据验收；
 - [x] 设置页/桌面 UI 选择主要渠道；
 - [x] 测试：本地 webhook 接收器验证推送内容与签名、5xx 重试、定时结果；Koishi `sendMessage` 单测。
