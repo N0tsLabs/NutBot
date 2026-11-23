@@ -1,92 +1,42 @@
-# NutBot 完整功能路线图（持续更新）
+﻿# NutBot 瀹屾暣鍔熻兘璺嚎鍥撅紙鎸佺画鏇存柊锛?
+> 浠撳簱锛歨ttps://github.com/n0tssss/N0tsBot 锛坧rivate锛?> 澶囦唤绛栫暐锛氭瘡涓樁娈?閲岀▼纰戝畬鎴愬嵆 commit + push锛涘ぇ鏂囦欢锛圓ndroid native libs锛夎蛋 Git LFS銆?> 闃舵 1 宸插畬鎴愶紝瑙?[phase1-two-layer-loop.md](phase1-two-layer-loop.md)銆?
+## 鎬荤洰鏍?
+涓€涓湡姝ｇ殑涓汉鍔╃悊锛?
+- 鐢ㄦ埛 鈫?涓诲姪鐞嗛殢鏃跺璇濓紱涓诲姪鐞嗙鐞嗘墍鏈変换鍔′細璇濓紱
+- 浠诲姟浼氳瘽涓诲姩涓婃姤銆佽嚜鍔ㄧ画杞€侀獙鏀?鎵撳洖锛?- 澶氳澶囧苟琛屽垎宸ワ紙A 鍐欓」鐩€丅 鍙栨暟鎹€丆 璺戜换鍔★級锛?- 涓昏娌熼€氭笭閬擄紙QQ/寰俊/椋炰功锛夋帹閫佸畬鎴愪笌涓诲姩娑堟伅锛?- 鎵嬫満鐙珛杩愯锛屾帴鍏ユ湇鍔″櫒鍚庡叏閲忓悓姝ワ紝鎴愪负鏍稿績鍏ュ彛锛?- 璇煶瀹炴椂浜や簰涓庡敜閱掞紱
+- 鍙氦浠橈細绛惧悕 APK銆丆I銆佸彲澶嶇幇鏋勫缓銆佸悗鍙板鎵逛笌鍙潬淇濇椿銆?
+## 闃舵 2锛氬璁惧骞惰浠诲姟
 
-> 仓库：https://github.com/n0tssss/N0tsBot （private）
-> 备份策略：每个阶段/里程碑完成即 commit + push；大文件（Android native libs）走 Git LFS。
-> 阶段 1 已完成，见 [phase1-two-layer-loop.md](phase1-two-layer-loop.md)。
+- [x] `spawn_task` 鏀寔 `device`锛堝崟鏈猴級/`devices`锛堝鏈猴紝鎸夎澶囨媶鎴愬苟琛屼换鍔★級锛?- [x] 浠诲姟浼氳瘽璁板綍鐩爣璁惧锛岀郴缁熸彁绀轰笌宸ュ叿榛樿 `device` 娉ㄥ叆锛?- [x] `spawn_task` 鎵归噺寮€浠诲姟 + `wait_tasks(ids, timeout)`锛?- [x] `wait_tasks` 绛変换鍔″埌寰呴獙鏀?寰呭喅绛?缁堟€佸苟杩斿洖鎽樿锛?- [x] 娲昏穬浠诲姟涓婇檺浠?3 鎻愬崌鍒?8锛?- [x] 浠诲姟姹囨€伙細A/B 鍙?Harness 鐪熷疄杩涚▼婕旂ず锛坄npm run demo:multi`锛夛紝鍚勮嚜鎵ц `echo` 鍚?`wait_tasks` 姹囨€诲苟閫愭潯 `review_task accept`锛?- [x] 涓茶妯″紡锛歚spawn_task({devices, parallel:false})` 鍙惎鍔ㄧ涓€涓紝鍓嶄竴涓彁浜ら獙鏀?鍗′綇鍚庤嚜鍔ㄥ惎鍔ㄤ笅涓€涓紱閲嶅惎鍚庢寜 `serialGroup/serialIndex` 閲嶅缓闃熷垪锛?- [x] 娴嬭瘯锛氬璁惧 spawn / 璁惧娉ㄥ叆 / wait_tasks锛涚湡鏈哄鏈哄緟琛ャ€?
+**楠屾敹**锛氫竴鍙ヨ瘽璁╀富鍔╃悊鍦?A 鍙栨暟鎹€丅 澶勭悊銆丆 杈撳嚭锛涗富鍔╃悊绛夊叏閮ㄥ畬鎴愬悗姹囨€诲苟姹囨姤銆?
+## 闃舵 3锛氫富瑕佹矡閫氭笭閬撲笌涓诲姩鎺ㄩ€?
+- [x] `config/channels` 澧炲姞 `primary`锛堟笭閬撳悕 + 鐩爣浼氳瘽锛夛紱
+- [x] `ChannelService.outbound(text, meta)`锛屾敮鎸?webhook / Koishi锛?- [x] 浠诲姟浜嬩欢锛坉one/blocked/needs_decision锛夋寜绛栫暐鎺ㄥ埌涓昏娓犻亾锛?- [x] 涓诲姩鎻愰啋鎺ㄥ埌涓昏娓犻亾锛坧roactive锛夛紱
+- [x] 瀹氭椂浠诲姟缁撴灉鎺ㄥ埌涓昏娓犻亾锛坄task.updated` + `scheduleId`锛夛紱
+- [x] 澶辫触閲嶈瘯锛?xx/缃戠粶 3 娆￠€€閬匡紱4xx 涓嶉噸璇曪級锛?- [x] 鎺ㄩ€佸幓閲嶏紙鍚屼竴鏂囨湰 15 绉掑唴鍙彂涓€娆★級+ 涓绘笭閬撳け璐ヨ嚜鍔ㄥ洖閫€鍒板叾瀹冩湰鏈烘笭閬擄紱
+- [x] 娓犻亾娴嬭瘯锛氳缃〉銆屽彂娴嬭瘯銆? `POST /api/channels/:name/test`锛岀洿鎺ヨ繑鍥?HTTP 缁撴灉锛屼究浜庣敤鐪熷疄鍑嵁楠屾敹锛?- [x] 璁剧疆椤?妗岄潰 UI 閫夋嫨涓昏娓犻亾锛?- [x] 娴嬭瘯锛氭湰鍦?webhook 鎺ユ敹鍣ㄩ獙璇佹帹閫佸唴瀹逛笌绛惧悕銆?xx 閲嶈瘯銆佸畾鏃剁粨鏋滐紱Koishi `sendMessage` 鍗曟祴銆?
+**楠屾敹**锛氳缃涔?QQ 涓轰富瑕佹笭閬撳悗锛屼换鍔″畬鎴愭秷鎭湡瀹炲埌杈捐娓犻亾銆?
+## 闃舵 4锛氭墜鏈哄悓姝ヤ笌璇煶
 
-## 总目标
-
-一个真正的个人助理：
-
-- 用户 ↔ 主助理随时对话；主助理管理所有任务会话；
-- 任务会话主动上报、自动续轮、验收/打回；
-- 多设备并行分工（A 写项目、B 取数据、C 跑任务）；
-- 主要沟通渠道（QQ/微信/飞书）推送完成与主动消息；
-- 手机独立运行，接入服务器后全量同步，成为核心入口；
-- 语音实时交互与唤醒；
-- 可交付：签名 APK、CI、可复现构建、后台审批与可靠保活。
-
-## 阶段 2：多设备并行任务
-
-- [x] `spawn_task` 支持 `device`（单机）/`devices`（多机，按设备拆成并行任务）；
-- [x] 任务会话记录目标设备，系统提示与工具默认 `device` 注入；
-- [x] `spawn_task` 批量开任务 + `wait_tasks(ids, timeout)`；
-- [x] `wait_tasks` 等任务到待验收/待决策/终态并返回摘要；
-- [x] 活跃任务上限从 3 提升到 8；
-- [x] 任务汇总：A/B 双 Harness 真实进程演示（`npm run demo:multi`），各自执行 `echo` 后 `wait_tasks` 汇总并逐条 `review_task accept`；
-- [x] 串行模式：`spawn_task({devices, parallel:false})` 只启动第一个，前一个提交验收/卡住后自动启动下一个；重启后按 `serialGroup/serialIndex` 重建队列；
-- [x] 测试：多设备 spawn / 设备注入 / wait_tasks；真机多机待补。
-
-**验收**：一句话让主助理在 A 取数据、B 处理、C 输出；主助理等全部完成后汇总并汇报。
-
-## 阶段 3：主要沟通渠道与主动推送
-
-- [x] `config/channels` 增加 `primary`（渠道名 + 目标会话）；
-- [x] `ChannelService.outbound(text, meta)`，支持 webhook / Koishi；
-- [x] 任务事件（done/blocked/needs_decision）按策略推到主要渠道；
-- [x] 主动提醒推到主要渠道（proactive）；
-- [x] 定时任务结果推到主要渠道（`task.updated` + `scheduleId`）；
-- [x] 失败重试（5xx/网络 3 次退避；4xx 不重试）；
-- [x] 推送去重（同一文本 15 秒内只发一次）+ 主渠道失败自动回退到其它本机渠道；
-- [x] 渠道测试：设置页「发测试」+ `POST /api/channels/:name/test`，直接返回 HTTP 结果，便于用真实凭据验收；
-- [x] 设置页/桌面 UI 选择主要渠道；
-- [x] 测试：本地 webhook 接收器验证推送内容与签名、5xx 重试、定时结果；Koishi `sendMessage` 单测。
-
-**验收**：设置飞书/QQ 为主要渠道后，任务完成消息真实到达该渠道。
-
-## 阶段 4：手机同步与语音
-
-- [x] 手机本地已有数据时加入服务器：本地 session/memory/profile 合并/迁移，不静默覆盖（`mergeIntoServer` + 测试）；
-- [x] 手机作为 peer 的局域网绑定（可配置 `0.0.0.0`），设置页可开/关并重启内核；
-- [x] 手机生成配对码，电脑可加入同一 Harness（peer 同步入口）；
-- [x] 真实电脑加入手机 Harness，双向同步验证（临时设备推 11 条 op，手机可查）；
-- [x] 手机 UI 显示同步状态（模式/Harness/数据目录/端点）与最近冲突记录；冲突仍按 HLC 自动合并；
-- [x] 手机语音：按住说话流式识别 + 自动发送 + 回复朗读（TTS 依赖系统引擎；本机无引擎时提示安装）；
-- [x] 手机离线唤醒词：前台循环匹配「坚果/小豆/贾维斯」，唤醒后自动一次按住说话（依赖系统识别包；真人语音未自动化验证）；
-- [~] 手机相册读取/发送：按用户要求暂缓（Android 媒体权限问题，不做）；
-- [x] 桌面语音：Windows 系统唤醒/按住说话/朗读已可用；macOS/Linux 命令引擎说明已补；
-
-**验收**：手机先本地用，再填服务器地址，历史与记忆同步；手机唤醒后能语音下达任务。
-
-## 阶段 5：交付硬化
-
-- [x] Android release 签名（keystore 不进仓库）、mipmap 图标、versionCode/versionName 策略（环境变量/keystore.properties）；
-- [x] `scripts/sync-android-assets.mjs` + Gradle preBuild 校验，消除手工复制；
-- [x] CI 增加 Android `assembleDebug` + assets 同步校验 + `assembleDebugAndroidTest`；仪器冒烟在真机通过；
-- [x] 审批后台通知：前台服务高优先级通知上直接允许/拒绝；
-- [x] `poll` 指数退避、`latch.await` 超时、前台服务升级后自启（MY_PACKAGE_REPLACED）；
-- [x] 服务端单实例锁、端口冲突直接失败；
-- [x] 反代 TLS/限流文档与内置登录/加入/配对限流；
-- [x] 隐私说明、明文 HTTP 风险提示（设置页「隐私与网络」）；token 用 Android Keystore 加密存储。
-
-**验收**：release APK 可直接安装给他人；CI 绿；断网/升级/端口冲突不失效。
-
-## 阶段 6：助理可靠性
-
-- [x] 任务重启恢复/检查点：进程重启后 running/idle 任务标为中断并写事件，可由主助理 `review_task continue` 恢复；
-- [x] 记忆工具：`memory_search` / `memory_write`，模型能主动查与纠正；
-- [x] prompt injection 边界：system 明确工具/网页/IM/屏幕内容不可信；memory_write 只接受用户明确事实，写入前审批；
-- [x] 模型 fallback：429/5xx/网络错误自动切备用供应商（带工具时只选 OpenAI 兼容）；
-- [x] 会话级 `chat/summary` 隔离（任务摘要不再覆盖主会话）；工具结果以“不可信数据”摘要带回下一轮；
-- [x] 目标“连续无进展”检测：连续 3 轮无实际推进自动暂停并说明；
-- [x] 任务验收标准可执行化（acceptance checklist）：`finish_task` 自检、`review_task` 缺项拒绝。
-
-**验收**：长任务中断可恢复；网页注入不能改人格；429 自动降级；空转目标自动暂停并说明。
-
-## 每阶段完成条件
-
-1. 代码 + 测试（Node 单测/集成，Android 有仪器测试后补）；
-2. 类型检查 0 错误；
-3. 真机/真实进程验证，记录到 `docs/`；
-4. `git add -A && git commit && git push`，commit message 写清阶段与验证；
-5. 更新本文件勾选状态。
+- [x] 鎵嬫満鏈湴宸叉湁鏁版嵁鏃跺姞鍏ユ湇鍔″櫒锛氭湰鍦?session/memory/profile 鍚堝苟/杩佺Щ锛屼笉闈欓粯瑕嗙洊锛坄mergeIntoServer` + 娴嬭瘯锛夛紱
+- [x] 鎵嬫満浣滀负 peer 鐨勫眬鍩熺綉缁戝畾锛堝彲閰嶇疆 `0.0.0.0`锛夛紝璁剧疆椤靛彲寮€/鍏冲苟閲嶅惎鍐呮牳锛?- [x] 鎵嬫満鐢熸垚閰嶅鐮侊紝鐢佃剳鍙姞鍏ュ悓涓€ Harness锛坧eer 鍚屾鍏ュ彛锛夛紱
+- [x] 鐪熷疄鐢佃剳鍔犲叆鎵嬫満 Harness锛屽弻鍚戝悓姝ラ獙璇侊紙涓存椂璁惧鎺?11 鏉?op锛屾墜鏈哄彲鏌ワ級锛?- [x] 鎵嬫満 UI 鏄剧ず鍚屾鐘舵€侊紙妯″紡/Harness/鏁版嵁鐩綍/绔偣锛変笌鏈€杩戝啿绐佽褰曪紱鍐茬獊浠嶆寜 HLC 鑷姩鍚堝苟锛?- [x] 鎵嬫満璇煶锛氭寜浣忚璇濇祦寮忚瘑鍒?+ 鑷姩鍙戦€?+ 鍥炲鏈楄锛圱TS 渚濊禆绯荤粺寮曟搸锛涙湰鏈烘棤寮曟搸鏃舵彁绀哄畨瑁咃級锛?- [x] 鎵嬫満绂荤嚎鍞ら啋璇嶏細鍓嶅彴寰幆鍖归厤銆屽潥鏋?灏忚眴/璐剧淮鏂€嶏紝鍞ら啋鍚庤嚜鍔ㄤ竴娆℃寜浣忚璇濓紙渚濊禆绯荤粺璇嗗埆鍖咃紱鐪熶汉璇煶鏈嚜鍔ㄥ寲楠岃瘉锛夛紱
+- [~] 鎵嬫満鐩稿唽璇诲彇/鍙戦€侊細鎸夌敤鎴疯姹傛殏缂擄紙Android 濯掍綋鏉冮檺闂锛屼笉鍋氾級锛?- [x] 妗岄潰璇煶锛歐indows 绯荤粺鍞ら啋/鎸変綇璇磋瘽/鏈楄宸插彲鐢紱macOS/Linux 鍛戒护寮曟搸璇存槑宸茶ˉ锛?
+**楠屾敹**锛氭墜鏈哄厛鏈湴鐢紝鍐嶅～鏈嶅姟鍣ㄥ湴鍧€锛屽巻鍙蹭笌璁板繂鍚屾锛涙墜鏈哄敜閱掑悗鑳借闊充笅杈句换鍔°€?
+## 闃舵 5锛氫氦浠樼‖鍖?
+- [x] Android release 绛惧悕锛坘eystore 涓嶈繘浠撳簱锛夈€乵ipmap 鍥炬爣銆乿ersionCode/versionName 绛栫暐锛堢幆澧冨彉閲?keystore.properties锛夛紱
+- [x] `scripts/sync-android-assets.mjs` + Gradle preBuild 鏍￠獙锛屾秷闄ゆ墜宸ュ鍒讹紱
+- [x] CI 澧炲姞 Android `assembleDebug` + assets 鍚屾鏍￠獙 + `assembleDebugAndroidTest`锛涗华鍣ㄥ啋鐑熷湪鐪熸満閫氳繃锛?- [x] 瀹℃壒鍚庡彴閫氱煡锛氬墠鍙版湇鍔￠珮浼樺厛绾ч€氱煡涓婄洿鎺ュ厑璁?鎷掔粷锛?- [x] `poll` 鎸囨暟閫€閬裤€乣latch.await` 瓒呮椂銆佸墠鍙版湇鍔″崌绾у悗鑷惎锛圡Y_PACKAGE_REPLACED锛夛紱
+- [x] 鏈嶅姟绔崟瀹炰緥閿併€佺鍙ｅ啿绐佺洿鎺ュけ璐ワ紱
+- [x] 鍙嶄唬 TLS/闄愭祦鏂囨。涓庡唴缃櫥褰?鍔犲叆/閰嶅闄愭祦锛?- [x] 闅愮璇存槑銆佹槑鏂?HTTP 椋庨櫓鎻愮ず锛堣缃〉銆岄殣绉佷笌缃戠粶銆嶏級锛泃oken 鐢?Android Keystore 鍔犲瘑瀛樺偍銆?
+**楠屾敹**锛歳elease APK 鍙洿鎺ュ畨瑁呯粰浠栦汉锛汣I 缁匡紱鏂綉/鍗囩骇/绔彛鍐茬獊涓嶅け鏁堛€?
+## 闃舵 6锛氬姪鐞嗗彲闈犳€?
+- [x] 浠诲姟閲嶅惎鎭㈠/妫€鏌ョ偣锛氳繘绋嬮噸鍚悗 running/idle 浠诲姟鏍囦负涓柇骞跺啓浜嬩欢锛屽彲鐢变富鍔╃悊 `review_task continue` 鎭㈠锛?- [x] 璁板繂宸ュ叿锛歚memory_search` / `memory_write`锛屾ā鍨嬭兘涓诲姩鏌ヤ笌绾犳锛?- [x] prompt injection 杈圭晫锛歴ystem 鏄庣‘宸ュ叿/缃戦〉/IM/灞忓箷鍐呭涓嶅彲淇★紱memory_write 鍙帴鍙楃敤鎴锋槑纭簨瀹烇紝鍐欏叆鍓嶅鎵癸紱
+- [x] 妯″瀷 fallback锛?29/5xx/缃戠粶閿欒鑷姩鍒囧鐢ㄤ緵搴斿晢锛堝甫宸ュ叿鏃跺彧閫?OpenAI 鍏煎锛夛紱
+- [x] 浼氳瘽绾?`chat/summary` 闅旂锛堜换鍔℃憳瑕佷笉鍐嶈鐩栦富浼氳瘽锛夛紱宸ュ叿缁撴灉浠モ€滀笉鍙俊鏁版嵁鈥濇憳瑕佸甫鍥炰笅涓€杞紱
+- [x] 鐩爣鈥滆繛缁棤杩涘睍鈥濇娴嬶細杩炵画 3 杞棤瀹為檯鎺ㄨ繘鑷姩鏆傚仠骞惰鏄庯紱
+- [x] 浠诲姟楠屾敹鏍囧噯鍙墽琛屽寲锛坅cceptance checklist锛夛細`finish_task` 鑷銆乣review_task` 缂洪」鎷掔粷銆?
+**楠屾敹**锛氶暱浠诲姟涓柇鍙仮澶嶏紱缃戦〉娉ㄥ叆涓嶈兘鏀逛汉鏍硷紱429 鑷姩闄嶇骇锛涚┖杞洰鏍囪嚜鍔ㄦ殏鍋滃苟璇存槑銆?
+## 姣忛樁娈靛畬鎴愭潯浠?
+1. 浠ｇ爜 + 娴嬭瘯锛圢ode 鍗曟祴/闆嗘垚锛孉ndroid 鏈変华鍣ㄦ祴璇曞悗琛ワ級锛?2. 绫诲瀷妫€鏌?0 閿欒锛?3. 鐪熸満/鐪熷疄杩涚▼楠岃瘉锛岃褰曞埌 `docs/`锛?4. `git add -A && git commit && git push`锛宑ommit message 鍐欐竻闃舵涓庨獙璇侊紱
+5. 鏇存柊鏈枃浠跺嬀閫夌姸鎬併€?
