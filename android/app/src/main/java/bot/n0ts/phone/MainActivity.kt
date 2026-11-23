@@ -1282,6 +1282,41 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
+    private fun showSyncConflicts() {
+        Thread {
+            val raw = LocalHarness.getWithToken(this, "/api/sync/conflicts?limit=20")
+            val data = runCatching { JSONObject(raw) }.getOrDefault(JSONObject())
+            val list = data.optJSONArray("conflicts") ?: org.json.JSONArray()
+            val lines = buildList {
+                for (index in 0 until list.length()) {
+                    val item = list.optJSONObject(index) ?: continue
+                    val winner = item.optJSONObject("winner") ?: JSONObject()
+                    val loser = item.optJSONObject("loser") ?: JSONObject()
+                    add(
+                        "• ${item.optString("key")}\n" +
+                            "  ${loser.optString("deviceId")}: ${loser.optString("value").take(80)}\n" +
+                            "  → ${winner.optString("deviceId")}: ${winner.optString("value").take(80)}",
+                    )
+                }
+            }
+            runOnUiThread {
+                val dialog = MaterialAlertDialogBuilder(this)
+                    .setTitle("同步冲突（最近 ${list.length()} 条）")
+                    .setMessage(if (lines.isEmpty()) "没有并发覆盖记录。\n两台设备同时改同一个 key 时才会出现。" else lines.joinToString("\n\n"))
+                    .setPositiveButton("关闭", null)
+                if (lines.isNotEmpty()) {
+                    dialog.setNegativeButton("清空记录") { _, _ ->
+                        Thread {
+                            LocalHarness.deleteWithToken(this, "/api/sync/conflicts")
+                            runOnUiThread { toast("冲突记录已清空") }
+                        }.start()
+                    }
+                }
+                dialog.show()
+            }
+        }.start()
+    }
+
     private fun showPrivacyNotice() {
         val message = """
             默认：对话、记忆、配置只存在手机私有目录，不会主动上传。
@@ -1489,6 +1524,13 @@ class MainActivity : AppCompatActivity() {
             if (syncing) "已同步" else "本机",
             if (syncing) "ok" else "muted",
         ) { showSyncDetails(harnessConfig) }
+        addSetting(
+            assistantList,
+            "同步冲突",
+            "并发覆盖按 HLC 自动合并，这里看最近谁覆盖了谁",
+            "查看",
+            "muted",
+        ) { showSyncConflicts() }
         addSetting(
             assistantList,
             "隐私与网络",

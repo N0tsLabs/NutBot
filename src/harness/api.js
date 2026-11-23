@@ -89,6 +89,8 @@ export function createApi(core) {
     ['DELETE', '/api/memory', 'admin', deleteMemory],
     ['GET', '/api/memory/prompt', 'admin', memoryPrompt],
     ['GET', '/api/memory/recall', 'admin', memoryRecall],
+    ['GET', '/api/sync/conflicts', 'admin', listSyncConflicts],
+    ['DELETE', '/api/sync/conflicts', 'admin', clearSyncConflicts],
     ['GET', '/api/memory/tidy', 'admin', memoryTidyReport],
     ['POST', '/api/memory/tidy', 'admin', runMemoryTidy],
 
@@ -765,6 +767,17 @@ function memoryRecall({ core, url }) {
   const q = url.searchParams.get('q') || '';
   const maxChars = Math.min(Math.max(Number(url.searchParams.get('maxChars')) || 1500, 200), 8000);
   return { ok: true, query: q, recall: core.memory.recall(q, { maxChars }) };
+}
+
+function listSyncConflicts({ core, url }) {
+  assertInitialized(core);
+  const limit = Number(url.searchParams.get('limit')) || 50;
+  return { ok: true, conflicts: core.memory.listConflicts(limit) };
+}
+
+function clearSyncConflicts({ core }) {
+  assertInitialized(core);
+  return { ok: true, cleared: core.memory.clearConflicts() };
 }
 
 function memoryTidyReport({ core }) {

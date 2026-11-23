@@ -35,6 +35,9 @@ object LocalHarness {
     fun postWithToken(context: Context, path: String, body: JSONObject): String =
         request("POST", path, body.toString(), token(context))
 
+    fun deleteWithToken(context: Context, path: String): String =
+        request("DELETE", path, null, token(context))
+
     private fun request(method: String, path: String, body: String?, bearer: String = ""): String = runCatching {
         val conn = (URL(BASE + path).openConnection() as HttpURLConnection).apply {
             requestMethod = method

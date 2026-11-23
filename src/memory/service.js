@@ -22,7 +22,27 @@ export class MemoryService {
     this.deviceId = options.deviceId || 'hub';
     this.maxValueBytes = options.maxValueBytes || 65_536;
     this.clock = createClock(this.deviceId);
-    this.store = new MemoryStore({ maxValueBytes: this.maxValueBytes });
+    /** 最近的并发覆盖记录（只保留在内存，供 UI 查看）。 */
+    this.conflicts = [];
+    this.store = new MemoryStore({
+      maxValueBytes: this.maxValueBytes,
+      onConflict: (item) => {
+        const text = (value) => {
+          if (typeof value === 'string') return value.slice(0, 500);
+          try {
+            return JSON.stringify(value).slice(0, 500);
+          } catch {
+            return String(value).slice(0, 500);
+          }
+        };
+        this.conflicts.unshift({
+          ...item,
+          winner: { ...item.winner, value: text(item.winner?.value) },
+          loser: { ...item.loser, value: text(item.loser?.value) },
+        });
+        if (this.conflicts.length > 100) this.conflicts.length = 100;
+      },
+    });
     this.oplog = new OpLog({
       file: this.paths.oplog,
       snapshotFile: this.paths.snapshot,
@@ -30,6 +50,17 @@ export class MemoryService {
     });
     /** 近期 op id，用于幂等去重（有界）。 */
     this.recentIds = new Set();
+  }
+
+  /** 近期同步冲突（并发覆盖）记录。 */
+  listConflicts(limit = 50) {
+    return this.conflicts.slice(0, Math.min(100, Math.max(1, Number(limit) || 50)));
+  }
+
+  clearConflicts() {
+    const count = this.conflicts.length;
+    this.conflicts.length = 0;
+    return count;
   }
 
   open() {

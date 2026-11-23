@@ -29,9 +29,12 @@ export function validateKey(key) {
 }
 
 export class MemoryStore {
-  /** @param {{ maxValueBytes?: number }} [options] */
+  /**
+   * @param {{ maxValueBytes?: number, onConflict?: (item: any) => void }} [options]
+   */
   constructor(options = {}) {
     this.maxValueBytes = options.maxValueBytes || 65_536;
+    this.onConflict = options.onConflict || null;
     /** @type {Map<string, any>} */
     this.entries = new Map();
     this.appliedOps = 0;
@@ -58,6 +61,7 @@ export class MemoryStore {
   applyScalar(op, deleted) {
     const current = this.entries.get(op.key);
     if (current && compareHlc(op.hlc, current.hlc) <= 0) return false;
+    this.noteConflict(op, current);
 
     if (deleted) {
       this.entries.set(op.key, {
@@ -86,6 +90,38 @@ export class MemoryStore {
       updatedAt: op.ts || Date.now(),
     });
     return true;
+  }
+
+  /** 两台设备在 60 秒内各自改了同一个 key：记录一次并发覆盖，供 UI 查看。 */
+  noteConflict(op, current) {
+    if (!this.onConflict || !current) return;
+    if (!op.deviceId || !current.deviceId || op.deviceId === current.deviceId) return;
+    const incomingAt = Number(op.ts) || Date.now();
+    const currentAt = Number(current.updatedAt) || 0;
+    if (Math.abs(incomingAt - currentAt) > 60_000) return;
+    let changed = false;
+    try {
+      changed = JSON.stringify(current.value) !== JSON.stringify(op.value);
+    } catch {
+      changed = true;
+    }
+    if (!changed) return;
+    this.onConflict({
+      key: op.key,
+      at: new Date().toISOString(),
+      winner: {
+        deviceId: op.deviceId,
+        hlc: op.hlc,
+        value: op.value,
+        updatedAt: new Date(incomingAt).toISOString(),
+      },
+      loser: {
+        deviceId: current.deviceId,
+        hlc: current.hlc,
+        value: current.value,
+        updatedAt: currentAt ? new Date(currentAt).toISOString() : null,
+      },
+    });
   }
 
   applyAppend(op) {
