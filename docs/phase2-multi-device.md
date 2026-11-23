@@ -57,7 +57,16 @@
 
 注意：这是两个 Harness 进程的演示，不是两台物理机；物理多机仍可用手机 + 电脑 peer 复现。
 
+## 串行模式
+
+`spawn_task` 支持 `parallel:false`：
+
+- 多设备一次建好任务，但只有第一个进入 `running`，其余保持 `idle`；
+- 前一个 `finish_task`（进入 `review`）或 `failTask`（blocked）后，自动启动同组下一个；
+- 串行组 id 写在任务的 `serialGroup`，组内顺序就是 `devices` 顺序；
+- 测试：`多设备串行：parallel=false 只跑第一个，提交验收后跑下一个`。
+
 ## 待补
 
 - 两台物理机演示（当前是双进程）；
-- `parallel: false` 串行模式（当前 devices 默认并行）。
+- 串行组的持久化恢复（进程重启后队列重建）待补。

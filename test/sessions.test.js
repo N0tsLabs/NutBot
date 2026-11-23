@@ -363,6 +363,27 @@ test('任务绑定设备后，带 device 参数的工具默认落到该设备', 
   assert.equal(seen.body.tool, 'list_dir');
 });
 
+test('多设备串行：parallel=false 只跑第一个，提交验收后跑下一个', async () => {
+  const core = stubCore();
+  const result = await core.sessions.main.tools.spawn_task.run({
+    title: '串行任务',
+    objective: '一台一台做',
+    acceptance: '做完',
+    devices: ['电脑A', '电脑B'],
+    parallel: false,
+  });
+  assert.equal(result.serial, true);
+  assert.equal(result.tasks.length, 2);
+  assert.equal(readSession(core, result.tasks[0].id).status, 'running');
+  assert.equal(readSession(core, result.tasks[1].id).status, 'idle');
+
+  core.sessions.submitForReview(result.tasks[0].id, '第一个做完');
+  await new Promise((resolve) => setTimeout(resolve, 350));
+  const second = readSession(core, result.tasks[1].id);
+  assert.notEqual(second.status, 'idle');
+  assert.ok(second.rounds >= 1);
+});
+
 test('wait_tasks 等任务到待决策状态并返回摘要', async () => {
   const core = stubCore();
   const spawned = await core.sessions.main.tools.spawn_task.run({

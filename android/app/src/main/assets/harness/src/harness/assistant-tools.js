@@ -787,6 +787,7 @@ export function createAssistantTools({ core, sessionId = 'main' }) {
           workdir: { type: 'string', description: '任务的工作目录（可选）' },
           device: { type: 'string', description: '绑定一台设备（名称或 ID）' },
           devices: { type: 'array', items: { type: 'string' }, description: '一次绑定多台设备，每台开一个任务并行做' },
+          parallel: { type: 'boolean', description: '多设备时是否并行，默认 true；false 表示排队串行' },
           maxRounds: { type: 'number', description: '最多几轮，默认 20' },
         },
         required: ['title', 'objective'],
@@ -805,7 +806,7 @@ export function createAssistantTools({ core, sessionId = 'main' }) {
             status: 429,
           });
         }
-        const tasks = devices.map((device) => core.sessions.createTask({
+        const makeInput = (device) => ({
           title: devices.length > 1 ? `${args.title} · ${device}`.slice(0, 40) : args.title,
           objective: args.objective,
           acceptance: args.acceptance,
@@ -813,7 +814,12 @@ export function createAssistantTools({ core, sessionId = 'main' }) {
           device,
           maxRounds: args.maxRounds,
           owner: 'assistant',
-        }));
+        });
+        if (devices.length > 1 && args.parallel === false) {
+          const serial = core.sessions.createSerialTasks(devices.map(makeInput));
+          return { ok: true, tasks: serial, task: serial[0], serial: true };
+        }
+        const tasks = devices.map((device) => core.sessions.createTask(makeInput(device)));
         return { ok: true, tasks, task: tasks[0] };
       },
     },

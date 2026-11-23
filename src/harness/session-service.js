@@ -34,6 +34,8 @@ export class SessionService {
     this.autoContinue = options.autoContinue !== false;
     this.continueDelayMs = Number.isFinite(options.continueDelayMs) ? Number(options.continueDelayMs) : 350;
     this.continueTimers = new Map();
+    /** 串行任务组：group -> 按顺序排队的任务 id。 */
+    this.serialQueues = new Map();
     /** 测试可以注入一个假的 ChatService 工厂。 */
     this.createChat = options.createChat || ((sid) => new ChatService({
       core: this.core,
@@ -150,13 +152,48 @@ export class SessionService {
 
   /* ------------------------------ 任务 ------------------------------ */
 
-  /** 建一个任务并立刻开跑。 */
+  /** 建一个任务；默认立刻开跑，start:false 时先排队。 */
   createTask(input = {}) {
     const session = createTask(this.core, input);
+    if (session.serialGroup) {
+      const queue = this.serialQueues.get(session.serialGroup) || [];
+      queue.push(session.id);
+      this.serialQueues.set(session.serialGroup, queue);
+    }
     this.chat(session.id);
-    this.start(session.id);
+    if (input.start !== false) this.start(session.id);
     this.core.events.emit('chat.event', { type: 'session.created', sessionId: session.id, session });
     return session;
+  }
+
+  /** 一次建一组串行任务：只启动第一个，前一个提交验收/卡住/结束后再启动下一个。 */
+  createSerialTasks(inputs = []) {
+    const group = randomId('ser', 8);
+    const tasks = inputs.map((input) => this.createTask({ ...input, start: false, serialGroup: group }));
+    this.startSerial(group);
+    return tasks;
+  }
+
+  /** 启动串行组里第一个还没结束的任务。 */
+  startSerial(group) {
+    const ids = this.serialQueues.get(group) || [];
+    for (const id of ids) {
+      const session = readSession(this.core, id);
+      if (!session) continue;
+      if (['done', 'cancelled', 'blocked', 'review'].includes(session.status)) continue;
+      if (session.status === 'idle' && !session.rounds) {
+        this.start(id);
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /** 当前任务进入 review/blocked/done 后，放行同组的下一棒。 */
+  advanceSerial(sid) {
+    const session = readSession(this.core, sid);
+    if (!session?.serialGroup) return;
+    this.startSerial(session.serialGroup);
   }
 
   /** 开始 / 继续一个任务会话。 */
@@ -412,6 +449,7 @@ export class SessionService {
     });
     this.emitUpdated(sid);
     this.notifyMain(updated, {});
+    this.advanceSerial(sid);
     return updated;
   }
 
@@ -427,6 +465,7 @@ export class SessionService {
     this.appendEvent(sid, { type: 'blocked', summary });
     this.emitUpdated(sid);
     this.notifyMain(updated, { error: summary });
+    this.advanceSerial(sid);
     return updated;
   }
 
