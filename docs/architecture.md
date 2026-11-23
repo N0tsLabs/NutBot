@@ -75,6 +75,10 @@ POST /peer/sync  { since: cursor[peer], ops: 本机 pushed[peer] 之后的增量
 
 **至少一次 + 幂等**：重复推送只会被 op id 去重。**没有主节点**：任何两台之间的同步都是对等的。
 
+共享密钥带 `keyEpoch`。轮换后旧 epoch 只允许调用 `/peer/rekey`，其它请求必须用新密钥；
+离线设备上线时收到 `peer_rekey_required`，用旧密钥换取属于自己的新密钥包后自动重试同步。
+详见 [protocol.md](protocol.md) 与 [security.md](security.md) §9。
+
 加入新设备时：配对 → 用共享密钥向对方 `POST /peer/sync {since:0}` 拉到没有更多 → 再写入自己的设备条目。拉取失败则不落盘，避免生成一个空人格覆盖原来的。
 
 ## 5. 配对
@@ -116,7 +120,8 @@ queued/running/awaiting ──cancel──► canceled
 
 **ADR-4 内核独立进程。** Chromium 主线程不适合跑长任务；拆分后界面崩溃不影响任务，内核崩溃可以重启。
 
-**ADR-5 零运行时依赖。** 除 Electron 外不引第三方库：HTTP、SSE、crypto、cron 都手写。安装包小、供应链风险低。
+**ADR-5 内核保持零框架依赖。** HTTP、SSE、crypto、cron、MCP 全部手写，不引入 Web 框架或数据库；只有 IM 渠道
+懒加载 Koishi 适配器（不配置就不启动），二维码生成依赖 `qrcode`。核心安装包小、供应链面小。
 
 ## 8. 失败模式
 

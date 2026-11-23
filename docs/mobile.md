@@ -70,22 +70,25 @@
 
 服务端（本仓库，已测试）：
 
-- `src/harness/phone.js`：配对码、令牌、命令队列、长轮询、超时（`test/phone.test.js`，7 个用例）
+- `src/harness/phone.js`：配对码、令牌、命令队列、长轮询、超时（`test/phone.test.js`）
 - 工具：`phone_status` / `phone_tree` / `phone_screenshot` / `phone_tap` / `phone_type` / `phone_swipe` / `phone_key` / `phone_open_app` / `phone_current`
 - 设置页「手机控制」：生成配对码、看在线手机、解除配对
 - 审批：写操作（点击/输入/滑动/按键/启动 App）默认要你批准，可「本次都允许」
 
-安卓端（`android/` 目录，**未编译**）：
+安卓端（`android/` 目录，已在真机编译运行）：
 
 - `PhoneAccessibilityService`：元素树、按文字/坐标点击、输入、滑动、系统键、截图（Android 11+）
-- `PhoneConnectionService`：前台服务 + 长轮询 + 开机自启
-- `MainActivity`：配对页；`WebActivity`：复用 Harness Web 界面
+- `PhoneConnectionService`：前台服务 + 长轮询 + 开机自启 + 无障碍自愈
+- `LocalHarness` + 内嵌 Node：手机可独立运行本地 Harness，也可加入电脑/服务器
+- `MainActivity`：聊天、设备、设置、连接页；`WebActivity`：复用 Harness Web 界面
+- 一键出包：`cd android && ./gradlew assembleDebug`（CI 会同步 assets 并编译 debug + 仪器测试）
+- TLS：内嵌 Node 使用系统 CA + 用户导入的 PEM 根证书；设置页「自定义 CA 证书」可导入/删除，不再提供关闭校验的开关
 
-## 编译前提（当前机器缺）
+## 编译前提
 
-- JDK 17+（有 JDK 21）
-- **Android SDK**：platform 34、build-tools 34（当前没有，`adb` 有但没 SDK）
-- 一次 `./gradlew assembleDebug` 验证
+- JDK 17+（本机用 JDK 21）
+- Android SDK：platform 34、build-tools 34
+- `./gradlew assembleDebug` 一次即可验证；APK 在 `android/app/build/outputs/apk/`
 
 ## 风险与边界
 

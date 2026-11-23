@@ -7,7 +7,7 @@
 | 范围 | 方式 |
 |---|---|
 | `/api/*` | `Authorization: Bearer <uiToken>`，token 在软件目录（服务端为服务端目录）的 `harness.json` |
-| `/peer/hello`、`/peer/pair` | 公开（pair 需一次性配对码） |
+| `/peer/hello`、`/peer/pair`、`/peer/join-request` | 公开（pair 需一次性配对码；join-request 需本机用户允许） |
 | `/peer/*` 其它 | HMAC-SHA256 签名 |
 
 SSE 可以用 `?token=`（浏览器 EventSource 不能设 Header）。
@@ -20,6 +20,7 @@ SSE 可以用 `?token=`（浏览器 EventSource 不能设 Header）。
 x-n0ts-device: <deviceId>
 x-n0ts-ts:     <毫秒时间戳>
 x-n0ts-nonce:  <随机串>
+x-n0ts-epoch:  <共享密钥 epoch，默认 1>
 x-n0ts-sig:    base64url(HMAC-SHA256(key, canonical))
 ```
 
@@ -60,7 +61,7 @@ n0ts-peer-v1
   "publicKey": "<A 的临时公钥>",
   "iv": "<base64>",
   "tag": "<base64>",
-  "payload": "<AES-256-GCM 密文，内含 harnessId/key/name/createdAt>"
+  "payload": "<AES-256-GCM 密文，内含 harnessId/key/keyEpoch/name/createdAt>"
 }
 ```
 
@@ -71,6 +72,44 @@ n0ts-peer-v1
 ```json
 { "ok": true, "harnessId": "hs_x", "deviceId": "dev_x", "name": "工作站", "version": "0.0.1", "time": "..." }
 ```
+
+### `POST /peer/join-request`（公开，需用户允许）
+
+```json
+{
+  "device": {
+    "id": "dev_b", "name": "笔记本", "platform": "win32",
+    "endpoint": "http://192.168.1.20:17890", "publicKey": "<X25519 SPKI DER, base64>"
+  }
+}
+```
+
+响应返回 `requestId` 和服务器公钥。B 轮询：
+
+```
+GET /peer/join-request/<requestId>?deviceId=dev_b
+```
+
+`status` 为 `pending | approved | rejected`；`approved` 时带 `payload`，用
+`HKDF-SHA256(ECDH(B_priv, A_pub), salt="n0ts-join-request-v1")` 解出 Harness 凭据。
+请求 5 分钟过期，只有创建它的 `deviceId` 能取到密文。
+
+### `POST /peer/rekey`（签名，可用旧 epoch）
+
+正常请求用当前 epoch；如果对端已经轮换，会返回：
+
+```json
+{ "error": { "code": "peer_rekey_required", "message": "本机已轮换共享密钥，请先更新密钥" } }
+```
+
+此时用**旧 epoch 的密钥**调用 `POST /peer/rekey`，响应：
+
+```json
+{ "ok": true, "epoch": 2, "by": "dev_a", "package": { "v": 1, "iv": "...", "tag": "...", "data": "..." } }
+```
+
+`package` 用 `ECDH(发起方私钥, 本机公钥)` 密封，解出 `{type:"n0ts-rekey", harnessId, epoch, by, key}` 后替换本机密钥。
+在线 peer 也会收到主动推送的同一个包；服务器模式经 `/link` 的 `rekey` 事件下发。
 
 ## 4. 同步
 

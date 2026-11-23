@@ -27,6 +27,7 @@
 - **手机也能用**：Android App + 手机网页，支持局域网 peer、加入服务器、按住说话和前台语音唤醒。
 - **IM 渠道**：通过 webhook 或 Koishi 接入 QQ / 飞书 / 企业微信 / Telegram，任务完成和提醒主动推送。
 - **可靠优先**：HLC 双向同步、断点恢复、模型 429/5xx 自动 fallback、工具审批、写入前记忆确认。
+- **安全补全**：共享密钥轮换、附近设备请求加入（需本机确认）、TLS 自定义 CA 导入；任务产物可直接预览/下载。
 
 ## 快速开始
 
@@ -101,12 +102,14 @@ APK 输出在 `android/app/build/outputs/apk/`。需要 JDK 21 和 Android SDK�
 | [docs/assistant.md](docs/assistant.md) | 人格、记忆、语音、模型 |
 | [docs/mobile.md](docs/mobile.md) | 手机端与 Android |
 | [docs/security.md](docs/security.md) | 安全默认值与威胁模型 |
+| [docs/goal-complete-gaps.md](docs/goal-complete-gaps.md) | 2026-11-24 补齐缺口的目标、进度与验证 |
 | [docs/roadmap-complete.md](docs/roadmap-complete.md) | 已完成的能力清单 |
 
 ## 开发
 
 ```bash
 npm run check          # 类型检查 + Node 测试
+npm run test:coverage  # 测试 + 覆盖率门槛（行 80% / 分支 65%）
 npm run demo:multi     # 双 Harness 多设备任务演示
 ```
 
@@ -123,7 +126,8 @@ cd android
 
 - 写文件、执行命令、跨设备操作默认需要审批；IM 渠道里无法审批时会自动拒绝。
 - 数据默认只存本机；手机 token 使用 Android Keystore 加密。
-- 局域网/公网 HTTP 是明文，公网部署请使用 HTTPS 或 Tailscale。
+- 移除设备或怀疑共享密钥泄漏时，用设置页「轮换密钥」或 `n0ts rotate`；旧密钥立即失效。
+- 局域网/公网 HTTP 是明文，公网部署请使用 HTTPS 或 Tailscale；手机需要信任自签根证书时导入 CA，而不是关闭 TLS 校验。
 - 不要把 Harness 目录或备份文件提交到公开仓库——它们等同密码。
 
 ## License

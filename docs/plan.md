@@ -13,6 +13,19 @@
    打包后启动冒烟通过（窗口起、`/api/health` 正常）；
 4. 文档同步（README / docs 对应章节）。
 
+## 主线 AT：安全与可靠性补全（2026-11-24）
+
+- [x] **共享密钥轮换**：`n0ts rotate` + 设置页「轮换密钥」；`keyEpoch`/`retiredKeys`、`/peer/rekey`、
+      在线 peer 主动推包、服务器经 `/link` 下发、离线设备凭旧钥恢复；测试 `test/rekey.test.js`
+- [x] **附近设备请求加入**：`POST /peer/join-request` + 设备页允许/拒绝，密钥用 ECDH 密封下发；测试 `test/join-request.test.js`
+- [x] **客户端 outbox**：服务器大脑不可达时消息排队，`/link` 恢复后自动补发（含附件推送）；测试 `test/outbox.test.js`
+- [x] **Android 自定义 CA**：去掉「信任所有证书」开关，改为导入 PEM 根证书；未编译验证（本机无 Android SDK）
+- [x] **任务产物预览**：任务详情展示图片缩略图与其它产物下载
+- [x] **模型兼容**：供应商忽略 `stream:true` 时回退解析整段 JSON；`test/chat-stream.test.js`
+- [x] **Windows 中文语音**：`listen.ps1` 强制 UTF-8 输出，修复中文唤醒词乱码
+- [x] **覆盖率门槛**：`npm run test:coverage`（行 80% / 分支 65% / 函数 70%），CI 使用同一命令
+- [x] **回归脚本补齐**：297 → 304 个用例全部纳入分组；`npm run live:local` / `live:lan` 进 CI
+
 ## 主线 A：中继端到端加密（E2E）
 
 问题：现在 A → 服务器 → B 的中继内容是明文，服务器（或托管中继方）能看到全部内容。
@@ -90,11 +103,11 @@ A 给 B 的内容用 `ECDH(A_priv, B_pub) + HKDF(salt=harnessId)` 派生会话�
       （`GET /api/mcp/tools` + `POST /api/mcp/call`），工具名 `mcp_<设备>_<服务>_<工具>`；
       `manage_mcp` 增加 `device` 参数（远端增删直接代理到目标设备）。
       代码：`mcp.js`、`core.remoteMcpTools()`、`api.js`、`assistant-tools.js`；测试 `test/mcp-remote.test.js`。
-- [ ] 客户端断线时的对话降级策略：目前返回 503 `brain_offline`；要决定「提示重试」还是「临时本机回合（标记 offline）」
+- [x] 客户端断线时的对话降级策略：消息进本机 outbox，`/link` 恢复后自动补发（`src/harness/outbox.js`）
 - [x] 手机端只做网页（PWA）；远程访问必须先部署服务器（单机不提供网页入口）— 已由上面的策略保证
 - [ ] IM 渠道：先飞书，再 QQ 官方机器人，最后企业微信（需要开放平台凭据，暂不开始）
 - [ ] 拆壳 + 补测试：`api.js` 13 个路由文件、`core.activate` 5 个 setup、`chat.run` 3 段、`app.js` 4 个模块；
-      UI 冒烟进 `test/`、覆盖率阈值进 CI
+      UI 冒烟进 `test/`（覆盖率阈值已进 CI，拆壳仍待做）
 
 ## 主线 E：服务器当大脑（目标 911ca458）
 
@@ -161,9 +174,10 @@ A 给 B 的内容用 `ECDH(A_priv, B_pub) + HKDF(salt=harnessId)` 派生会话�
 - [x] 前台服务保活：PhoneConnectionService 启动时拉起内核，30 秒看门狗；实测退后台 45 秒内核仍 healthy（uptime 114s）
 
 ### 待办
-- [ ] 桌面专属工具降级（screenshot_computer / shell / MCP 子进程）在手机上给出明确“不支持”
-- [ ] 与电脑/服务器的 op log 同步入口
-- [ ] 正式版把「信任所有证书」换成导入 CA 证书
+- [x] 桌面专属工具降级（screenshot_computer / shell / MCP 子进程）在手机上给出明确“不支持”
+      （`filterAndroidTools` 只把手机能执行的工具交给模型；浏览器另有 `tool_bad_env` 提示）
+- [x] 与电脑/服务器的 op log 同步入口（`mergeIntoServer` + 手机局域网 peer + 同步状态/冲突查看）
+- [x] 正式版把「信任所有证书」换成导入 CA 证书（2026-11-24 已完成：设置页「自定义 CA 证书」）
 
 ## 主线 AQ：看图器重做（桌面 + 手机）（第 75 轮）
 

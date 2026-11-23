@@ -10,21 +10,22 @@ import { join } from 'node:path';
 
 const GROUPS = [
   { feature: '初始化 / 配置', files: ['config.test.js', 'state.test.js'] },
-  { feature: '配对（局域网）', files: ['pairing.test.js', 'discovery.test.js'] },
-  { feature: '服务器加入 / 中继', files: ['server.test.js', 'brain-routing.test.js'] },
-  { feature: '状态同步 / HLC', files: ['sync.test.js', 'hlc.test.js'] },
+  { feature: '配对（局域网）', files: ['pairing.test.js', 'join-request.test.js', 'discovery.test.js'] },
+  { feature: '服务器加入 / 中继', files: ['server.test.js', 'server-hardening.test.js', 'server-merge.test.js', 'brain-routing.test.js', 'rate-limit.test.js'] },
+  { feature: '状态同步 / HLC', files: ['sync.test.js', 'sync-conflicts.test.js', 'hlc.test.js'] },
   { feature: '多设备 / 设备执行', files: ['multi-device.test.js', 'peer-device.test.js', 'persona-multidevice.test.js'] },
-  { feature: '任务 / 离线队列 / 附件 / 策略', files: ['cloud-features.test.js', 'device-tools.test.js', 'policy.test.js'] },
-  { feature: '端到端加密', files: ['e2e.test.js'] },
-  { feature: '记忆 / 召回 / 抽取', files: ['memory.test.js', 'facts.test.js', 'memory-eval.test.js', 'memory-extract.test.js', 'memory-remember.test.js'] },
-  { feature: '对话 / 工具 / 线程', files: ['chat.test.js', 'chat-thread.test.js', 'chat-stream.test.js', 'chat-guards.test.js', 'compaction.test.js', 'context-budget.test.js', 'goal.test.js', 'goal-kick.test.js', 'chat-commands.test.js', 'sessions.test.js', 'run-summary.test.js', 'session-archive.test.js', 'phone.test.js', 'phone-channel.test.js', 'phone-adb.test.js', 'phone-safety.test.js', 'phone-fallback.test.js', 'phone-vision.test.js', 'gateway-headers.test.js', 'thread-order.test.js', 'composer.test.js'] },
+  { feature: '任务 / 离线队列 / 附件 / 策略', files: ['cloud-features.test.js', 'device-tools.test.js', 'policy.test.js', 'outbox.test.js'] },
+  { feature: '端到端加密 / 密钥轮换', files: ['e2e.test.js', 'rekey.test.js'] },
+  { feature: '记忆 / 召回 / 抽取', files: ['memory.test.js', 'facts.test.js', 'memory-eval.test.js', 'memory-extract.test.js', 'memory-remember.test.js', 'memory-tools.test.js'] },
+  { feature: '对话 / 工具 / 线程', files: ['chat.test.js', 'chat-thread.test.js', 'chat-stream.test.js', 'chat-guards.test.js', 'compaction.test.js', 'context-budget.test.js', 'goal.test.js', 'goal-kick.test.js', 'chat-commands.test.js', 'sessions.test.js', 'session-loop.test.js', 'run-summary.test.js', 'session-archive.test.js', 'phone.test.js', 'phone-channel.test.js', 'phone-adb.test.js', 'phone-safety.test.js', 'phone-fallback.test.js', 'phone-vision.test.js', 'gateway-headers.test.js', 'thread-order.test.js', 'composer.test.js'] },
   { feature: 'MCP（本机 + 按设备）', files: ['mcp.test.js', 'mcp-remote.test.js'] },
-  { feature: 'IM 渠道（webhook + Koishi）', files: ['channels.test.js', 'koishi.test.js', 'feishu-register.test.js', 'qq-register.test.js'] },
+  { feature: 'IM 渠道（webhook + Koishi）', files: ['channels.test.js', 'channels-primary.test.js', 'koishi.test.js', 'feishu-register.test.js', 'qq-register.test.js'] },
   { feature: '自我管理（技能/定时/MCP）', files: ['self-manage.test.js'] },
   { feature: '语音状态机', files: ['voice.test.js'] },
   { feature: '定时 / 主动 / 时区', files: ['cron.test.js', 'timezone.test.js', 'proactive.test.js'] },
   { feature: '备份 / 日志 / 镜像', files: ['backup.test.js', 'logger.test.js', 'mirror.test.js'] },
-  { feature: '模型 / 浏览器 / 更新 / 其它', files: ['models.test.js', 'model-catalog.test.js', 'browser.test.js', 'updater.test.js', 'decode.test.js'] },
+  { feature: '模型 / 浏览器 / 更新 / 其它', files: ['models.test.js', 'model-catalog.test.js', 'model-fallback.test.js', 'browser.test.js', 'updater.test.js', 'decode.test.js'] },
+  { feature: '文档与链接守卫', files: ['docs.test.js'] },
 ];
 
 function runGroup(group) {

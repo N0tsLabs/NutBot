@@ -48,16 +48,16 @@
 ### P0：双层架构不成立
 
 1. **任务不会自己往下走**
-   `handleRunEnd` 把每轮结束都设成 `waiting`（[session-service.js:122](src/harness/session-service.js#L122)），`start()` 不检查 `maxRounds`，也没有下一轮触发。任务必须用户或主助理再推一次。
+   `handleRunEnd` 把每轮结束都设成 `waiting`（[session-service.js:122](../src/harness/session-service.js#L122)），`start()` 不检查 `maxRounds`，也没有下一轮触发。任务必须用户或主助理再推一次。
 
 2. **没有“会话事件 → 主助理”的通道**
-   `notifyMain` 只在 run end 往主会话插一张卡（[session-service.js:160](src/harness/session-service.js#L160)），而且主会话忙时只追加、不排队管理；`handleWaiting`（审批/要决策）根本不通知（[session-service.js:151](src/harness/session-service.js#L151)）。任务中途没有 `report_progress` 之类的能力。
+   `notifyMain` 只在 run end 往主会话插一张卡（[session-service.js:160](../src/harness/session-service.js#L160)），而且主会话忙时只追加、不排队管理；`handleWaiting`（审批/要决策）根本不通知（[session-service.js:151](../src/harness/session-service.js#L151)）。任务中途没有 `report_progress` 之类的能力。
 
 3. **没有验收/打回**
-   `finish_task` 由任务自己声明 done/blocked（[assistant-tools.js:827](src/harness/assistant-tools.js#L827)）；`acceptance` 从未被检查；主助理没有 `review_task` / `reject_task`，也没有“打回后重置轮次继续做”的状态机。
+   `finish_task` 由任务自己声明 done/blocked（[assistant-tools.js:827](../src/harness/assistant-tools.js#L827)）；`acceptance` 从未被检查；主助理没有 `review_task` / `reject_task`，也没有“打回后重置轮次继续做”的状态机。
 
 4. **手机无法“本地已有数据 → 加入服务器并同步”**
-   `joinServer` 第一行就 `if (this.initialized) throw conflict`（[core.js:281](src/harness/core.js#L281)）。手机本地模式必然已初始化，所以只能二选一：本地大脑，或清空后当客户端。没有“合并/迁移本地数据”的路径。
+   `joinServer` 第一行就 `if (this.initialized) throw conflict`（[core.js:281](../src/harness/core.js#L281)）。手机本地模式必然已初始化，所以只能二选一：本地大脑，或清空后当客户端。没有“合并/迁移本地数据”的路径。
 
 5. **手机本地内核不是 peer**
    `boot.mjs:9` 固定 `host = '127.0.0.1'`，因此手机本地 harness 不能被其它设备直连，也不能作为多设备集群的核心节点。
@@ -65,16 +65,16 @@
 ### P1：管理闭环与体验
 
 6. **主助理被“通知”而不是“调度”**
-   通知文案是“向用户汇报/问一个问题”（[session-service.js:186](src/harness/session-service.js#L186)），不是“检查任务、决定继续/打回/重派”。也没有任务事件摘要，主助理只能靠 `read_task` 自己翻。
+   通知文案是“向用户汇报/问一个问题”（[session-service.js:186](../src/harness/session-service.js#L186)），不是“检查任务、决定继续/打回/重派”。也没有任务事件摘要，主助理只能靠 `read_task` 自己翻。
 
 7. **任务会话与主会话共享全局 key**
-   `chat/summary` 和 `chat/goal` 都是全局 key（[compaction.js:13](src/harness/compaction.js#L13)、[goal.js:10](src/harness/goal.js#L10)），任务摘要会覆盖主会话，任务会话也会推进主目标轮次。
+   `chat/summary` 和 `chat/goal` 都是全局 key（[compaction.js:13](../src/harness/compaction.js#L13)、[goal.js:10](../src/harness/goal.js#L10)），任务摘要会覆盖主会话，任务会话也会推进主目标轮次。
 
 8. **任务轮次预算形同虚设**
    `maxRounds` 只写进提示词；`start` 不看 rounds；`advanceGoalRound` 只增不减、没有“连续无进展”检测。
 
 9. **最多 3 个活跃任务**
-   `MAX_ACTIVE_TASKS = 3`（[sessions.js:15](src/harness/sessions.js#L15)），无法支撑“A/B/C 同时开工”。
+   `MAX_ACTIVE_TASKS = 3`（[sessions.js:15](../src/harness/sessions.js#L15)），无法支撑“A/B/C 同时开工”。
 
 10. **任务不绑定设备/工作目录**
     `spawn_task` 没有 `device` 字段，`workdir` 是本机路径；跨设备只能靠模型在每次工具调用里手填 `device`。

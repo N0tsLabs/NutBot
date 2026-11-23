@@ -1,64 +1,116 @@
-﻿# 闃舵 5锛氫氦浠樼‖鍖栵紙杩涜涓級
+# 阶段 5：交付硬化（进行中）
 
-> 2026-11-23銆傜洰鏍?`goal-4f58c250`銆?> 宸插畬鎴愶細assets 鑷姩鍚屾銆丟radle wrapper銆佸浘鏍囥€乺elease 绛惧悕閰嶇疆銆丆I Android 鏋勫缓銆?
-## 宸插畬鎴?
-### 1. assets 鑷姩鍚屾
+> 2026-11-23。目标 `goal-4f58c250`。
+> 已完成：assets 自动同步、Gradle wrapper、图标、release 签名配置、CI Android 构建。
 
-- `scripts/sync-android-assets.mjs`锛?  - 鎶?`src/` 澶嶅埗鍒?`android/app/src/main/assets/harness/src`锛?  - `--check` 鍙牎楠屼笉鍐欙紝CI 鐢紱
-- Gradle `preBuild` 渚濊禆 `syncHarnessAssets`锛屾瀯寤?APK 鍓嶈嚜鍔ㄥ悓姝ワ紱
-- 棣栨杩愯灏辨姄鍒?`web/app.js` 鏈悓姝ャ€?
+## 已完成
+
+### 1. assets 自动同步
+
+- `scripts/sync-android-assets.mjs`：
+  - 把 `src/` 复制到 `android/app/src/main/assets/harness/src`；
+  - `--check` 只校验不写，CI 用；
+- Gradle `preBuild` 依赖 `syncHarnessAssets`，构建 APK 前自动同步；
+- 首次运行就抓到 `web/app.js` 未同步。
+
 ### 2. Gradle wrapper
 
-- 鐢熸垚 `android/gradlew` / `gradlew.bat` / `gradle/wrapper/*`锛圙radle 8.7锛夛紱
-- 鏈満 `./gradlew assembleDebug` 鏋勫缓鎴愬姛锛屼笉鍐嶄緷璧栧叏灞€ Gradle銆?
-### 3. 鍥炬爣
+- 生成 `android/gradlew` / `gradlew.bat` / `gradle/wrapper/*`（Gradle 8.7）；
+- 本机 `./gradlew assembleDebug` 构建成功，不再依赖全局 Gradle。
 
-- 浠?`assets/icon.png` 鐢熸垚 mdpi/hdpi/xhdpi/xxhdpi/xxxhdpi 鐨?  `ic_launcher.png` 涓?`ic_launcher_round.png`锛?- `AndroidManifest` 璁剧疆 `android:icon` / `android:roundIcon`锛?- `aapt dump badging` 宸叉樉绀?`application-icon-*`銆?
-### 4. release 绛惧悕
+### 3. 图标
 
-- `android/app/build.gradle.kts` 璇诲彇 `android/keystore.properties`锛堜笉杩涗粨搴擄級锛?- 鏀寔 `N0TS_VERSION_CODE` / `N0TS_VERSION_NAME` 鎴?keystore.properties 瑕嗙洊鐗堟湰锛?- 鐢ㄤ复鏃?keystore 瀹炴祴锛?  - `assembleRelease` 鎴愬姛锛?  - `apksigner` 璇佷功 `CN=NutBot Audit`锛?  - `versionCode=7`銆乣versionName=0.3.0-audit` 鐢熸晥锛?  - 娴嬭瘯鍚庡凡鍒犻櫎涓存椂 keystore 涓?properties銆?
+- 从 `assets/icon.png` 生成 mdpi/hdpi/xhdpi/xxhdpi/xxxhdpi 的
+  `ic_launcher.png` 与 `ic_launcher_round.png`；
+- `AndroidManifest` 设置 `android:icon` / `android:roundIcon`；
+- `aapt dump badging` 已显示 `application-icon-*`。
+
+### 4. release 签名
+
+- `android/app/build.gradle.kts` 读取 `android/keystore.properties`（不进仓库）；
+- 支持 `N0TS_VERSION_CODE` / `N0TS_VERSION_NAME` 或 keystore.properties 覆盖版本；
+- 用临时 keystore 实测：
+  - `assembleRelease` 成功；
+  - `apksigner` 证书 `CN=NutBot Audit`；
+  - `versionCode=7`、`versionName=0.3.0-audit` 生效；
+  - 测试后已删除临时 keystore 与 properties。
+
 ### 5. CI
 
-`.github/workflows/ci.yml` 鏂板 `android` job锛?
-- checkout锛圠FS 鎷?native libs锛?- Node 22 + JDK 17
+`.github/workflows/ci.yml` 新增 `android` job：
+
+- checkout（LFS 拉 native libs）
+- Node 22 + JDK 17
 - `scripts/sync-android-assets.mjs --check`
 - `chmod +x gradlew`
 - `./gradlew assembleDebug`
 
-鍚屾椂淇簡涓や釜 CI 鐜鐩稿叧娴嬭瘯锛?
-- 娌℃湁 Microsoft Huihui / zh-CN 璇嗗埆鍣ㄦ椂锛學indows 璇煶鐪熸満鐢ㄤ緥鑷姩 skip锛?- 娌℃湁 adb 璁惧鏃讹紝鎵嬫満鐐瑰嚮鍗曟祴鐢?`phone.ensure` stub锛屼笉鍐嶄緷璧栫湡鏈恒€?
-CI run [45069637280](https://github.com/N0tsLabs/NutBot/actions/runs/45069637280)锛?*check + android 鍏ㄧ豢**銆?
-## 鏈缁х画瀹屾垚锛堝彲闈犳€э級
+同时修了两个 CI 环境相关测试：
 
-### 6. 鍚庡彴瀹℃壒閫氱煡
+- 没有 Microsoft Huihui / zh-CN 识别器时，Windows 语音真机用例自动 skip；
+- 没有 adb 设备时，手机点击单测用 `phone.ensure` stub，不再依赖真机。
 
-- `ApprovalReceiver`锛氶€氱煡鏍忋€屽厑璁?/ 鎷掔粷銆嶇洿鎺ヨ皟鐢?`/api/phone/panel approve`锛?- `PhoneConnectionService` 姣?10 绉掓煡鎵€鏈変細璇濈殑寰呮壒鍑嗚皟鐢紙鍚换鍔′細璇濓級锛?- 楂樹紭鍏堢骇閫氱煡閫氶亾 `nutbot-approval`锛屽墠鍙版椂鑷姩鏀惰捣锛?0 绉掓渶澶氶噸澶嶄竴娆★紱
-- 淇簡浠诲姟浼氳瘽瀹℃壒涓嶅彲瑙侊細`SessionService.listApprovals/approve`锛岄潰鏉跨幇鍦ㄨ兘鐪嬪埌骞舵壒鍑嗕换鍔″鎵癸紱
-- 鐪熸満璇佹嵁锛歚dumpsys notification` 鏄剧ず `channel=nutbot-approval`銆乣title=闇€瑕佹壒鍑嗭細run`銆乣actions=2`锛?  鐐广€屽厑璁搞€嶅悗浠诲姟鎭㈠杩愯锛岄€氱煡娑堝け銆?
-### 7. 鏂繛 / 瓒呮椂 / 鍗囩骇
+CI run [45069637280](https://github.com/N0tsLabs/NutBot/actions/runs/45069637280)：**check + android 全绿**。
 
-- `PhoneApi.poll` 澶辫触鎸囨暟閫€閬匡紙鏈€澶?30s锛夛紝涓嶅啀绌鸿浆锛?- `latch.await(15s)` 瓒呮椂锛屾棤闅滅鏃犲搷搴斾細鎶ラ敊鑰屼笉鏄案涔呭崱姝伙紱
-- `BootReceiver` 鍚屾椂澶勭悊 `MY_PACKAGE_REPLACED`锛岃鐩栧畨瑁呭悗鍓嶅彴鏈嶅姟鑷惎銆?
-### 8. 鏈嶅姟绔崟瀹炰緥涓庝弗鏍肩鍙?
-- `startHarness` 鍦?home 鍐?`n0ts.lock`锛圥ID锛夛紝鍚岀洰褰曠浜屼釜瀹炰緥鎶?`already_running`锛泂tale lock 鑷姩鎺ョ锛?- `n0ts server` 浣跨敤 `strictPort`锛岀鍙ｈ鍗犵敤鐩存帴鎶?`port_in_use`锛屼笉鍐嶉潤榛?+1銆?- 娴嬭瘯 `test/server-hardening.test.js` 瑕嗙洊鍗曞疄渚嬮攣銆佸叧闂悗閲嶅惎銆佷弗鏍肩鍙ｃ€?
-### 9. 鐧诲綍/鍔犲叆/閰嶅闄愭祦
+## 本次继续完成（可靠性）
 
-- 鏂板 `src/core/rate-limit.js` 鍐呭瓨闄愭祦鍣紙绐楀彛 + 閿佸畾鏈燂紝鍙敞鍏ユ椂閽燂級锛?- `/api/login`锛?0 娆?鍒嗛挓/IP锛岃繛缁?10 娆￠敊璇?token 閿?5 鍒嗛挓锛?- `/join/challenge`锛?0 娆?鍒嗛挓/IP锛岃秴闄愰攣 10 鍒嗛挓锛?- `/join/complete`锛氳繛缁?8 娆″け璐ラ攣 10 鍒嗛挓锛?- `/api/phone/pair`锛?0 娆?鍒嗛挓/IP锛岃秴闄愰攣 10 鍒嗛挓锛?- 瓒呴檺杩斿洖 429 `rate_limited`锛沗docs/server.md` 澧炲姞 Nginx `limit_req` 绀轰緥銆?
-## 寰呰ˉ
+### 6. 后台审批通知
 
-- 鏃狅紙Android 浠櫒娴嬭瘯宸茶ˉ鍐掔儫锛夈€?
-## 杩藉姞锛欰ndroid 浠櫒娴嬭瘯
+- `ApprovalReceiver`：通知栏「允许 / 拒绝」直接调用 `/api/phone/panel approve`；
+- `PhoneConnectionService` 每 10 秒查所有会话的待批准调用（含任务会话）；
+- 高优先级通知通道 `nutbot-approval`，前台时自动收起，60 秒最多重复一次；
+- 修了任务会话审批不可见：`SessionService.listApprovals/approve`，面板现在能看到并批准任务审批；
+- 真机证据：`dumpsys notification` 显示 `channel=nutbot-approval`、`title=需要批准：run`、`actions=2`；
+  点「允许」后任务恢复运行，通知消失。
 
-- `androidTestImplementation`锛歛ndroidx.test core/runner/ext-junit/espresso锛?- `MainActivitySmokeTest`锛歚ActivityScenario` 鍚姩涓荤晫闈紝鏂█鏍瑰竷灞€瀛樺湪锛?- 鐪熸満 Android 真机 杩愯 `connectedDebugAndroidTest`锛?*1 test passed**锛?- CI 澧炲姞 `assembleDebugAndroidTest`锛屼繚璇佹祴璇曚唬鐮佸彲缂栬瘧銆?
-## 杩藉姞锛歵oken 鏈湴鍔犲瘑
+### 7. 断连 / 超时 / 升级
 
-- 鏂板 `SecurePrefs`锛欰ndroid Keystore AES-GCM 鍔犲瘑 `token/localToken/phoneId/server`锛?- 鏃х増鏄庢枃鍊煎湪 App/鍓嶅彴鏈嶅姟鍚姩鏃惰嚜鍔ㄨ縼绉伙紱
-- Keystore 涓嶅彲鐢ㄦ椂閫€鍖栦负鏄庢枃锛屼繚璇?App 浠嶅彲鐢紱
-- 鐪熸満楠岃瘉锛歚shared_prefs/nutbot.xml` 涓洓涓€煎潎涓?`enc:v1:<iv>:<cipher>`锛孉pp 浠嶈兘姝ｅ父鍔犺浇鑱婂ぉ锛堣В瀵嗘垚鍔燂級銆?
-## 杩藉姞锛氶殣绉佷笌鍚屾鐘舵€?
-鎵嬫満璁剧疆椤垫柊澧烇細
+- `PhoneApi.poll` 失败指数退避（最多 30s），不再空转；
+- `latch.await(15s)` 超时，无障碍无响应会报错而不是永久卡死；
+- `BootReceiver` 同时处理 `MY_PACKAGE_REPLACED`，覆盖安装后前台服务自启。
 
-- **鍚屾鐘舵€?*锛氭樉绀哄綋鍓嶆ā寮忥紙peer/client/server锛夈€丠arness銆佽澶囥€佹暟鎹洰褰曘€佹湇鍔″櫒銆佺鐐癸紝骞惰鏄庡啿绐佹寜 HLC 鏈€鍚庡啓鍏ュ悎骞讹紱
-- **闅愮涓庣綉缁?*锛?  - 榛樿鏁版嵁鍙瓨鎵嬫満绉佹湁鐩綍锛?  - 閰嶆ā鍨?鏈嶅姟鍣?娓犻亾鏃跺垎鍒細鍙戝埌瀵瑰簲浣嶇疆锛?  - 鏄庢枃 HTTP 鍡呮帰椋庨櫓銆佸缓璁?HTTPS/Tailscale锛?  - 璇煶褰曢煶涓庣郴缁熻瘑鍒鏄庛€?
+### 8. 服务端单实例与严格端口
+
+- `startHarness` 在 home 写 `n0ts.lock`（PID），同目录第二个实例报 `already_running`；stale lock 自动接管；
+- `n0ts server` 使用 `strictPort`，端口被占用直接报 `port_in_use`，不再静默 +1。
+- 测试 `test/server-hardening.test.js` 覆盖单实例锁、关闭后重启、严格端口。
+
+### 9. 登录/加入/配对限流
+
+- 新增 `src/core/rate-limit.js` 内存限流器（窗口 + 锁定期，可注入时钟）；
+- `/api/login`：30 次/分钟/IP，连续 10 次错误 token 锁 5 分钟；
+- `/join/challenge`：30 次/分钟/IP，超限锁 10 分钟；
+- `/join/complete`：连续 8 次失败锁 10 分钟；
+- `/api/phone/pair`：10 次/分钟/IP，超限锁 10 分钟；
+- 超限返回 429 `rate_limited`；`docs/server.md` 增加 Nginx `limit_req` 示例。
+
+## 待补
+
+- 无（Android 仪器测试已补冒烟）。
+
+## 追加：Android 仪器测试
+
+- `androidTestImplementation`：androidx.test core/runner/ext-junit/espresso；
+- `MainActivitySmokeTest`：`ActivityScenario` 启动主界面，断言根布局存在；
+- 真机 Android 真机 运行 `connectedDebugAndroidTest`：**1 test passed**；
+- CI 增加 `assembleDebugAndroidTest`，保证测试代码可编译。
+
+## 追加：token 本地加密
+
+- 新增 `SecurePrefs`：Android Keystore AES-GCM 加密 `token/localToken/phoneId/server`；
+- 旧版明文值在 App/前台服务启动时自动迁移；
+- Keystore 不可用时退化为明文，保证 App 仍可用；
+- 真机验证：`shared_prefs/nutbot.xml` 中四个值均为 `enc:v1:<iv>:<cipher>`，App 仍能正常加载聊天（解密成功）。
+
+## 追加：隐私与同步状态
+
+手机设置页新增：
+
+- **同步状态**：显示当前模式（peer/client/server）、Harness、设备、数据目录、服务器、端点，并说明冲突按 HLC 最后写入合并；
+- **隐私与网络**：
+  - 默认数据只存手机私有目录；
+  - 配模型/服务器/渠道时分别会发到对应位置；
+  - 明文 HTTP 嗅探风险、建议 HTTPS/Tailscale；
+  - 语音录音与系统识别说明。
 
 
