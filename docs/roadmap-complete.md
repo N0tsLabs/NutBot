@@ -24,7 +24,7 @@
 - [x] `wait_tasks` 等任务到待验收/待决策/终态并返回摘要；
 - [x] 活跃任务上限从 3 提升到 8；
 - [x] 任务汇总：A/B 双 Harness 真实进程演示（`npm run demo:multi`），各自执行 `echo` 后 `wait_tasks` 汇总并逐条 `review_task accept`；
-- [x] 串行模式：`spawn_task({devices, parallel:false})` 只启动第一个，前一个提交验收/卡住后自动启动下一个；
+- [x] 串行模式：`spawn_task({devices, parallel:false})` 只启动第一个，前一个提交验收/卡住后自动启动下一个；重启后按 `serialGroup/serialIndex` 重建队列；
 - [x] 测试：多设备 spawn / 设备注入 / wait_tasks；真机多机待补。
 
 **验收**：一句话让主助理在 A 取数据、B 处理、C 输出；主助理等全部完成后汇总并汇报。

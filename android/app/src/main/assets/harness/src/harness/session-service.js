@@ -169,7 +169,12 @@ export class SessionService {
   /** 一次建一组串行任务：只启动第一个，前一个提交验收/卡住/结束后再启动下一个。 */
   createSerialTasks(inputs = []) {
     const group = randomId('ser', 8);
-    const tasks = inputs.map((input) => this.createTask({ ...input, start: false, serialGroup: group }));
+    const tasks = inputs.map((input, index) => this.createTask({
+      ...input,
+      start: false,
+      serialGroup: group,
+      serialIndex: index,
+    }));
     this.startSerial(group);
     return tasks;
   }
@@ -366,7 +371,7 @@ export class SessionService {
   resumeOnBoot() {
     const interrupted = [];
     for (const task of this.list().tasks) {
-      if (!['running', 'idle'].includes(task.status) || task.archived) continue;
+      if (task.status !== 'running' || task.archived) continue;
       const updated = updateSession(this.core, task.id, {
         status: 'waiting',
         unread: (task.unread || 0) + 1,
@@ -376,7 +381,28 @@ export class SessionService {
       this.emitUpdated(task.id);
       interrupted.push(updated);
     }
+    this.rebuildSerialQueues();
     return interrupted;
+  }
+
+  /** 重启后按 serialGroup/serialIndex 重建串行队列；没有在跑/待审的任务就接上第一棒。 */
+  rebuildSerialQueues() {
+    this.serialQueues.clear();
+    const groups = new Map();
+    for (const task of this.list().tasks) {
+      if (!task.serialGroup) continue;
+      const queue = groups.get(task.serialGroup) || [];
+      queue.push(task);
+      groups.set(task.serialGroup, queue);
+    }
+    for (const [group, tasks] of groups) {
+      tasks.sort((a, b) => (a.serialIndex || 0) - (b.serialIndex || 0));
+      this.serialQueues.set(group, tasks.map((task) => task.id));
+      const blocked = tasks.some((task) => ['running', 'waiting', 'review'].includes(task.status));
+      if (blocked) continue;
+      const next = tasks.find((task) => task.status === 'idle');
+      if (next) this.start(next.id);
+    }
   }
 
   /** 任务要权限 / 要决策时，上报事件并点亮主会话。 */
@@ -505,6 +531,7 @@ export class SessionService {
       this.appendEvent(sid, { type: 'progress', summary: `验收通过：${note || passed}`, consumed: true });
       this.emitUpdated(sid);
       this.notifyPrimary(`《${task.title}》已完成：${note || passed}`);
+      this.advanceSerial(sid);
       return updated;
     }
     if (['rework', 'reject', 'redo'].includes(action)) {

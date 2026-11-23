@@ -17,6 +17,7 @@ import {
   listSessions,
   pendingSessionEvents,
   readSession,
+  updateSession,
 } from '../src/harness/sessions.js';
 import { createGoal, readGoal } from '../src/harness/goal.js';
 import { createLogger } from '../src/core/logger.js';
@@ -382,6 +383,44 @@ test('多设备串行：parallel=false 只跑第一个，提交验收后跑下�
   const second = readSession(core, result.tasks[1].id);
   assert.notEqual(second.status, 'idle');
   assert.ok(second.rounds >= 1);
+});
+
+test('串行队列：重启后不抢跑，验收当前任务后继续下一棒', async () => {
+  const core = stubCore();
+  const result = await core.sessions.main.tools.spawn_task.run({
+    title: '串行恢复',
+    objective: '一台一台做',
+    acceptance: '做完',
+    devices: ['电脑A', '电脑B'],
+    parallel: false,
+  });
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  // 模拟进程重启：第一个被标为 waiting，第二个仍在排队。
+  updateSession(core, result.tasks[0].id, { status: 'waiting', lastLine: '进程重启' });
+  const restarted = new SessionService({
+    core,
+    logger: silent,
+    autoContinue: false,
+    createChat: (sid) => new ChatService({
+      core,
+      sessionId: sid,
+      replyDelayMs: 0,
+      logger: silent,
+      chatFn: async () => ({ text: core.sessionReplies.get(sid) || '收到', toolCalls: [], raw: null }),
+    }),
+  });
+  core.sessions = restarted;
+  restarted.resumeOnBoot();
+  assert.equal(readSession(core, result.tasks[0].id).status, 'waiting');
+  assert.equal(readSession(core, result.tasks[1].id).status, 'idle');
+
+  await restarted.main.tools.review_task.run({
+    id: result.tasks[0].id,
+    decision: 'accept',
+    checks: [{ item: '做完', ok: true, evidence: '重启前完成' }],
+  });
+  await new Promise((resolve) => setTimeout(resolve, 350));
+  assert.notEqual(readSession(core, result.tasks[1].id).status, 'idle');
 });
 
 test('wait_tasks 等任务到待决策状态并返回摘要', async () => {
