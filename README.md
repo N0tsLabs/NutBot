@@ -1,16 +1,19 @@
 <div align="center">
 
-# NutBot
+<h1>NutBot</h1>
 
-**一个 Harness，所有设备。**
+<p><strong>一个 Harness，所有设备。</strong></p>
 
-装在电脑和手机上的个人 AI 助理：配对之后共享同一份人格、记忆和任务；每台设备都能本地执行，也能互相派活。
+<p>装在电脑和手机上的个人 AI 助理：配对之后共享同一份人格、记忆和任务；<br>
+每台设备都能本地执行，也能互相派活。</p>
 
-[![CI](https://github.com/N0tsLabs/NutBot/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/N0tsLabs/NutBot/actions/workflows/ci.yml)
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![Node](https://img.shields.io/badge/node-%3E%3D20.11-339933?logo=node.js&logoColor=white)](package.json)
+<p>
+  <a href="https://github.com/N0tsLabs/NutBot/actions/workflows/ci.yml"><img src="https://github.com/N0tsLabs/NutBot/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License: MIT"></a>
+  <a href="package.json"><img src="https://img.shields.io/badge/node-%3E%3D20.11-339933?logo=node.js&amp;logoColor=white" alt="Node >= 20.11"></a>
+</p>
 
-[文档](docs/) · [快速开始](#快速开始) · [服务端部署](docs/server.md) · [架构](docs/architecture.md)
+<p><a href="docs/">文档</a> · <a href="#快速开始">快速开始</a> · <a href="docs/server.md">服务端部署</a> · <a href="docs/architecture.md">架构</a></p>
 
 </div>
 
