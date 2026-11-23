@@ -55,6 +55,8 @@ export function n0tsPaths(home = resolveHomeDir()) {
     catalog: join(dataDir, 'catalog.json'),
     /** 服务器模式下的离线任务队列（本机状态，不进 op log）。 */
     queue: join(dataDir, 'queue.json'),
+    /** 客户端模式下大脑暂时不可达时的聊天 outbox（本机状态）。 */
+    outbox: join(dataDir, 'outbox.json'),
     blobsDir: join(dataDir, 'blobs'),
     /** 聊天里粘贴/拖入的文件落在这里，模型用普通路径就能读。 */
     uploadsDir: join(dataDir, 'uploads'),
@@ -142,6 +144,9 @@ export function createLocalSettings(options = {}) {
     mode: options.mode || 'peer',
     harnessId: randomId('hs', 10),
     key: randomToken(32),
+    /** 共享密钥的 epoch；轮换一次 +1。旧密钥留在 retiredKeys，只用于换钥端点。 */
+    keyEpoch: 1,
+    retiredKeys: [],
     /** 设备级 X25519 密钥对：公钥进名册，私钥只留在这个文件里（用于中继端到端加密）。 */
     deviceKey: generateDeviceKeys(),
     createdAt: new Date().toISOString(),
@@ -183,10 +188,25 @@ export function normalizeSettings(settings) {
   const merged = {
     ...settings,
     version: HARNESS_FILE_VERSION,
+    keyEpoch: Number(settings.keyEpoch) >= 1 ? Number(settings.keyEpoch) : 1,
+    retiredKeys: Array.isArray(settings.retiredKeys) ? settings.retiredKeys.filter((item) => item?.key) : [],
     network: { port: DEFAULT_PORT, host: '0.0.0.0', advertiseHost: '', ...(settings.network || {}) },
     device: { ...settings.device, name: sanitizeDeviceName(settings.device?.name) },
   };
   return merged;
+}
+
+/** 当前共享密钥的 epoch（旧文件没有这个字段，视为 1）。 */
+export function currentEpoch(settings) {
+  return Number(settings?.keyEpoch) >= 1 ? Number(settings.keyEpoch) : 1;
+}
+
+/** 按 epoch 找共享密钥：当前密钥或仍在历史里的旧密钥。 */
+export function keyForEpoch(settings, epoch) {
+  const wanted = Number(epoch) || 1;
+  if (wanted === currentEpoch(settings)) return settings?.key || '';
+  const found = (settings?.retiredKeys || []).find((item) => Number(item?.epoch) === wanted);
+  return found?.key || '';
 }
 
 export function saveLocalSettings(settings, options = {}) {

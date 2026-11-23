@@ -26,7 +26,7 @@ import { getFeishuRegister, publicFeishuSession, startFeishuRegister, waitFeishu
 import { getQqRegister, publicQqSession, startQqRegister, waitQqReady } from './qq-register.js';
 import { testRecognitionCommand } from './voice/engines.js';
 import { chatCompletion, loadCatalog, maskProvider, mergeProviders, providerKind, testProvider } from './models.js';
-
+import { isOfflineError } from './outbox.js';
 const HANDLED = Symbol('handled');
 const WEB_DIR = resolve(fileURLToPath(new URL('../web', import.meta.url)));
 
@@ -66,6 +66,7 @@ export function createApi(core) {
 
     ['GET', '/api/harness', 'admin', getHarness],
     ['PUT', '/api/harness', 'admin', updateHarness],
+    ['POST', '/api/security/rotate', 'admin', rotateHarnessKey],
 
     ['GET', '/api/config', 'admin', getConfig],
     ['PUT', '/api/config', 'admin', updateConfig],
@@ -75,6 +76,10 @@ export function createApi(core) {
     ['PATCH', '/api/devices/:id', 'admin', updateDevice],
     ['DELETE', '/api/devices/:id', 'admin', removeDevice],
     ['POST', '/api/pair/start', 'admin', startPair],
+    ['POST', '/api/pair/nearby', 'init', nearbyJoin],
+    ['GET', '/api/join-requests', 'admin', listJoinRequests],
+    ['POST', '/api/join-requests/:id/approve', 'admin', approveJoinRequest],
+    ['POST', '/api/join-requests/:id/reject', 'admin', rejectJoinRequest],
 
     ['GET', '/api/tasks', 'admin', listTasks],
     ['POST', '/api/tasks', 'admin', createTask],
@@ -131,6 +136,8 @@ export function createApi(core) {
     ['POST', '/api/sessions/update', 'admin', updateSessionApi],
     ['POST', '/api/sessions/bulk', 'admin', bulkSessionsApi],
     ['POST', '/api/chat/messages', 'admin', chatSend],
+    ['GET', '/api/chat/outbox', 'admin', chatOutbox],
+    ['DELETE', '/api/chat/outbox/:id', 'admin', deleteOutboxItem],
     ['POST', '/api/chat/approve', 'admin', chatApprove],
     ['POST', '/api/chat/stop', 'admin', chatStop],
     ['POST', '/api/chat/clear', 'admin', chatClear],
@@ -380,11 +387,19 @@ function getHarness({ core }) {
       profile: core.state.profile(),
       persona: core.state.persona(),
       endpoint: core.endpoint(),
+      keyEpoch: Number(core.settings.keyEpoch) || 1,
     },
     identity: core.state.identity(),
     proactive: core.state.proactive(),
     device: { ...core.settings.device, endpoint: core.endpoint() },
   };
+}
+
+/** 轮换共享密钥：移除设备或怀疑密钥泄漏后调用。 */
+async function rotateHarnessKey({ core, body }) {
+  assertInitialized(core);
+  const result = await core.rotateKey({ skipPush: Boolean(body?.skipPush) });
+  return { ok: true, ...result };
 }
 
 async function updateHarness({ core, body }) {
@@ -538,6 +553,35 @@ function startPair({ core }) {
     link,
     payload: Buffer.from(JSON.stringify({ endpoint, code: pair.code }), 'utf8').toString('base64url'),
   };
+}
+
+/** 附近设备请求加入：发出请求并等待对方允许（最多 90 秒）。 */
+async function nearbyJoin({ core, body }) {
+  const endpoint = String(body?.endpoint || '').trim();
+  if (!endpoint) throw badRequest('请选择附近的设备或填写地址');
+  const snapshot = await core.requestNearbyJoin({
+    endpoint,
+    deviceName: body?.deviceName,
+    timeoutMs: body?.timeoutMs,
+  });
+  return { ok: true, ...snapshot, uiToken: core.settings.uiToken };
+}
+
+function listJoinRequests({ core }) {
+  assertInitialized(core);
+  return { ok: true, requests: core.listJoinRequests() };
+}
+
+function approveJoinRequest({ core, params }) {
+  assertInitialized(core);
+  const request = core.approveJoinRequest(params.id);
+  return { ok: true, request };
+}
+
+function rejectJoinRequest({ core, params }) {
+  assertInitialized(core);
+  const request = core.rejectJoinRequest(params.id);
+  return { ok: true, request };
 }
 
 /* ------------------------------- 任务 ------------------------------- */
@@ -1454,7 +1498,24 @@ function bulkSessionsApi({ core, body }) {
 
 async function chatSend({ core, body }) {
   assertInitialized(core);
-  if (core.mode === 'client') return proxyChat(core, 'POST', '/api/chat/messages', body || {});
+  if (core.mode === 'client') {
+    try {
+      return await proxyChat(core, 'POST', '/api/chat/messages', body || {});
+    } catch (err) {
+      const payload = body || {};
+      const hasContent = Boolean(String(payload.text || '').trim() || payload.images?.length || payload.files?.length);
+      if (!isOfflineError(err) || !core.outbox || !hasContent) throw err;
+      const item = core.outbox.add(payload);
+      core.events.emit('outbox.updated', { count: core.outbox.count() });
+      return {
+        ok: true,
+        queued: true,
+        outboxId: item.id,
+        queuedAt: item.createdAt,
+        count: core.outbox.count(),
+      };
+    }
+  }
   const sid = String(body?.sid || 'main');
   if (sid !== 'main') {
     if (!core.sessions.get(sid)) throw notFound('会话不存在');
@@ -1469,6 +1530,29 @@ async function chatSend({ core, body }) {
     autoApprove: Boolean(body?.autoApprove),
   });
   return { ok: true, runId: result.runId, message: result.userMessage };
+}
+
+function chatOutbox({ core }) {
+  assertInitialized(core);
+  const items = core.outbox?.list().map((item) => ({
+    id: item.id,
+    sid: item.sid,
+    text: item.text,
+    images: item.images,
+    files: item.files,
+    createdAt: item.createdAt,
+    attempts: item.attempts,
+    lastError: item.lastError || '',
+  })) || [];
+  return { ok: true, count: items.length, items };
+}
+
+function deleteOutboxItem({ core, params }) {
+  assertInitialized(core);
+  if (!core.outbox) throw badRequest('当前不是客户端模式，没有 outbox');
+  const removed = core.outbox.remove(String(params.id || ''));
+  if (removed) core.events.emit('outbox.updated', { count: core.outbox.count() });
+  return { ok: true, removed, count: core.outbox.count() };
 }
 
 function chatStop({ core, body }) {
@@ -2051,6 +2135,7 @@ function events({ core, req, res }) {
     ['chat.event', forward('chat.event')],
     ['state.updated', forward('state.updated')],
     ['schedule.updated', forward('schedule.updated')],
+    ['join.request', forward('join.request')],
   ];
   for (const [event, handler] of subscriptions) core.events.on(event, handler);
 

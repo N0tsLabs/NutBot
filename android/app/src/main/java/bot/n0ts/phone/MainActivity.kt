@@ -81,6 +81,25 @@ class MainActivity : AppCompatActivity() {
         val spoken = result.data?.getStringArrayListExtra(android.speech.RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
         if (!spoken.isNullOrBlank()) chatInputView?.setText(spoken)
     }
+
+    /** 导入公司/自签根证书，替代「信任所有证书」这种全局关校验的做法。 */
+    private val importCaLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri == null) return@registerForActivityResult
+        try {
+            val pem = contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }.orEmpty()
+            if (!pem.contains("BEGIN CERTIFICATE")) {
+                toast("这不是有效的 PEM 证书")
+                return@registerForActivityResult
+            }
+            NodeRuntime.setCustomCa(this, pem)
+            toast("已导入 CA，正在重启内核…")
+            NodeRuntime.stop()
+            Thread { NodeRuntime.startHarness(this) }.start()
+            showSettings()
+        } catch (err: Exception) {
+            toast("导入失败：${err.message}")
+        }
+    }
     private var chatInputView: EditText? = null
     private var voiceIO: VoiceIO? = null
     private var voiceReplyPending = false
@@ -1538,20 +1557,40 @@ class MainActivity : AppCompatActivity() {
             "查看",
             "muted",
         ) { showPrivacyNotice() }
-        val insecure = getSharedPreferences("nutbot", MODE_PRIVATE).getBoolean("insecureTls", false)
+        val customCa = NodeRuntime.customCaFile(this)
         addSetting(
             assistantList,
-            "信任所有证书",
-            "网络被 TLS 拦截时打开（不安全，仅自救用）",
-            if (insecure) "已打开" else "已关闭",
-            if (insecure) "bad" else "muted",
+            "自定义 CA 证书",
+            "网络被 TLS 拦截时，导入公司/自签根证书（PEM）",
+            if (customCa.exists()) "已导入" else "未导入",
+            if (customCa.exists()) "ok" else "muted",
         ) {
-            val next = !insecure
-            getSharedPreferences("nutbot", MODE_PRIVATE).edit().putBoolean("insecureTls", next).apply()
-            toast(if (next) "已打开，重启内核生效" else "已关闭，重启内核生效")
-            NodeRuntime.stop()
-            Thread { NodeRuntime.startHarness(this) }.start()
-            showSettings()
+            if (customCa.exists()) {
+                MaterialAlertDialogBuilder(this)
+                    .setTitle("自定义 CA 证书")
+                    .setMessage("当前已导入。可以重新导入，或删除后只使用系统根证书。")
+                    .setPositiveButton("重新导入") { _, _ ->
+                        importCaLauncher.launch(arrayOf("application/x-pem-file", "application/x-x509-ca-cert", "text/plain", "application/octet-stream"))
+                    }
+                    .setNeutralButton("删除") { _, _ ->
+                        NodeRuntime.clearCustomCa(this)
+                        toast("已删除，正在重启内核…")
+                        NodeRuntime.stop()
+                        Thread { NodeRuntime.startHarness(this) }.start()
+                        showSettings()
+                    }
+                    .setNegativeButton("取消", null)
+                    .show()
+            } else {
+                MaterialAlertDialogBuilder(this)
+                    .setTitle("导入 CA 证书")
+                    .setMessage("选择 .pem / .crt 文件。导入后内核会重启，只增加信任，不关闭 TLS 校验。")
+                    .setPositiveButton("选择文件") { _, _ ->
+                        importCaLauncher.launch(arrayOf("application/x-pem-file", "application/x-x509-ca-cert", "text/plain", "application/octet-stream"))
+                    }
+                    .setNegativeButton("取消", null)
+                    .show()
+            }
         }
         addSetting(
             assistantList,

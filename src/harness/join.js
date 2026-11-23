@@ -108,6 +108,7 @@ export function completeJoin(options) {
     JSON.stringify({
       harnessId: settings.harnessId,
       harnessKey: settings.key,
+      keyEpoch: Number(settings.keyEpoch) >= 1 ? Number(settings.keyEpoch) : 1,
       name: state.profile().name,
       createdAt: settings.createdAt,
     }),
@@ -223,6 +224,7 @@ function normalizeClientDevice(input) {
     name: String(input.name || '未命名设备').slice(0, 64),
     platform: String(input.platform || 'unknown').slice(0, 32),
     endpoint: input.endpoint ? String(input.endpoint).slice(0, 200) : '',
+    publicKey: typeof input.publicKey === 'string' && input.publicKey.length <= 2048 ? input.publicKey : '',
     role: 'device',
     addedAt: new Date().toISOString(),
   };

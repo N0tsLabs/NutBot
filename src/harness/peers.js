@@ -11,12 +11,13 @@
 import { EventEmitter } from 'node:events';
 import { peerRequest, signHeaders } from './pairing.js';
 import { defaultSyncConfig } from './defaults.js';
+import { currentEpoch } from '../core/config.js';
 
 const ONLINE_TTL_MS = 75_000;
 
 export class PeerManager {
   /**
-   * @param {{ settings: any, state: any, memory: any, blobs?: any, logger?: any, syncFilter?: (device: any) => boolean, syncConfig?: any }} options
+   * @param {{ settings: any, state: any, memory: any, blobs?: any, logger?: any, syncFilter?: (device: any) => boolean, syncConfig?: any, onRekeyRequired?: (peer: any, err: any) => Promise<any> }} options
    */
   constructor(options) {
     this.settings = options.settings;
@@ -27,6 +28,8 @@ export class PeerManager {
     this.syncConfig = { ...defaultSyncConfig(), ...(options.syncConfig || {}) };
     /** @param {any} device */
     this.syncFilter = options.syncFilter || (() => true);
+    /** 对端要求换钥时调用（core 实现），返回后本机 settings 已更新。 */
+    this.onRekeyRequired = options.onRekeyRequired || null;
     this.events = new EventEmitter();
 
     /** @type {Map<string, number>} 每个 peer 已拉取到的「对方 seq」 */
@@ -118,13 +121,24 @@ export class PeerManager {
       let pushed = this.pushed.get(peer.id) || 0;
       let rounds = 0;
       let lastResponse = null;
+      let recovered = false;
 
       for (;;) {
         const outgoing = this.memory.since(pushed, this.syncConfig.batchSize);
-        const response = await this.call(peer, '/peer/sync', {
-          body: { since: cursor, ops: outgoing.ops },
-          timeoutMs: this.syncConfig.timeoutMs,
-        });
+        let response;
+        try {
+          response = await this.call(peer, '/peer/sync', {
+            body: { since: cursor, ops: outgoing.ops },
+            timeoutMs: this.syncConfig.timeoutMs,
+          });
+        } catch (err) {
+          if (!recovered && err?.code === 'peer_rekey_required' && this.onRekeyRequired) {
+            recovered = true;
+            await this.onRekeyRequired(peer, err);
+            continue;
+          }
+          throw err;
+        }
         lastResponse = response;
 
         const incoming = Array.isArray(response?.ops) ? response.ops : [];
@@ -172,6 +186,7 @@ export class PeerManager {
       path,
       method: options.method || 'POST',
       body: options.body,
+      epoch: currentEpoch(this.settings),
       timeoutMs: options.timeoutMs || 8000,
     });
   }
@@ -221,7 +236,7 @@ export class PeerManager {
   }
 
   signedGetHeaders(path) {
-    return signHeaders(this.settings.key, this.selfId, 'GET', path, Buffer.alloc(0));
+    return signHeaders(this.settings.key, this.selfId, 'GET', path, Buffer.alloc(0), currentEpoch(this.settings));
   }
 
   /** 聚合各设备的任务列表，用于「看到所有设备在干什么」。 */

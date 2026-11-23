@@ -14,6 +14,7 @@ import { promisify } from 'node:util';
 
 const execFileAsync = promisify(execFile);
 import { randomId } from '../core/ids.js';
+import { currentEpoch } from '../core/config.js';
 import { detectObstacle, isAppAllowed } from './phone-adb.js';
 import { join } from 'node:path';
 import { MAX_ACTIVE_TASKS } from './sessions.js';
@@ -99,6 +100,7 @@ async function execOn(core, target, tool, args, approved = false) {
       endpoint: target.endpoint,
       key: core.settings.key,
       deviceId: core.deviceId,
+      epoch: currentEpoch(core.settings),
       method: 'POST',
       path: '/peer/rpc',
       body: { method: 'POST', path: '/api/device/exec', body: { tool, args, approved } },

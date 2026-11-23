@@ -34,12 +34,16 @@ import { ProactiveService } from './proactive.js';
 import { VoiceService } from './voice.js';
 import { KimiBrowser } from './browser.js';
 import { generateServerCredentials, joinWithPassword, deriveJoinKey } from './join.js';
+import { buildRekey, pushRekeyPackages, recoverKeyFrom, applyRekeyPackage, isRekeyError } from './rekey.js';
+import { ChatOutbox } from './outbox.js';
+import { JoinRequestStore } from './join-request.js';
 import { BlobStore } from '../memory/blobs.js';
 import { MemoryService } from '../memory/service.js';
 import {
   DEFAULT_PORT,
   VERSION,
   createLocalSettings,
+  currentEpoch,
   ensureDirs,
   loadLocalSettings,
   localEndpoint,
@@ -267,16 +271,114 @@ export class HarnessCore {  /**
         name: provisional.device.name,
         platform: provisional.device.platform,
         endpoint: localEndpoint(provisional, this.port),
+        publicKey: provisional.deviceKey.publicKey,
       },
     });
 
     provisional.harnessId = payload.harnessId;
     provisional.key = payload.key;
+    provisional.keyEpoch = Number(payload.keyEpoch) >= 1 ? Number(payload.keyEpoch) : 1;
     provisional.createdAt = payload.createdAt || provisional.createdAt;
     provisional.endpoint = localEndpoint(provisional, this.port);
     this.settings = provisional;
     await this.activate({ bootstrapEndpoint: endpoint, save: true });
     return this.snapshot();
+  }
+
+  /** 本机收到的「请求加入」列表（不含密钥）。 */
+  listJoinRequests() {
+    return this.joinRequests?.list?.() || [];
+  }
+
+  approveJoinRequest(id) {
+    if (!this.joinRequests) throw badRequest('加入请求未启用');
+    const request = this.joinRequests.approve(id, { settings: this.settings, state: this.state });
+    this.audit?.append?.({ actor: 'local', action: 'join.approve', target: request.device.id });
+    this.events.emit('join.request', request);
+    return request;
+  }
+
+  rejectJoinRequest(id) {
+    if (!this.joinRequests) throw badRequest('加入请求未启用');
+    const request = this.joinRequests.reject(id);
+    this.audit?.append?.({ actor: 'local', action: 'join.reject', target: request.device.id });
+    this.events.emit('join.request', request);
+    return request;
+  }
+
+  /**
+   * 向附近设备请求加入：发出请求后轮询等待对方点「允许」。
+   * @param {{ endpoint?: string, deviceName?: string, timeoutMs?: number }} [options]
+   */
+  async requestNearbyJoin(options = {}) {
+    if (this.initialized) throw conflict('这台设备已经属于一个 Harness');
+    const endpoint = String(options.endpoint || '').trim().replace(/\/+$/, '');
+    if (!/^https?:\/\//i.test(endpoint)) throw badRequest('地址需要以 http:// 或 https:// 开头');
+    const provisional = createLocalSettings({ mode: 'peer', port: this.port, deviceName: options.deviceName });
+    provisional.workdir = this.paths.home;
+    provisional.endpoint = localEndpoint(provisional, this.port);
+    const device = {
+      id: provisional.device.id,
+      name: provisional.device.name,
+      platform: provisional.device.platform,
+      endpoint: provisional.endpoint,
+      publicKey: provisional.deviceKey.publicKey,
+    };
+
+    const response = await fetch(`${endpoint}/peer/join-request`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ device }),
+      signal: AbortSignal.timeout(15_000),
+    });
+    const created = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      throw new N0tsError(created?.error?.message || `请求加入失败（HTTP ${response.status}）`, {
+        code: created?.error?.code || 'join_request_failed',
+        status: response.status,
+      });
+    }
+    if (!created?.requestId || !created?.server?.publicKey) {
+      throw new N0tsError('对端没有返回完整的加入响应（可能需要升级）', { code: 'join_request_bad_response' });
+    }
+
+    const deadline = Date.now() + Math.min(120_000, Math.max(10_000, Number(options.timeoutMs) || 90_000));
+    while (Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 1200));
+      const poll = await fetch(
+        `${endpoint}/peer/join-request/${encodeURIComponent(created.requestId)}?deviceId=${encodeURIComponent(device.id)}`,
+        { signal: AbortSignal.timeout(10_000) },
+      ).then(async (res) => ({ ok: res.ok, status: res.status, data: await res.json().catch(() => ({})) }));
+      if (!poll.ok) {
+        throw new N0tsError(poll.data?.error?.message || `请求已失效（HTTP ${poll.status}）`, {
+          code: poll.data?.error?.code || 'join_request_failed',
+          status: poll.status,
+        });
+      }
+      if (poll.data.status === 'rejected') {
+        throw new N0tsError('对方拒绝了加入请求', { code: 'join_request_rejected', status: 403 });
+      }
+      if (poll.data.status !== 'approved') continue;
+
+      const payload = JoinRequestStore.openPayload({
+        payload: poll.data.payload,
+        privateKey: provisional.deviceKey.privateKey,
+        serverPublicKey: created.server.publicKey,
+        harnessName: created.server.name,
+      });
+      provisional.harnessId = payload.harnessId;
+      provisional.key = payload.key;
+      provisional.keyEpoch = Number(payload.keyEpoch) >= 1 ? Number(payload.keyEpoch) : 1;
+      provisional.createdAt = payload.createdAt || provisional.createdAt;
+      this.settings = provisional;
+      await this.activate({ bootstrapEndpoint: endpoint, save: true });
+      this.logger.info('已通过附近请求加入 Harness', { server: created.server.name, harnessId: payload.harnessId });
+      return this.snapshot();
+    }
+    throw new N0tsError('等了 90 秒还没有人允许；请在对方设备的「设备」页点允许，或改用配对码', {
+      code: 'join_request_timeout',
+      status: 408,
+    });
   }
 
   /** 加入服务器（地址 + 密码）。 */
@@ -297,11 +399,13 @@ export class HarnessCore {  /**
         name: provisional.device.name,
         platform: provisional.device.platform,
         endpoint: localEndpoint(provisional, this.port),
+        publicKey: provisional.deviceKey.publicKey,
       },
     });
 
     provisional.harnessId = payload.harnessId;
     provisional.key = payload.harnessKey;
+    provisional.keyEpoch = Number(payload.keyEpoch) >= 1 ? Number(payload.keyEpoch) : 1;
     provisional.createdAt = payload.createdAt || provisional.createdAt;
     provisional.serverUrl = payload.serverUrl;
     provisional.serverToken = payload.token;
@@ -336,6 +440,7 @@ export class HarnessCore {  /**
         name: this.settings.device.name,
         platform: this.settings.device.platform,
         endpoint: this.endpoint(),
+        publicKey: this.settings.deviceKey?.publicKey,
       },
     });
 
@@ -362,6 +467,7 @@ export class HarnessCore {  /**
         endpoint: serverUrl,
         key: payload.harnessKey,
         deviceId: this.settings.device.id,
+        epoch: Number(payload.keyEpoch) >= 1 ? Number(payload.keyEpoch) : 1,
         path: '/peer/sync',
         body: { since: 0, ops: batch },
         timeoutMs: 30_000,
@@ -374,6 +480,7 @@ export class HarnessCore {  /**
       mode: 'client',
       harnessId: payload.harnessId,
       key: payload.harnessKey,
+      keyEpoch: Number(payload.keyEpoch) >= 1 ? Number(payload.keyEpoch) : 1,
       createdAt: payload.createdAt || this.settings.createdAt,
       serverUrl: payload.serverUrl,
       serverToken: payload.token,
@@ -448,6 +555,8 @@ export class HarnessCore {  /**
       this.state.updateProfile({ name: String(options.name).slice(0, 40), createdAt: settings.createdAt });
     }
     this.state.ensure();
+    // 附近设备「请求加入」：先挂起，等本机用户确认后再下发密钥。
+    this.joinRequests = new JoinRequestStore();
 
     // 设备本地执行能力（读写文件、命令），供本机工具和 /api/device/exec 使用。
     this.deviceTools = createDeviceTools({ core: this });
@@ -524,8 +633,14 @@ export class HarnessCore {  /**
       blobs: this.blobs,
       codeStore: this.codeStore,
       nonces: this.nonces,
+      joinRequests: this.joinRequests,
+      onJoinRequest: (request) => this.events.emit('join.request', request),
       linkServer: this.linkServer,
       localFetch: (path, method, body) => this.localFetch(path, method, body),
+      onRekeyApplied: (applied) => {
+        saveLocalSettings(this.settings, { home: this.home });
+        if (applied?.epoch) this.events.emit('key.rotated', { ...applied, recovered: true });
+      },
       logger: this.logger.child('peer'),
     });
 
@@ -537,6 +652,7 @@ export class HarnessCore {  /**
       blobs: this.blobs,
       logger: this.logger.child('sync'),
       syncFilter: mode === 'server' ? () => false : mode === 'client' ? (device) => device.role === 'server' : () => true,
+      onRekeyRequired: (peer) => this.recoverKey(peer),
     });
 
     if (mode === 'server') {
@@ -559,16 +675,26 @@ export class HarnessCore {  /**
     }
 
     if (mode === 'client') {
-      this.serverLink = new ServerLink({
-        settings,
+      this.serverLink = new ServerLink({        settings,
         logger: this.logger.child('link'),
         localFetch: (path, method, body) => this.localFetch(path, method, body),
         onStatus: (connected, error) => this.events.emit('server.status', { connected, error }),
         // 服务器是大脑：它产生的对话事件原样转发给本机 UI。
         onChatEvent: (payload) => this.events.emit('chat.event', payload),
+        onRekey: (payload) => this.applyRemoteRekey(payload),
         // 中继过来的密文在这里解、响应在这里封：服务器全程只看到密文。
         decrypt: (from, envelope) => this.openFrom(from, envelope),
         encrypt: (to, payload) => this.sealFor(to, payload),
+      });
+    }
+
+    if (mode === 'client') {
+      // 大脑不可达时的聊天 outbox：恢复后自动补发，避免用户重打。
+      this.outbox = new ChatOutbox({ file: this.paths.outbox, logger: this.logger.child('outbox') });
+      this.outboxTimer = setInterval(() => void this.flushOutbox(), 15_000);
+      this.outboxTimer.unref?.();
+      this.events.on('server.status', ({ connected }) => {
+        if (connected) void this.flushOutbox();
       });
     }
 
@@ -646,6 +772,7 @@ export class HarnessCore {  /**
         endpoint,
         key: this.settings.key,
         deviceId: this.settings.device.id,
+        epoch: currentEpoch(this.settings),
         path: '/peer/sync',
         body: { since, ops: [] },
         timeoutMs: 20_000,
@@ -734,6 +861,153 @@ export class HarnessCore {  /**
     return decoded?.body ?? decoded;
   }
 
+  /**
+   * 轮换共享密钥：生成新密钥，密封给当前名册里的每台设备。
+   * 旧密钥只保留给 `/peer/rekey`，其它接口从此刻起只认新密钥。
+   */
+  async rotateKey(options = {}) {
+    if (!this.initialized || !this.state) {
+      throw new N0tsError('这台设备还没有属于任何 Harness', { code: 'not_initialized', status: 409 });
+    }
+    if (this.mode === 'client') {
+      throw conflict('客户端不能发起轮换；请在服务器上执行 n0ts rotate');
+    }
+    const devices = this.state.devices();
+    const built = buildRekey({
+      settings: this.settings,
+      devices,
+      selfId: this.deviceId,
+      sealFor: (deviceId, payload) => this.sealFor(deviceId, payload),
+    });
+    const oldKey = this.settings.key;
+    const oldEpoch = currentEpoch(this.settings);
+    const retired = Array.isArray(this.settings.retiredKeys) ? this.settings.retiredKeys.slice() : [];
+    retired.push({ epoch: oldEpoch, key: oldKey });
+    this.settings.retiredKeys = retired.slice(-10);
+    this.settings.key = built.key;
+    this.settings.keyEpoch = built.epoch;
+    this.settings.rekey = {
+      epoch: built.epoch,
+      by: this.deviceId,
+      at: new Date().toISOString(),
+      packages: built.packages,
+    };
+    saveLocalSettings(this.settings, { home: this.home });
+    this.events.emit('key.rotated', { epoch: built.epoch, by: this.deviceId, local: true });
+    this.audit?.append?.({
+      actor: 'local',
+      action: 'security.rotate',
+      target: `epoch:${oldEpoch}->${built.epoch}`,
+      detail: { devices: Object.keys(built.packages).length, skipped: built.skipped.length },
+    });
+
+    let delivered = [];
+    let failed = [];
+    let offline = [];
+    if (this.mode === 'server' && this.linkServer) {
+      // 在线客户端立即换钥；离线客户端下次同步时走 /peer/rekey 恢复。
+      this.linkServer.broadcastEvent('rekey', {
+        epoch: built.epoch,
+        by: this.deviceId,
+        packages: built.packages,
+      });
+      delivered = [...this.linkServer.channels.keys()].filter((id) => built.packages[id]);
+      offline = Object.keys(built.packages).filter((id) => !this.linkServer.channels.has(id));
+    }
+    if (this.mode === 'peer' && !options.skipPush) {
+      /** @type {Record<string, string>} */
+      const endpoints = {};
+      for (const device of devices) if (device.endpoint) endpoints[device.id] = device.endpoint;
+      const pushed = await pushRekeyPackages({
+        oldKey,
+        oldEpoch,
+        deviceId: this.deviceId,
+        packages: built.packages,
+        endpoints,
+      });
+      delivered = pushed.delivered;
+      failed = pushed.failed;
+      offline = pushed.offline;
+    }
+    this.logger.info('共享密钥已轮换', {
+      epoch: built.epoch,
+      devices: Object.keys(built.packages).length,
+      delivered: delivered.length,
+      failed: failed.length,
+      offline: offline.length,
+      skipped: built.skipped.length,
+    });
+    return {
+      ok: true,
+      epoch: built.epoch,
+      devices: Object.keys(built.packages).length,
+      delivered,
+      failed,
+      offline,
+      skipped: built.skipped,
+    };
+  }
+
+  /**
+   * 收到服务器经 /link 推送的换钥事件：只取属于自己的密封包。
+   * @param {{ epoch?: number, by?: string, packages?: Record<string, any> }} payload
+   */
+  applyRemoteRekey(payload) {
+    const pkg = payload?.packages?.[this.deviceId];
+    if (!pkg) return null;
+    const applied = applyRekeyPackage({
+      settings: this.settings,
+      state: this.state,
+      by: String(payload.by || ''),
+      packageEnvelope: pkg,
+      expectedEpoch: payload.epoch,
+    });
+    if (payload.packages && typeof payload.packages === 'object') {
+      this.settings.rekey = {
+        epoch: applied.epoch,
+        by: applied.by,
+        at: new Date().toISOString(),
+        packages: payload.packages,
+      };
+    }
+    saveLocalSettings(this.settings, { home: this.home });
+    this.events.emit('key.rotated', { ...applied, recovered: true });
+    this.logger.info('已应用服务器下发的共享密钥', { epoch: applied.epoch });
+    return applied;
+  }
+
+  /**
+   * 对端说我们密钥过期：用旧密钥向它（或任意有地址的设备）换回新密钥。
+   * @param {{ id: string, endpoint?: string, name?: string }} peer
+   */
+  async recoverKey(peer) {
+    const candidates = [];
+    if (peer?.endpoint) candidates.push({ id: peer.id, endpoint: peer.endpoint, name: peer.name });
+    for (const device of this.state?.devices?.() || []) {
+      if (!device.endpoint || device.id === this.deviceId) continue;
+      if (!candidates.some((item) => item.id === device.id)) candidates.push(device);
+    }
+    let lastError = null;
+    for (const candidate of candidates) {
+      try {
+        const applied = await recoverKeyFrom({
+          settings: this.settings,
+          state: this.state,
+          deviceId: candidate.id,
+          endpoint: candidate.endpoint,
+        });
+        saveLocalSettings(this.settings, { home: this.home });
+        this.events.emit('key.rotated', { ...applied, recovered: true });
+        this.logger.info('共享密钥已更新', { epoch: applied.epoch, by: applied.by });
+        return applied;
+      } catch (err) {
+        lastError = err;
+      }
+    }
+    throw lastError || new N0tsError('没有可用的设备来更新密钥，请重新配对', { code: 'rekey_no_peer', status: 503 });
+  }
+
+
   /** 跨设备调用：服务器直接路由，客户端经服务器转发。内容默认端到端加密。 */
   async rpc(target, method = 'GET', path = '/api/health', body) {
     // 自己与服务器本身都是「参与方」，不需要绕道加密；只有 A→B 这种中继才加密。
@@ -749,17 +1023,89 @@ export class HarnessCore {  /**
       return sealed ? this.openRpcResponse(target, result) : result;
     }
     if (this.mode === 'client') {
-      const data = await peerRequest({
+      const send = () => peerRequest({
         endpoint: this.settings.serverUrl,
         key: this.settings.key,
         deviceId: this.settings.device.id,
+        epoch: currentEpoch(this.settings),
         path: '/peer/rpc',
         body: sealed ? { target, enc: sealed, from: this.deviceId } : { target, method, path, body },
         timeoutMs: 25_000,
       });
+      let data;
+      try {
+        data = await send();
+      } catch (err) {
+        if (!isRekeyError(err)) throw err;
+        await this.recoverKey({ id: this.settings.serverId, endpoint: this.settings.serverUrl, name: this.settings.serverName });
+        data = await send();
+      }
       return sealed ? this.openRpcResponse(target, data) : data;
     }
     throw new N0tsError('当前是局域网直连模式，不支持中继调用', { code: 'rpc_unsupported', status: 400 });
+  }
+
+  /**
+   * 客户端 outbox：能连上服务器时把排队的消息逐条补发。
+   * 附件先按内容哈希推到服务器，保证服务器渲染图片/文件时找得到。
+   */
+  async flushOutbox() {
+    if (!this.outbox || this.mode !== 'client' || this.outboxFlushing) return { sent: 0 };
+    if (!this.brainReachable) return { sent: 0 };
+    this.outboxFlushing = true;
+    let sent = 0;
+    try {
+      for (const item of this.outbox.list()) {
+        try {
+          for (const sha of item.images || []) await this.ensureServerBlob(sha);
+          for (const file of item.files || []) await this.ensureServerBlob(file.sha);
+          await this.rpc(this.settings.serverId, 'POST', '/api/chat/messages', {
+            sid: item.sid,
+            text: item.text,
+            images: item.images,
+            files: item.files,
+            autoApprove: item.autoApprove,
+          });
+          this.outbox.remove(item.id);
+          sent += 1;
+        } catch (err) {
+          this.outbox.markAttempt(item.id, err.message);
+          this.logger.warn?.('outbox 补发失败', { id: item.id, error: err.message });
+          if (!this.brainReachable) break;
+        }
+      }
+    } finally {
+      this.outboxFlushing = false;
+    }
+    if (sent) {
+      this.logger.info('outbox 已补发', { sent });
+      this.events.emit('outbox.updated', { count: this.outbox.count(), sent });
+    }
+    return { sent };
+  }
+
+  /** 把本机附件推到服务器（内容寻址，重复推送无害）。 */
+  async ensureServerBlob(sha) {
+    if (!sha || !this.blobs?.has?.(sha)) return false;
+    const buffer = this.blobs.read(sha);
+    const send = () => peerRequest({
+      endpoint: this.settings.serverUrl,
+      key: this.settings.key,
+      deviceId: this.settings.device.id,
+      epoch: currentEpoch(this.settings),
+      method: 'POST',
+      path: '/peer/blob',
+      raw: buffer,
+      timeoutMs: 30_000,
+    });
+    try {
+      await send();
+    } catch (err) {
+      if (!isRekeyError(err)) throw err;
+      await this.recoverKey({ id: this.settings.serverId, endpoint: this.settings.serverUrl, name: this.settings.serverName });
+      await send();
+    }
+    return true;
   }
 
   /**
@@ -842,6 +1188,7 @@ export class HarnessCore {  /**
           endpoint: this.settings.serverUrl,
           key: this.settings.key,
           deviceId: this.settings.device.id,
+          epoch: currentEpoch(this.settings),
           path: '/peer/cluster',
           method: 'GET',
           timeoutMs: 4000,
@@ -910,6 +1257,7 @@ export class HarnessCore {  /**
         name: profile.name,
         createdAt: profile.createdAt,
         persona: this.state.persona(),
+        keyEpoch: Number(this.settings.keyEpoch) || 1,
       },
       identity: this.state.identity(),
       proactive: this.state.proactive(),

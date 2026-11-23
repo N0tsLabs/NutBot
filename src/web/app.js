@@ -306,6 +306,7 @@ const state = {
   devices: [],
   tasks: [],
   skills: [],
+  joinRequests: [],
   tasksLoading: false,
   memoryQuery: '',
   modelQuery: '',
@@ -331,6 +332,7 @@ const state = {
     lastRun: null,
     quickModels: null,
     hasMore: false,
+    outboxCount: 0,
   },
   voice: { ptt: false, hotkey: 'Ctrl+Shift+Space' },
   update: { status: 'idle' },
@@ -781,10 +783,34 @@ function showApp() {
 }
 
 async function refreshAll() {
-  await Promise.allSettled([refreshDevices(), refreshTasks(), refreshSkills(), refreshOnlineDevices()]);
+  await Promise.allSettled([refreshDevices(), refreshTasks(), refreshSkills(), refreshOnlineDevices(), refreshOutbox(), refreshJoinRequests()]);
   renderChrome();
   clearInterval(state.onlineTimer);
   state.onlineTimer = setInterval(refreshOnlineDevices, 20_000);
+  clearInterval(state.outboxTimer);
+  state.outboxTimer = setInterval(refreshOutbox, 15_000);
+}
+
+/** 附近设备发来的「请求加入」，等本机用户允许。 */
+async function refreshJoinRequests() {
+  try {
+    const data = await api('/api/join-requests');
+    state.joinRequests = data.requests || [];
+  } catch {
+    /* 旧版本/客户端模式没有这个接口 */
+  }
+}
+
+/** 客户端模式下，服务器离线时排队的消息数。 */
+async function refreshOutbox() {
+  if (state.bootstrap?.mode !== 'client') return;
+  try {
+    const data = await api('/api/chat/outbox');
+    state.chat.outboxCount = data.count || 0;
+    updateChatChrome();
+  } catch {
+    /* 网络不好时保留上一次的数字 */
+  }
 }
 
 async function refreshDevices() {
@@ -909,6 +935,12 @@ function connectEvents() {
   });
   source.addEventListener('schedule.updated', () => {
     if (state.route === 'automation') render({ silent: true });
+  });
+  source.addEventListener('join.request', () => {
+    refreshJoinRequests().then(() => {
+      if (state.route === 'devices') render({ silent: true });
+      toast('有设备请求加入，去「设备」页确认');
+    }).catch(() => {});
   });
   source.addEventListener('chat.event', (event) => {
     const payload = JSON.parse(event.data);
@@ -1523,7 +1555,11 @@ function updateChatChrome() {
   if (stop) stop.classList.toggle('hidden', !state.chat.pending);
   if (send) send.disabled = state.chat.pending;
   if (clear) clear.disabled = state.chat.pending || !state.chat.messages.length;
-  if (status) status.textContent = state.chat.pending ? '正在思考…' : '';
+  if (status) status.textContent = state.chat.pending
+    ? '正在思考…'
+    : state.chat.outboxCount
+      ? `服务器暂时不可达，${state.chat.outboxCount} 条消息待发送`
+      : '';
   updateGoalBar();
   updateChatMeta();
 }
@@ -2250,6 +2286,15 @@ async function sendChat() {
     state.chat.pendingImages = [];
     state.chat.pendingFiles = [];
     renderPendingImages();
+    if (result.queued) {
+      state.chat.pending = false;
+      state.chat.runId = null;
+      state.chat.outboxCount = result.count || 1;
+      updateChatChrome();
+      renderChatList();
+      toast('服务器暂时不可达，消息已排队，恢复后自动发送');
+      return;
+    }
     state.chat.runId = result.runId;
     await refreshChat();
   } catch (err) {
@@ -3361,6 +3406,92 @@ const views = {
       ),
       h(
         'div',
+        { class: 'card', style: 'margin-bottom:14px' },
+        h(
+          'div',
+          { class: 'row', style: 'justify-content:space-between;align-items:flex-start' },
+          h(
+            'div',
+            {},
+            h('strong', {}, '共享密钥'),
+            h('div', { class: 'muted small', style: 'margin-top:4px' },
+              `当前 epoch：${state.bootstrap?.harness?.keyEpoch || 1}。移除设备或怀疑密钥泄漏后轮换一次；在线设备会自动换钥，离线设备下次上线自动恢复。`),
+          ),
+          h('button', {
+            class: 'sm danger',
+            onclick: async () => {
+              if (state.bootstrap?.mode === 'client') return toast('请在服务器上轮换共享密钥', true);
+              const ok = await confirmDialog({
+                title: '轮换共享密钥',
+                message: '所有设备会切换到新的共享密钥。',
+                detail: '旧密钥立即失效；还没有设备公钥的旧版本设备需要重新配对。',
+                confirmText: '轮换',
+                danger: true,
+              });
+              if (!ok) return;
+              try {
+                const result = await api('/api/security/rotate', { method: 'POST', body: {} });
+                toast(`已轮换到 epoch ${result.epoch}；在线 ${result.delivered?.length || 0} 台`);
+                await refreshDevices();
+                render();
+              } catch (err) {
+                toast(err.message, true);
+              }
+            },
+          }, '轮换密钥'),
+        ),
+      ),
+      (state.joinRequests || []).some((request) => request.status === 'pending')
+        ? h(
+            'div',
+            { class: 'card', style: 'margin-bottom:14px' },
+            h('strong', {}, '请求加入的设备'),
+            h('div', { class: 'muted small', style: 'margin:4px 0 10px' }, '同一局域网的新设备想加入这个 Harness。确认设备名后再允许；允许后它会拿到全部共享状态。'),
+            ...(state.joinRequests || []).filter((request) => request.status === 'pending').map((request) =>
+              h(
+                'div',
+                { class: 'row', style: 'justify-content:space-between;gap:10px;margin-top:8px;align-items:center' },
+                h('div', {},
+                  h('strong', {}, request.device?.name || request.device?.id || '未知设备'),
+                  h('div', { class: 'muted small' }, `${request.device?.platform || 'unknown'} · ${request.ip || request.device?.endpoint || ''}`),
+                ),
+                h(
+                  'div',
+                  { class: 'row', style: 'gap:8px' },
+                  h('button', {
+                    class: 'sm primary',
+                    onclick: async () => {
+                      try {
+                        await api(`/api/join-requests/${encodeURIComponent(request.id)}/approve`, { method: 'POST', body: {} });
+                        toast(`已允许「${request.device?.name || '设备'}」加入`);
+                        await refreshJoinRequests();
+                        await refreshDevices();
+                        render();
+                      } catch (err) {
+                        toast(err.message, true);
+                      }
+                    },
+                  }, '允许'),
+                  h('button', {
+                    class: 'sm',
+                    onclick: async () => {
+                      try {
+                        await api(`/api/join-requests/${encodeURIComponent(request.id)}/reject`, { method: 'POST', body: {} });
+                        toast('已拒绝');
+                        await refreshJoinRequests();
+                        render();
+                      } catch (err) {
+                        toast(err.message, true);
+                      }
+                    },
+                  }, '拒绝'),
+                ),
+              ),
+            ),
+          )
+        : null,
+      h(
+        'div',
         { class: 'grid cards' },
         state.devices.map((device) =>
           h(
@@ -4445,6 +4576,59 @@ async function openTask(id, deviceId, remote) {
       ...(task.prompt ? [h('dt', {}, '提示'), h('dd', { class: 'muted small' }, truncate(task.prompt, 400))] : []),
     ),
     h('div', { class: 'field' }, h('span', {}, '输出'), output),
+    ...(Array.isArray(task.blobs) && task.blobs.length
+      ? [h('div', { class: 'field' },
+          h('span', {}, `产物（${task.blobs.length}）`),
+          h('div', { style: 'display:flex;flex-wrap:wrap;gap:10px;align-items:flex-start' },
+            ...task.blobs.map((blob) => {
+              const safeName = String(blob.name || 'artifact');
+              const src = `/api/blobs/${blob.sha}?token=${encodeURIComponent(state.token)}`;
+              if (/\.(png|jpe?g|gif|webp)$/i.test(safeName)) {
+                return h('div', {},
+                  h('img', {
+                    src,
+                    alt: safeName,
+                    loading: 'lazy',
+                    title: '点击查看大图',
+                    style: 'max-height:200px;max-width:280px;width:auto;border-radius:8px;cursor:zoom-in',
+                    onclick: () => openImageViewer(src, safeName),
+                  }),
+                  h('div', { class: 'muted small', style: 'margin-top:4px' }, safeName),
+                );
+              }
+              return h('div', { class: 'row', style: 'gap:6px;flex-wrap:wrap' },
+                h('a', {
+                  class: 'chat-file-item',
+                  href: src,
+                  download: safeName,
+                  title: `下载 ${safeName}`,
+                },
+                  h('span', { class: 'chat-file-icon' }, '📎'),
+                  h('span', { class: 'chat-file-name' }, safeName),
+                  h('span', { class: 'muted small' }, `${Math.max(1, Math.round((Number(blob.size) || 0) / 1024))} KB`),
+                ),
+                /\.(txt|md|json|jsonl|log|diff|patch|csv|xml|ya?ml|js|mjs|cjs|ts|tsx|py|html|css|sh|ps1)$/i.test(safeName)
+                  ? h('button', {
+                      class: 'sm ghost',
+                      onclick: async () => {
+                        try {
+                          const text = await fetch(src).then((response) => response.text());
+                          openModal(h('div', {},
+                            h('div', { class: 'modal-head' }, h('h3', {}, safeName)),
+                            h('div', { class: 'modal-body' }, h('pre', { class: 'log', style: 'max-height:65vh' }, text.slice(0, 200_000))),
+                            h('div', { class: 'modal-foot' }, h('button', { class: 'ghost', onclick: closeModal }, '关闭')),
+                          ));
+                        } catch (err) {
+                          toast(err.message, true);
+                        }
+                      },
+                    }, '预览')
+                  : null,
+              );
+            }),
+          ),
+        )]
+      : []),
     h('div', { class: 'field' }, h('span', {}, '事件'), h('div', { class: 'task-events mono' },
       (task.events || []).slice(-20).map((event) => {
         const offset = Math.max(0, Math.round((Date.parse(event.at) - Date.parse(task.createdAt)) / 1000));
@@ -5164,8 +5348,13 @@ function wizardBody(id) {
         h('span', {}, '附近的设备（自动发现）'),
         h('div', { id: 'wizard-nearby', class: 'nearby-list' }, h('div', { class: 'muted small' }, '正在搜索同一局域网的设备…')),
       ),
-      h('div', { class: 'field' }, h('span', {}, '或者手动填写地址'), endpoint),
-      h('div', { class: 'hint-box' }, '需要另一台电脑已经创建好 Harness，并打开了「配对一台新电脑」生成配对码。'),
+      h('div', { class: 'field' },
+        h('span', {}, '或者手动填写地址'),
+        h('div', { class: 'row', style: 'gap:8px' }, endpoint,
+          h('button', { class: 'ghost', onclick: () => requestNearbyJoin(wizard.data.join.endpoint) }, '请求加入'),
+        ),
+      ),
+      h('div', { class: 'hint-box' }, '「请求加入」不需要配对码：对方设备会在「设备」页弹出确认，点允许即可。也可以用配对码加入。'),
     ];
   }
 
@@ -5340,8 +5529,26 @@ function confirmStep() {
   return h('div', { class: 'wizard-summary' }, rows.map(([label, value]) => h('div', {}, h('span', {}, label), h('span', {}, value))));
 }
 
-async function startDiscoverPolling() {
-  const box = () => $('#wizard-nearby');
+/** 附近设备免配对码加入：发出请求后等对方点允许。 */
+async function requestNearbyJoin(endpoint) {
+  const target = String(endpoint || '').trim();
+  if (!/^https?:\/\//i.test(target)) return toast('先选择附近的设备，或填写地址', true);
+  toast('已发出请求，请在另一台电脑的「设备」页点允许');
+  try {
+    const result = await apiPublic('/api/pair/nearby', {
+      method: 'POST',
+      body: { endpoint: target, deviceName: wizard.data.deviceName.trim() },
+    });
+    clearInterval(wizard.timer);
+    storeToken(result.uiToken);
+    toast('已加入');
+    await boot();
+  } catch (err) {
+    toast(err.message, true);
+  }
+}
+
+async function startDiscoverPolling() {  const box = () => $('#wizard-nearby');
   const refresh = async () => {
     const target = box();
     if (!target) return;
@@ -5367,6 +5574,10 @@ async function startDiscoverPolling() {
                 renderWizard();
               },
             }, '选择'),
+            h('button', {
+              class: 'sm primary',
+              onclick: () => requestNearbyJoin(device.endpoint),
+            }, '请求加入'),
           ),
         ),
       );

@@ -241,8 +241,26 @@ const commands = {
   },
 
   async devices(args) {
-    const { values } = parse(args, { ...adminArgs(), json: { type: 'boolean' } });
+    const { values, positionals } = parse(
+      args,
+      { ...adminArgs(), json: { type: 'boolean' }, rotate: { type: 'boolean' } },
+      { allowPositionals: true },
+    );
     const client = await localClient(values);
+    const [sub, id] = positionals;
+    if (sub === 'rm' || sub === 'remove' || sub === 'del') {
+      if (!id) throw new N0tsError('用法：n0ts devices rm <设备ID> [--rotate]');
+      await client.call(`/api/devices/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      let rotated = null;
+      if (values.rotate) {
+        rotated = await client.call('/api/security/rotate', { method: 'POST', body: {} });
+      }
+      if (values.json) return printJson({ ok: true, removed: id, rotated });
+      console.log(`\n  ${c.green('✓')} 已移除设备 ${id}`);
+      if (rotated) console.log(`  ${c.green('✓')} 已轮换共享密钥，新 epoch：${rotated.epoch}\n`);
+      else console.log(`  ${c.yellow('提示')}：如果怀疑密钥泄漏，建议加 --rotate 轮换共享密钥。\n`);
+      return;
+    }
     const { devices } = await client.call('/api/devices');
     if (values.json) return printJson(devices);
     if (!devices.length) return console.log(`\n  ${c.dim('还没有设备')}\n`);
@@ -486,8 +504,31 @@ const commands = {
     console.log(`  原设备 ID 会一起恢复；同一 Harness 里不要同时运行两份相同设备 ID。`);
   },
 
-  async doctor(args) {
-    const { values } = parse(args, { home: { type: 'string' }, json: { type: 'boolean' } });
+  async rotate(args) {
+    const { values } = parse(args, {
+      ...adminArgs(),
+      json: { type: 'boolean' },
+      'skip-push': { type: 'boolean' },
+    });
+    const client = await localClient(values);
+    const result = await client.call('/api/security/rotate', {
+      method: 'POST',
+      body: { skipPush: Boolean(values['skip-push']) },
+    });
+    if (values.json) return printJson(result);
+    console.log(`\n  ${c.green('✓')} 已轮换共享密钥，新 epoch：${result.epoch}`);
+    console.log(`  ${c.dim('已通知在线设备：')}${result.delivered?.length || 0}  ${c.dim('失败：')}${result.failed?.length || 0}  ${c.dim('离线：')}${result.offline?.length || 0}`);
+    if (result.skipped?.length) {
+      console.log(`  ${c.yellow('注意')}：${result.skipped.length} 台设备没有设备公钥，需要重新配对：${result.skipped.map((item) => item.name).join('、')}`);
+    }
+    if (result.failed?.length || result.offline?.length) {
+      console.log(`  ${c.yellow('提示')}：离线/失败的设备下次上线会自动换钥；如果它们版本过旧，请重新配对。\n`);
+    } else {
+      console.log('');
+    }
+  },
+
+  async doctor(args) {    const { values } = parse(args, { home: { type: 'string' }, json: { type: 'boolean' } });
     const home = resolveHomeDir(values.home ? { N0TS_HOME: values.home } : process.env);
     const paths = n0tsPaths(home);
     const checks = [];
@@ -723,6 +764,8 @@ function printHelp() {
     tasks / show <id>           查看任务
     approve <id>                批准等待确认的任务
     devices                     设备列表
+    devices rm <id> [--rotate]  移除设备（可同时轮换共享密钥）
+    rotate                      轮换共享密钥（移除设备/怀疑泄漏后使用）
     export --out <目录>         备份整个 Harness（含密钥，可迁移）
     import --from <目录>        从备份恢复/迁移
 

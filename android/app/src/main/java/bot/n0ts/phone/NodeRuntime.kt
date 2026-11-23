@@ -126,10 +126,25 @@ object NodeRuntime {
         for (name in children) copyTree(context, "$assetDir/$name", File(target, name))
     }
 
-    /** 把系统 CA 拼成一个 PEM 包：内嵌 Node 用 Termux 的 OpenSSL，默认证书路径在手机上不存在。 */
+    /** 用户导入的根证书（PEM）；没有就只用系统 CA。 */
+    fun customCaFile(context: Context): File = File(root(context), "home/custom-ca.pem")
+
+    fun setCustomCa(context: Context, pem: String) {
+        val file = customCaFile(context)
+        file.parentFile?.mkdirs()
+        file.writeText(pem)
+        // 删掉旧 bundle，下次启动重新拼系统 CA + 自定义 CA。
+        File(root(context), "home/ca-bundle.pem").delete()
+    }
+
+    fun clearCustomCa(context: Context) {
+        customCaFile(context).delete()
+        File(root(context), "home/ca-bundle.pem").delete()
+    }
+
+    /** 把系统 CA + 用户导入的 CA 拼成一个 PEM 包：内嵌 Node 用 Termux 的 OpenSSL，默认证书路径在手机上不存在。 */
     private fun ensureCaBundle(context: Context): File {
         val target = File(root(context), "home/ca-bundle.pem")
-        if (target.exists() && target.length() > 1024) return target
         val out = StringBuilder()
         val dirs = listOf(
             File("/system/etc/security/cacerts"),
@@ -143,6 +158,13 @@ object NodeRuntime {
                     val text = file.readText()
                     if (text.contains("BEGIN CERTIFICATE")) out.append(text.trimEnd()).append('\n')
                 }
+            }
+        }
+        val custom = customCaFile(context)
+        if (custom.exists()) {
+            runCatching {
+                val text = custom.readText()
+                if (text.contains("BEGIN CERTIFICATE")) out.append(text.trimEnd()).append('\n')
             }
         }
         target.writeText(out.toString())
@@ -194,11 +216,10 @@ object NodeRuntime {
             "N0TS_HOME" to home.absolutePath,
             "N0TS_PORT" to "17890",
             "N0TS_HOST" to if (context.getSharedPreferences("nutbot", Context.MODE_PRIVATE).getBoolean("lanAccess", false)) "0.0.0.0" else "127.0.0.1",
-            // 某些网络会做 TLS 拦截，Node 自带根证书不认；用户在设置里显式允许时才关闭校验
-            // 内嵌 Node 用 Termux 的 OpenSSL，自带证书路径在手机上不存在，指到系统 CA 包
+            // 内嵌 Node 用 Termux 的 OpenSSL，自带证书路径在手机上不存在，指到系统 CA 包；
+            // 不在代码里关闭 TLS 校验，需要信任内网自签证书时由用户导入自定义 CA。
             "SSL_CERT_FILE" to ensureCaBundle(context).absolutePath,
             "NODE_EXTRA_CA_CERTS" to ensureCaBundle(context).absolutePath,
-            "NODE_TLS_REJECT_UNAUTHORIZED" to if (context.getSharedPreferences("nutbot", Context.MODE_PRIVATE).getBoolean("insecureTls", false)) "0" else "1",
             "NODE_OPTIONS" to "--no-warnings --dns-result-order=ipv4first",
         )
         val builder = ProcessBuilder(node.absolutePath, entry.absolutePath)

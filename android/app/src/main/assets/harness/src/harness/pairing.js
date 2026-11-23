@@ -29,6 +29,7 @@ import {
 } from 'node:crypto';
 import { N0tsError, badRequest, unauthorized } from '../core/errors.js';
 import { randomPairCode } from '../core/ids.js';
+import { currentEpoch } from '../core/config.js';
 
 const PAIR_INFO = 'n0ts-pair-v1';
 const SIGN_PREFIX = 'n0ts-peer-v1';
@@ -125,7 +126,7 @@ export function canonicalRequest(deviceId, timestamp, nonce, method, path, bodyB
   return [SIGN_PREFIX, deviceId, String(timestamp), nonce, String(method).toUpperCase(), path, bodyHash].join('\n');
 }
 
-export function signHeaders(key, deviceId, method, path, bodyBuffer) {
+export function signHeaders(key, deviceId, method, path, bodyBuffer, epoch = 1) {
   const timestamp = Date.now();
   const nonce = randomBytes(12).toString('base64url');
   const signature = createHmac('sha256', key)
@@ -135,6 +136,7 @@ export function signHeaders(key, deviceId, method, path, bodyBuffer) {
     'x-n0ts-device': deviceId,
     'x-n0ts-ts': String(timestamp),
     'x-n0ts-nonce': nonce,
+    'x-n0ts-epoch': String(Number(epoch) || 1),
     'x-n0ts-sig': signature,
   };
 }
@@ -197,8 +199,8 @@ function derivePairKey(sharedSecret, code) {
 
 /**
  * 新设备发起配对。
- * @param {{ endpoint: string, code: string, device: { id: string, name: string, platform?: string, endpoint?: string }, fetchImpl?: typeof fetch, timeoutMs?: number }} options
- * @returns {Promise<{ harnessId: string, name: string, key: string, createdAt: string }>}
+ * @param {{ endpoint: string, code: string, device: { id: string, name: string, platform?: string, endpoint?: string, publicKey?: string }, fetchImpl?: typeof fetch, timeoutMs?: number }} options
+ * @returns {Promise<{ harnessId: string, name: string, key: string, keyEpoch?: number, createdAt: string }>}
  */
 export async function joinHarness(options) {
   const endpoint = normalizeEndpoint(options.endpoint);
@@ -276,6 +278,7 @@ export function acceptPair(options) {
     harnessId: settings.harnessId,
     name: state.profile().name,
     key: settings.key,
+    keyEpoch: currentEpoch(settings),
     createdAt: settings.createdAt,
   });
   const iv = randomBytes(12);
@@ -302,6 +305,7 @@ export function normalizeDevice(input) {
     name: String(input.name || '未命名设备').slice(0, 64),
     platform: String(input.platform || 'unknown').slice(0, 32),
     endpoint: input.endpoint ? normalizeEndpoint(input.endpoint) : '',
+    publicKey: typeof input.publicKey === 'string' && input.publicKey.length <= 2048 ? input.publicKey : '',
     addedAt: new Date().toISOString(),
   };
 }
@@ -315,7 +319,7 @@ export function normalizeEndpoint(endpoint) {
 /* --------------------------- 已签名 HTTP 客户端 --------------------------- */
 
 /**
- * @param {{ endpoint: string, key: string, deviceId: string, path: string, method?: string, body?: any, timeoutMs?: number, fetchImpl?: typeof fetch, raw?: any }} options
+ * @param {{ endpoint: string, key: string, deviceId: string, path: string, method?: string, body?: any, timeoutMs?: number, fetchImpl?: typeof fetch, raw?: any, epoch?: number }} options
  */
 export async function peerRequest(options) {
   const method = (options.method || 'POST').toUpperCase();
@@ -329,7 +333,7 @@ export async function peerRequest(options) {
         ? Buffer.alloc(0)
         : Buffer.from(JSON.stringify(options.body));
 
-  const headers = signHeaders(options.key, options.deviceId, method, options.path, bodyBuffer);
+  const headers = signHeaders(options.key, options.deviceId, method, options.path, bodyBuffer, options.epoch);
   headers['content-type'] = 'application/json';
   headers.accept = 'application/json';
 

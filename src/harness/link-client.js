@@ -18,6 +18,7 @@ export class ServerLink {
    *   decrypt?: (from: string, envelope: any) => any,
    *   encrypt?: (to: string, payload: any) => any,
    *   onChatEvent?: (payload: any) => void,
+ *   onRekey?: (payload: any) => void,
    * }} options
    */
   constructor(options) {
@@ -26,6 +27,7 @@ export class ServerLink {
     this.localFetch = options.localFetch;
     this.onStatus = options.onStatus;
     this.onChatEvent = options.onChatEvent || null;
+    this.onRekey = options.onRekey || null;
     this.decrypt = options.decrypt || null;
     this.encrypt = options.encrypt || null;
     this.stopped = true;
@@ -128,6 +130,13 @@ export class ServerLink {
             this.onChatEvent?.(event.data);
           } catch (err) {
             this.logger?.warn?.('转发对话事件失败', { error: err.message });
+          }
+        }
+        if (event.event === 'rekey') {
+          try {
+            this.onRekey?.(event.data);
+          } catch (err) {
+            this.logger?.warn?.('应用服务器密钥轮换失败', { error: err.message });
           }
         }
         if (event.event === 'hello') this.logger?.debug?.('通道就绪', event.data);
