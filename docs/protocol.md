@@ -7,7 +7,7 @@
 | 范围 | 方式 |
 |---|---|
 | `/api/*` | `Authorization: Bearer <uiToken>`，token 在软件目录（服务端为服务端目录）的 `harness.json` |
-| `/peer/hello`、`/peer/pair`、`/peer/join-request` | 公开（pair 需一次性配对码；join-request 需本机用户允许） |
+| `/peer/hello`、`/peer/pair`、`/join/*` | 公开（pair 为旧版一次性配对码；`/join/*` 需加入密码） |
 | `/peer/*` 其它 | HMAC-SHA256 签名 |
 
 SSE 可以用 `?token=`（浏览器 EventSource 不能设 Header）。
@@ -73,29 +73,20 @@ n0ts-peer-v1
 { "ok": true, "harnessId": "hs_x", "deviceId": "dev_x", "name": "工作站", "version": "0.0.1", "time": "..." }
 ```
 
-### `POST /peer/join-request`（公开，需用户允许）
+### `POST /join/challenge`、`POST /join/complete`（公开，加入密码）
 
-```json
-{
-  "device": {
-    "id": "dev_b", "name": "笔记本", "platform": "win32",
-    "endpoint": "http://192.168.1.20:17890", "publicKey": "<X25519 SPKI DER, base64>"
-  }
-}
-```
-
-响应返回 `requestId` 和服务器公钥。B 轮询：
+服务器和局域网 peer 共用同一套密码加入流程：
 
 ```
-GET /peer/join-request/<requestId>?deviceId=dev_b
+GET  /join/info        → { mode, serverId, name, salt, joinEnabled }
+POST /join/challenge   { deviceId } → { challengeId, nonce }
+POST /join/complete    { challengeId, device, proof, publicKey }
+                       → { harnessId, token, publicKey, iv, tag, payload }
 ```
 
-`status` 为 `pending | approved | rejected`；`approved` 时带 `payload`，用
-`HKDF-SHA256(ECDH(B_priv, A_pub), salt="n0ts-join-request-v1")` 解出 Harness 凭据。
-请求 5 分钟过期，只有创建它的 `deviceId` 能取到密文。
-
-服务器模式**不开放**这个端点（返回 `server_join_requires_password`），因为没有交互式确认界面；
-连接服务器请走 `/join/*` 地址 + 密码流程。
+`proof = HMAC-SHA256(scrypt(password, salt), serverId + nonce + deviceId)`。
+服务端校验后通过 ECDH 临时密钥 + AES-GCM 下发 Harness 凭据；密码不落明文、不传输。
+旧版 `/peer/pair` 配对码保留作兼容，客户端不再使用。
 
 ### `POST /peer/rekey`（签名，可用旧 epoch）
 

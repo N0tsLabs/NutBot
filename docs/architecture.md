@@ -79,22 +79,25 @@ POST /peer/sync  { since: cursor[peer], ops: 本机 pushed[peer] 之后的增量
 离线设备上线时收到 `peer_rekey_required`，用旧密钥换取属于自己的新密钥包后自动重试同步。
 详见 [protocol.md](protocol.md) 与 [security.md](security.md) §9。
 
-加入新设备时：配对 → 用共享密钥向对方 `POST /peer/sync {since:0}` 拉到没有更多 → 再写入自己的设备条目。拉取失败则不落盘，避免生成一个空人格覆盖原来的。
+加入新设备时：地址 + 加入密码 → 用共享密钥向对方 `POST /peer/sync {since:0}` 拉到没有更多 → 再写入自己的设备条目。拉取失败则不落盘，避免生成一个空人格覆盖原来的。
 
-## 5. 配对
+## 5. 加入集群
+
+服务器和局域网 peer 共用同一套加入密码：
 
 ```
-A: 生成一次性码（8 位，10 分钟）        B: 输入码 + A 的地址
-                                        B → A  POST /peer/pair {code, device, ephPub}
-A: 校验码（一次性）→ 生成临时 X25519
-A: shared = ECDH(A_eph_priv, B_eph_pub)
-A: key = HKDF(shared, salt=sha256(code))
-A: 加密 {harnessId, 共享密钥, 名称} → AES-256-GCM
-A → B  {ephPub, iv, tag, payload}
-B: 同样派生 key → 解密 → 落盘 → 拉取全量状态
+A: 保存 salt + scrypt(password, salt)
+B: 局域网发现 A，或手动填地址
+B → A  GET /join/info         → salt / mode
+B → A  POST /join/challenge   → challenge
+B → A  POST /join/complete    → proof + 临时公钥
+A: 校验 proof → ECDH 派生密钥
+A → B  加密 {harnessId, 共享密钥, keyEpoch} → AES-256-GCM
+B: 解密 → 落盘 → 拉取全量状态
 ```
 
-配对码只用于派生密钥与授权一次握手；共享密钥不经过明文。配对成功后，A 把 B 写入名册，B 从 op log 里看到 A。
+密码只用于授权一次握手；共享密钥不经过明文。服务器模式用启动参数设置密码，局域网 peer 在创建 Harness 或「设备」页设置。
+旧版一次性配对码 `/peer/pair` 保留作兼容，但客户端不再提供入口。
 
 ## 6. 任务模型
 

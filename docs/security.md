@@ -7,8 +7,8 @@
 
 | # | 威胁 | 影响 | 现状 |
 |---|---|---|---|
-| T1 | 配对码被猜到/被偷看 | 攻击者加入 Harness，获得全部能力 | 8 位、一次性、10 分钟、按 IP 限流；配对走 ECDH 加密 |
-| T2 | 局域网抓包 | 拿到共享密钥 | 密钥经 AES-256-GCM 加密传输；ECDH 保证前向性（每次配对临时密钥） |
+| T1 | 加入密码被猜到/暴力尝试 | 攻击者加入 Harness，获得全部能力 | scrypt 派生、挑战/应答、按 IP 限流；密码从不明文传输 |
+| T2 | 局域网抓包 | 拿到共享密钥 | 凭据经 ECDH + AES-256-GCM 加密传输，抓包看不到明文 |
 | T3 | 请求被重放/篡改 | 伪造任务或状态 | 每个 peer 请求 HMAC 签名 + 时间戳 + nonce |
 | T4 | 共享密钥泄漏（备份、截图） | 等同于设备被加入 | 密钥只在 `harness.json`；支持 `n0ts rotate` / 设置页轮换；旧密钥只用于一次性换钥 |
 | T5 | Prompt 注入（网页/邮件诱导 agent） | 执行攻击者指令 | 策略 + 人工批准；**没有银弹**，高价值操作应保持 `ask` |
@@ -16,23 +16,22 @@
 | T7 | 恶意设备在名册里 | 可读全部同步状态、投递任务 | 名册是信任边界；移除设备立即停止其同步 |
 | T8 | 供应链 | 依赖被投毒 | 运行时零依赖；只依赖 Electron |
 
-## 2. 配对密码学
+## 2. 加入密码与密钥交换
 
 ```
-B: eph_B = X25519 临时密钥对
-B → A: code, device, eph_B.pub
-A: 校验 code（一次性）
-A: eph_A = X25519 临时密钥对
-shared = ECDH(eph_A.priv, eph_B.pub)
-key    = HKDF-SHA256(shared, salt=SHA256(code), info="n0ts-pair-v1", 32)
-AES-256-GCM(key).encrypt({harnessId, harnessKey, name})
-A → B: eph_A.pub, iv, tag, ciphertext
-B: 同样派生 key → 解密
+A: 保存 salt + scrypt(password, salt)（不保存明文密码）
+B: GET /join/info → salt、mode
+B: POST /join/challenge → challengeId + nonce
+B: joinKey = scrypt(password, salt)
+B → A: proof = HMAC(joinKey, serverId + nonce + deviceId)
+A: 校验 proof → ECDH(临时密钥) → 加密下发 harnessId / key / keyEpoch
+B: 同样派生 → 解密 → 拉取全量状态
 ```
 
-- 配对码只用于**授权一次握手**和派生 salt；共享密钥从不以明文出现。
-- 中间人无法在不知道配对码的情况下解出密钥；拿到配对码的人本身就有权加入。
-- 每次配对使用临时密钥，历史抓包无法解出后续会话（但共享密钥本身是长期的）。
+- 加入密码只用于**授权一次握手**和派生加密密钥；共享密钥从不以明文出现。
+- 密码不落明文，只保存 scrypt 派生值；改密后可通过共享状态同步到局域网 peer。
+- 服务器模式用启动参数设置密码；局域网 peer 在创建 Harness 或「设备」页设置。
+- 旧版 `/peer/pair` 一次性配对码仍保留在后端作兼容，但客户端不再提供入口。
 
 ## 3. 请求签名
 
@@ -63,9 +62,9 @@ sig = base64url(HMAC-SHA256(harnessKey, canonical))
 它意味着同一局域网的人能看到你的设备名和地址。介意的话设置环境变量 `N0TS_DISCOVERY=0` 关闭，
 改为手动填写地址。
 
-「请求加入」不需要配对码，但**必须由本机用户点允许**：请求会出现在「设备」页，包含设备名、平台和 IP；
-允许之前对方拿不到任何密钥。密钥用请求方公钥 + 本机私钥 ECDH 密封后下发，局域网抓包看不到明文。
-服务器模式没有交互式确认界面，不开放请求加入，统一走地址 + 密码。
+「加入密码」不需要配对码：设备在局域网发现后，输入地址 + 密码即可加入；
+服务器模式用启动参数设置同一个密码。密码只保存 scrypt 派生值，通过挑战/应答校验，
+共享密钥用 ECDH 密封后下发，局域网抓包看不到明文。
 
 ## 6. 语音与麦克风
 

@@ -86,13 +86,13 @@
 ## 阶段 7：安全与可靠性补全（2026-11-24）
 
 - [x] 共享密钥轮换（`n0ts rotate`、`/peer/rekey`、`keyEpoch`、离线恢复）；
-- [x] 附近设备请求加入（`/peer/join-request`，本机用户允许后 ECDH 下发凭据）；
+- [x] 局域网附加密码加入（发现设备后输入地址 + 加入密码，peer 同步密码校验值）；
 - [x] 客户端聊天 outbox（大脑离线排队，恢复自动补发）；
 - [x] Android 自定义 CA 导入（移除“信任所有证书”）；
 - [x] 任务产物预览（图片缩略图 / 文件下载 / 文本预览）；
 - [x] 模型忽略 `stream:true` 时回退整段 JSON；
 - [x] Windows 中文语音输出 UTF-8 修复；
-- [x] 覆盖率门槛与 CI 真实进程冒烟（`test/rekey.test.js`、`join-request.test.js`、`outbox.test.js`）。
+- [x] 覆盖率门槛与 CI 真实进程冒烟（`test/rekey.test.js`、`join-password.test.js`、`outbox.test.js`）。
 
 **验收**：17 组 / 304 用例全绿；`live:local` 10/10；`live:lan` 9/9；Android assets 同步校验通过。
 

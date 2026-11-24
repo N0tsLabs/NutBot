@@ -17,7 +17,7 @@
 
 - [x] **共享密钥轮换**：`n0ts rotate` + 设置页「轮换密钥」；`keyEpoch`/`retiredKeys`、`/peer/rekey`、
       在线 peer 主动推包、服务器经 `/link` 下发、离线设备凭旧钥恢复；测试 `test/rekey.test.js`
-- [x] **附近设备请求加入**：`POST /peer/join-request` + 设备页允许/拒绝，密钥用 ECDH 密封下发；测试 `test/join-request.test.js`
+- [x] **局域网密码加入**：`/join/*` 扩展到 peer；客户端只填地址 + 加入密码，不再使用配对码；测试 `test/join-password.test.js`
 - [x] **客户端 outbox**：服务器大脑不可达时消息排队，`/link` 恢复后自动补发（含附件推送）；测试 `test/outbox.test.js`
 - [x] **Android 自定义 CA**：去掉「信任所有证书」开关，改为导入 PEM 根证书；未编译验证（本机无 Android SDK）
 - [x] **任务产物预览**：任务详情展示图片缩略图与其它产物下载

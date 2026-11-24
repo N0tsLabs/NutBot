@@ -8,7 +8,7 @@
 
 - [x] **共享密钥轮换**：`keyEpoch` / `retiredKeys`、`/peer/rekey`、在线推包、服务器 `/link` 下发、
       离线设备凭旧钥恢复；CLI `n0ts rotate`、`n0ts devices rm <id> --rotate`、设置页按钮；`test/rekey.test.js`
-- [x] **附近设备请求加入**：`/peer/join-request` + 设备页允许/拒绝；密钥 ECDH 密封下发；`test/join-request.test.js`
+- [x] **局域网密码加入**：发现附近设备后输入地址 + 加入密码；peer 之间同步密码校验值；`test/join-password.test.js`
 - [x] **客户端聊天 outbox**：大脑离线时排队，恢复后自动补发（含附件）；`test/outbox.test.js`
 - [x] **Android 自定义 CA**：移除“信任所有证书”，改为导入 PEM；设置页导入/删除；未在本机编译（缺 Android SDK）
 - [x] **任务产物预览**：任务详情展示图片缩略图、其它文件下载、文本/diff 原样预览
