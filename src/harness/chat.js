@@ -757,7 +757,7 @@ export class ChatService {
         ? ''
         : '浏览器操作优先用 browser_* 工具（Kimi 浏览器扩展）；如果返回未连接，提示用户到设置页安装/连接 Kimi 扩展，不要改用 run 启动浏览器代替。',
       '需要操作安卓手机时用 phone_* 工具：先 phone_status 看在线设备，手机已作为集群设备在线就直接用（phone_tree 看界面、phone_screenshot 看不清时截图），不要再提配对码；只有 phone_status 的 online 为 false 时才让用户检查手机 App 是否打开、是否和电脑在同一网络。',
-      '手机界面读不到文字（phone_tree 返回很少节点或带 suggestion）时，改用 phone_screenshot：截图会作为图片给你看，再按坐标点击。',
+      '手机界面读不到文字（phone_tree 返回很少节点或带 suggestion）时，改用 phone_screenshot：截图会作为图片给你看，再按坐标点击。只是自己观察界面时传 share=false；用户明确要图时才让它发到聊天，避免刷屏。',
       '手机上遇到登录墙、验证码、支付确认，必须停下来让用户自己处理，绝不代替用户登录或付款。',
       '回答简洁、直接；涉及路径时使用你实际读到的路径。',
       this.sessionId === 'main' ? goalPrompt(readGoal(this.core)) : '',

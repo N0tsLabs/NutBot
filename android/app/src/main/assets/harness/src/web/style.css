@@ -368,6 +368,14 @@ td.mono { font-family: var(--mono); font-size: 12px; }
 .chat-msg.user .chat-meta { color: rgba(255, 255, 255, 0.65); }
 .chat-images { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
 .chat-image { display: block; max-width: 340px; max-height: 260px; border-radius: 12px; border: 1px solid var(--line-soft); }
+/* 图片先占位再淡入，避免新图片“啪”一下突然出现。 */
+.chat-image-frame {
+  display: inline-block; position: relative; max-width: 100%;
+  min-width: 96px; min-height: 72px; overflow: hidden;
+  border-radius: 14px; background: var(--surface-2);
+}
+.chat-image-frame .chat-image { opacity: 0; transition: opacity 0.22s ease; }
+.chat-image-frame .chat-image.loaded { opacity: 1; }
 .chat-images-preview { display: flex; flex-wrap: wrap; gap: 8px; padding: 2px 0 6px; }
 .chat-images-preview.hidden { display: none; }
 .chat-image-item { position: relative; width: 64px; height: 64px; }

@@ -944,7 +944,11 @@ function connectEvents() {
     if (state.openTask?.id === payload.taskId && !state.openTask.remote) appendOutput(payload.text);
   });
   source.addEventListener('device.updated', () => {
-    refreshDevices().then(() => { if (['devices', 'assistant'].includes(state.route)) render({ silent: true }); renderChrome(); });
+    // 设备心跳很频繁；只更新设备页/侧栏，绝不重绘整个对话页。
+    refreshDevices().then(() => {
+      if (state.route === 'devices') render({ silent: true });
+      renderChrome();
+    });
   });
   source.addEventListener('state.updated', () => {
     if (['memory', 'automation', 'settings'].includes(state.route)) render({ silent: true });
@@ -967,7 +971,7 @@ function connectEvents() {
       state.chat.runId = payload.runId || state.chat.runId;
       if (!state.chat.activity) state.chat.activity = '正在思考…';
       updateChatChrome();
-      renderChatList();
+      scheduleChatRender({ scroll: true });
       return;
     }
     if (payload.type === 'delta') {
@@ -980,37 +984,36 @@ function connectEvents() {
     if (payload.type === 'tool.start') {
       state.chat.activity = toolActivity(payload.name, payload.args);
       state.chat.pending = true;
-      renderChatList();
       updateChatChrome();
+      scheduleChatRender();
       return;
     }
     if (payload.type === 'approval') {
       state.chat.activity = '';
       state.chat.approvals.push({ id: payload.id, tool: payload.tool, args: payload.args });
-      renderChatList();
+      scheduleChatRender();
     }
     if (payload.type === 'approval.resolved') {
       state.chat.approvals = state.chat.approvals.filter((approval) => approval.id !== payload.id);
-      renderChatList();
+      scheduleChatRender();
     }
-    if (payload.type === 'message' && payload.message?.role === 'assistant') {
-      state.chat.streaming = '';
-      state.chat.activity = '';
-      document.querySelector('.chat-bubble.streaming')?.closest('.chat-msg')?.remove();
-      document.querySelector('.chat-bubble.typing')?.closest('.chat-msg')?.remove();
-      // 只把新消息追加到列表尾部，不整屏重建（重建就是之前「闪屏」的来源）。
-      const incoming = payload.message;
-      const list = $('#chat-list');
-      if (list && !incoming.internal && !state.chat.messages.some((item) => item.id === incoming.id)) {
-        state.chat.messages.push(incoming);
-        list.append(chatMessageNode(incoming));
-        list.scrollTop = list.scrollHeight;
+    if (payload.type === 'message' && payload.message) {
+      // 直接把消息合并进本地数组，再让 keyed 列表做增量更新；不再“先 append 再整表刷新”。
+      upsertChatMessage(payload.message);
+      if (payload.message.role === 'assistant') {
+        state.chat.streaming = '';
+        state.chat.activity = '';
       }
+      scheduleChatRender({ scroll: true });
       updateChatMeta();
+      return;
     }
-    if (payload.type === 'message.updated') {
+    if (payload.type === 'message.updated' && payload.message) {
+      upsertChatMessage(payload.message);
       state.chat.streaming = '';
       state.chat.activity = '';
+      scheduleChatRender();
+      return;
     }
     if (payload.type === 'run.end') {
       state.chat.pending = false;
@@ -1021,8 +1024,10 @@ function connectEvents() {
       state.chat.lastRun = payload;
       updateChatChrome();
       updateChatMeta();
+      // 只在回合结束时从服务端对齐一次，避免每条消息都拉全量。
+      if (state.route === 'assistant') refreshChat().catch(() => {});
+      return;
     }
-    if (['message', 'message.updated', 'tool', 'run.end'].includes(payload.type)) scheduleChatRefresh();
   });
   source.onerror = () => setConn(false, '重连中');
 }
@@ -1036,7 +1041,11 @@ function scheduleSessionRefresh() {
 let taskRefreshTimer = null;
 function scheduleTaskRefresh() {
   clearTimeout(taskRefreshTimer);
-  taskRefreshTimer = setTimeout(() => refreshTasks().then(() => render({ silent: true })), 300);
+  taskRefreshTimer = setTimeout(async () => {
+    await refreshTasks();
+    // 对话页不因为任务/心跳重绘；只有任务页需要刷新表格。
+    if (state.route === 'tasks') render({ silent: true });
+  }, 300);
 }
 
 function setConn(online, text) {
@@ -1093,13 +1102,37 @@ async function render(options = {}) {
 
 /* -------------------------------- 对话 -------------------------------- */
 
-let chatRefreshTimer = null;
+let chatRenderFrame = null;
+let chatRenderScroll = false;
 
-function scheduleChatRefresh() {
-  clearTimeout(chatRefreshTimer);
-  chatRefreshTimer = setTimeout(() => {
-    if (state.route === 'assistant') refreshChat().catch(() => {});
-  }, 150);
+/** 同一帧内多次事件只渲染一次，避免高频事件把列表抖来抖去。 */
+function scheduleChatRender({ scroll = false } = {}) {
+  chatRenderScroll = chatRenderScroll || scroll;
+  if (chatRenderFrame) return;
+  chatRenderFrame = requestAnimationFrame(() => {
+    chatRenderFrame = null;
+    const shouldScroll = chatRenderScroll;
+    chatRenderScroll = false;
+    if (state.route !== 'assistant') return;
+    renderChatList({ autoScroll: shouldScroll });
+  });
+}
+
+/** 消息按 id 去重；重复 id 只保留最后一次，避免 DOM 里出现两个同 key 节点。 */
+function normalizeChatMessages(messages = []) {
+  const byId = new Map();
+  for (const message of messages) {
+    if (!message?.id) continue;
+    byId.set(message.id, message);
+  }
+  return [...byId.values()];
+}
+
+function upsertChatMessage(message) {
+  if (!message?.id) return;
+  const index = state.chat.messages.findIndex((item) => item.id === message.id);
+  if (index >= 0) state.chat.messages[index] = message;
+  else state.chat.messages.push(message);
 }
 
 function fmtBytes(bytes) {
@@ -1302,14 +1335,21 @@ function chatMessageNode(message) {
     .filter(Boolean)
     .map((sha) => {
       const src = `/api/blobs/${sha}?token=${encodeURIComponent(state.token)}`;
-      return h('img', {
+      const img = h('img', {
         class: 'chat-image',
         src,
         alt: '图片',
-        loading: 'lazy',
+        loading: 'eager',
+        decoding: 'async',
         title: '点击查看大图',
         onclick: () => openImageViewer(src, '图片'),
       });
+      const markLoaded = () => img.classList.add('loaded');
+      img.addEventListener('load', markLoaded, { once: true });
+      img.addEventListener('error', markLoaded, { once: true });
+      // 缓存命中时 load 可能在监听器挂上之前就结束了。
+      if (img.complete) queueMicrotask(markLoaded);
+      return h('div', { class: 'chat-image-frame' }, img);
     });
   const files = (message.files || []).map((file) =>
     h('div', { class: 'chat-file-item', title: file.path || file.name },
@@ -1550,9 +1590,8 @@ function messageSignature(message) {
     message.role,
     message.kind,
     String(message.text || '').length,
-    message.runMs ?? null,
-    message.steps ?? null,
-    message.toolCount ?? null,
+    // runMs / steps / toolCount 只影响“已完成”摘要，不影响气泡本身；
+    // 放进签名会让每条流式消息在收尾时被重建，图片也会跟着重新加载。
     message.model || '',
     message.compact ? 1 : 0,
     (message.images || []).map((item) => (typeof item === 'string' ? item : item?.sha)).join(','),
@@ -1572,36 +1611,64 @@ function renderChatList(options = {}) {
   layer.replaceChildren(...state.chat.approvals.map(approvalNode));
   layer.classList.toggle('hidden', !state.chat.approvals.length);
 
-  const desired = chatNodes();
+  // 后端/事件可能给到重复 id；先按 id 去重，绝不让两个节点用同一个 key。
+  state.chat.messages = normalizeChatMessages(state.chat.messages);
+  const desired = [];
+  const desiredKeys = new Set();
+  for (const node of chatNodes()) {
+    const key = node?.dataset?.key;
+    if (!key || desiredKeys.has(key)) continue;
+    desiredKeys.add(key);
+    desired.push(node);
+  }
+
   const cache = state.chat.nodeCache || (state.chat.nodeCache = new Map());
   const nextCache = new Map();
-  const desiredKeys = new Set(desired.map((node) => node.dataset.key));
-  for (const child of [...list.children]) {
-    if (!desiredKeys.has(child.dataset.key)) child.remove();
-  }
 
   const previousHeight = list.scrollHeight;
   const previousTop = list.scrollTop;
-  const nearBottom = previousHeight - previousTop - list.clientHeight < 120;
+  const nearBottom = previousHeight - previousTop - list.clientHeight < 160;
+
+  // 先清掉不再需要的，以及同 key 的重复节点（历史 bug 留下的重复也能自愈）。
+  const seenKeys = new Set();
+  for (const child of [...list.children]) {
+    const key = child.dataset.key;
+    if (!key || !desiredKeys.has(key) || seenKeys.has(key)) {
+      child.remove();
+      continue;
+    }
+    seenKeys.add(key);
+  }
+  // 当前 DOM 本身就是最可靠的缓存：即使 nodeCache 丢了/跨了一次整页重绘，
+  // 只要 key 和签名没变就直接复用，绝不把已有气泡重新插一遍。
+  const existingByKey = new Map();
+  for (const child of list.children) {
+    if (child.dataset.key && !existingByKey.has(child.dataset.key)) existingByKey.set(child.dataset.key, child);
+  }
 
   desired.forEach((candidate, index) => {
     const key = candidate.dataset.key;
     const signature = candidate.dataset.sig;
     const cached = cache.get(key);
+    const existing = existingByKey.get(key);
     let node = candidate;
-    if (cached && cached.sig === signature) {
+    if (cached?.node?.isConnected && cached.sig === signature) {
       node = cached.node;
-    } else if (cached && key === 'state:streaming') {
-      node = cached.node;
-      const bubble = node.querySelector('.chat-bubble');
+    } else if (existing && existing.dataset.sig === signature) {
+      node = existing;
+    } else if ((cached?.node || existing) && key === 'state:streaming') {
+      node = cached?.node?.isConnected ? cached.node : existing;
+      const bubble = node?.querySelector('.chat-bubble');
       if (bubble) bubble.textContent = state.chat.streaming;
-    } else if (cached && key === 'state:activity') {
-      node = cached.node;
-      const text = node.querySelector('.chat-activity-text');
+    } else if ((cached?.node || existing) && key === 'state:activity') {
+      node = cached?.node?.isConnected ? cached.node : existing;
+      const text = node?.querySelector('.chat-activity-text');
       if (text) text.textContent = state.chat.activity;
     } else {
-      if (cached) cached.node.remove();
-      if (!cache.has(key)) node.classList.add('enter');
+      if (cached?.node?.isConnected) cached.node.remove();
+      if (existing && existing !== cached?.node) existing.remove();
+      // 只有真正的新消息做入场动画；状态节点（加载中/思考中）不闪。
+      if (!cache.has(key) && !existing && !key.startsWith('state:')) node.classList.add('enter');
     }
     nextCache.set(key, { node, sig: signature });
     const current = list.children[index];
@@ -1645,10 +1712,14 @@ function updateChatChrome() {
   const status = $('#chat-status');
   const clear = $('#chat-clear');
   if (stop) stop.classList.toggle('hidden', !state.chat.pending);
-  if (send) send.disabled = state.chat.pending;
+  // 回复中也可以发送：发送会打断当前回合，基于上下文开下一轮。
+  if (send) {
+    send.disabled = false;
+    send.title = state.chat.pending ? '发送并打断当前回复（Enter）' : '发送（Enter）';
+  }
   if (clear) clear.disabled = state.chat.pending || !state.chat.messages.length;
   if (status) status.textContent = state.chat.pending
-    ? '正在思考…'
+    ? '正在回复…（可直接发消息打断）'
     : state.chat.outboxCount
       ? `服务器暂时不可达，${state.chat.outboxCount} 条消息待发送`
       : '';
@@ -1801,16 +1872,21 @@ function updateChatMeta() {
   node.replaceChildren(left, right);
 }
 
+let chatLoadSeq = 0;
+
 async function refreshChat(sid = state.chat.sessionId) {
   if (state.chat.cacheSid !== sid) {
     state.chat.nodeCache = new Map();
     state.chat.cacheSid = sid;
   }
+  const seq = ++chatLoadSeq;
   const data = await api(`/api/chat/messages?limit=60&sid=${encodeURIComponent(sid)}`);
-  state.chat.messages = data.messages || [];
+  // 慢请求回来时如果已经切了会话/有更新的请求，丢掉旧结果。
+  if (seq !== chatLoadSeq || sid !== state.chat.sessionId) return;
+  state.chat.messages = normalizeChatMessages(data.messages || []);
   state.chat.hasMore = Boolean(data.hasMore);
   state.chat.loaded = true;
-  renderChatList();
+  renderChatList({ autoScroll: true });
   updateChatChrome();
 }
 
@@ -1819,6 +1895,16 @@ async function refreshSessions() {
   const data = await api('/api/sessions').catch(() => null);
   if (!data) return;
   state.chat.sessions = { main: data.main, tasks: data.tasks || [] };
+  // 刷新页面/换设备时，从会话状态恢复“正在回复”的停止按钮。
+  if (state.chat.sessionId === 'main') {
+    if (data.main?.status === 'running') {
+      state.chat.pending = true;
+      updateChatChrome();
+    } else if (!state.chat.runId) {
+      state.chat.pending = false;
+      updateChatChrome();
+    }
+  }
   renderSessionList();
   updateThreadHead();
   updateChatMeta();
@@ -2379,21 +2465,29 @@ function stopPushToTalk() {
 
 async function sendChat() {
   const input = $('#chat-input');
-  if (!input || state.chat.pending) return;
+  if (!input) return;
   const text = input.value.trim();
   const images = state.chat.pendingImages.map((image) => image.sha);
   const files = state.chat.pendingFiles.map((file) => ({ sha: file.sha, name: file.name }));
   if (!text && !images.length && !files.length) return toast('说点什么，或者发一张图片/文件', true);
+  const interrupt = state.chat.pending;
   state.chat.streaming = '';
   state.chat.pending = true;
   state.chat.lastRun = null;
   input.value = '';
   updateChatChrome();
-  renderChatList();
+  scheduleChatRender({ scroll: true });
   try {
     const result = await api('/api/chat/messages', {
       method: 'POST',
-      body: { sid: state.chat.sessionId, text, images, files, autoApprove: state.chat.approvalMode === 'auto' },
+      body: {
+        sid: state.chat.sessionId,
+        text,
+        images,
+        files,
+        interrupt,
+        autoApprove: state.chat.approvalMode === 'auto',
+      },
     });
     for (const image of state.chat.pendingImages) URL.revokeObjectURL(image.url);
     state.chat.pendingImages = [];
@@ -2424,7 +2518,7 @@ window.NutBotVoice = (text) => {
   state.voice.ptt = false;
   updatePttButton();
   const input = $('#chat-input');
-  if (!input || state.chat.pending) return;
+  if (!input) return;
   input.value = String(text || '').trim();
   if (input.value) void sendChat();
 };

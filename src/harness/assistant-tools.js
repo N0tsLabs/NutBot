@@ -5,6 +5,7 @@
  * 设备端仍会再执行一次本地策略，黑名单不可绕过。
  */
 import { N0tsError } from '../core/errors.js';
+import { createHash } from 'node:crypto';
 import { peerRequest } from './pairing.js';
 import { editGoal, readGoal, setGoalStatus } from './goal.js';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -1166,11 +1167,18 @@ export function createAssistantTools({ core, sessionId = 'main' }) {
 
     phone_screenshot: {
       description:
-        '让手机截一张图并发到聊天里给用户看。会自动先亮屏，所以不用自己按电源键。',
+        '让手机截图。默认发到聊天给用户看；只是自己观察界面时传 share=false，同一轮里画面没变也不会重复发。会自动先亮屏。',
       approval: false,
-      parameters: { type: 'object', properties: {}, additionalProperties: false },
-      async run() {
+      parameters: {
+        type: 'object',
+        properties: {
+          share: { type: 'boolean', description: '是否把截图发到聊天；只用于自己观察时设 false，默认 true' },
+        },
+        additionalProperties: false,
+      },
+      async run(args = {}) {
         const phone = await requirePhone(core);
+        const shouldShare = args?.share !== false;
         // 先亮屏：灭屏时截出来是纯黑，之前踩过好几次。
         if (core.phone.adb) {
           const info = await core.phone.refreshAdb().catch(() => null);
@@ -1180,12 +1188,16 @@ export function createAssistantTools({ core, sessionId = 'main' }) {
         const result = out?.result || {};
         // adb 已经存好文件并给了 dataUrl；APK 只回 base64，这里落盘。
         if (result.path) {
-          const shared = await shareImage(core, sessionId, result.path, '手机截图');
+          const buffer = readScreenshotBuffer(result.path);
+          const duplicate = buffer ? isDuplicateScreen(core, sessionId, phone.id, buffer) : false;
+          const shared = shouldShare && !duplicate ? await shareImage(core, sessionId, result.path, '手机截图') : false;
           return {
             ok: true,
             path: result.path,
             bytes: result.bytes,
             ...(shared ? { shared: true } : {}),
+            ...(!shouldShare ? { shared: false, note: '只用于观察，没有发到聊天。' } : {}),
+            ...(duplicate ? { duplicate: true, note: '画面和上一张相同，这次没有重复发到聊天。' } : {}),
             ...(result.dataUrl ? { dataUrl: result.dataUrl } : {}),
           };
         }
@@ -1193,16 +1205,19 @@ export function createAssistantTools({ core, sessionId = 'main' }) {
         if (!base64) return out;
         const dir = core.paths?.uploadsDir;
         const buffer = Buffer.from(base64, 'base64');
-        if (!dir) return { ok: true, bytes: buffer.length };
+        const duplicate = isDuplicateScreen(core, sessionId, phone.id, buffer);
+        if (!dir) return { ok: true, bytes: buffer.length, ...(duplicate ? { duplicate: true } : {}) };
         mkdirSync(dir, { recursive: true });
         const file = join(dir, `phone-${Date.now()}.png`);
         writeFileSync(file, buffer);
-        const shared = await shareImage(core, sessionId, file, '手机截图');
+        const shared = shouldShare && !duplicate ? await shareImage(core, sessionId, file, '手机截图') : false;
         return {
           ok: true,
           path: file,
           bytes: buffer.length,
           ...(shared ? { shared: true } : {}),
+          ...(!shouldShare ? { shared: false, note: '只用于观察，没有发到聊天。' } : {}),
+          ...(duplicate ? { duplicate: true, note: '画面和上一张相同，这次没有重复发到聊天。' } : {}),
           ...(buffer.length <= 1_500_000 ? { dataUrl: `data:image/png;base64,${base64}` } : {}),
         };
       },
@@ -1387,6 +1402,24 @@ export function createAssistantTools({ core, sessionId = 'main' }) {
 function phoneAutoApprove(core) {
   const config = core.state?.get?.('config/phone', null);
   return Boolean(config && config.autoApprove);
+}
+
+function readScreenshotBuffer(path) {
+  try {
+    return readFileSync(path);
+  } catch {
+    return null;
+  }
+}
+
+/** 同一轮里连续截到同一画面时只发一次，避免图片刷屏。 */
+function isDuplicateScreen(core, sessionId, phoneId, buffer) {
+  const hash = createHash('sha1').update(buffer).digest('hex');
+  const key = `${core.chat?.active?.runId || sessionId}:${phoneId}`;
+  const seen = core.phone.screenshotHashes || (core.phone.screenshotHashes = {});
+  const duplicate = seen[key] === hash;
+  seen[key] = hash;
+  return duplicate;
 }
 
 /** 拿一台在线手机；优先已连接 App，其次 USB/adb。 */

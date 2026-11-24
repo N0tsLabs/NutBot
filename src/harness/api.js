@@ -1484,6 +1484,18 @@ function bulkSessionsApi({ core, body }) {
   return { ok: true, changed, action };
 }
 
+/** 用户发新消息时打断当前回合：停止、等它收尾，再开下一轮。 */
+async function interruptChat(core, sid) {
+  const chat = sid === 'main' ? core.chat : core.sessions?.chat?.(sid);
+  if (!chat?.active) return false;
+  chat.stop();
+  for (let attempt = 0; attempt < 300; attempt += 1) {
+    if (!chat.active) return true;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  throw new N0tsError('上一轮还没停下来，稍等一下再发', { code: 'chat_busy', status: 409 });
+}
+
 async function chatSend({ core, body }) {
   assertInitialized(core);
   if (core.mode === 'client') {
@@ -1505,6 +1517,7 @@ async function chatSend({ core, body }) {
     }
   }
   const sid = String(body?.sid || 'main');
+  if (body?.interrupt) await interruptChat(core, sid);
   if (sid !== 'main') {
     if (!core.sessions.get(sid)) throw notFound('会话不存在');
     // 用户插话：任务在跑就只写历史（下一步读到），没在跑就直接开一轮。
