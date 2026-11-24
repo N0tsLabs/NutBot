@@ -35,13 +35,6 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-            <!-- 扫配对二维码后直接打开 App：nutbot://pair?server=...&code=... -->
-            <intent-filter>
-                <action android:name="android.intent.action.VIEW" />
-                <category android:name="android.intent.category.DEFAULT" />
-                <category android:name="android.intent.category.BROWSABLE" />
-                <data android:scheme="nutbot" android:host="pair" />
-            </intent-filter>
         </activity>
 
         <provider
@@ -58,13 +51,6 @@
             android:name=".ImageViewerActivity"
             android:exported="false"
             android:theme="@style/Theme.NutBot" />
-
-        <!-- 扫码配对（内置 ZXing，不依赖 GMS） -->
-        <activity
-            android:name=".ScanActivity"
-            android:exported="false"
-            android:screenOrientation="portrait"
-            android:theme="@style/zxing_CaptureTheme" />
 
         <!-- 无障碍服务：读屏 + 手势 -->
         <service

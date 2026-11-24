@@ -29,7 +29,7 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="8dp"
             android:lineSpacingExtra="3dp"
-            android:text="连接一台电脑，就能在这里和同一个助理说话。"
+            android:text="填集群地址和加入密码；同一局域网会自动发现设备。"
             android:textColor="#a1a1a6"
             android:textSize="14sp" />
 
@@ -37,7 +37,7 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginTop="36dp"
-            android:text="电脑地址"
+            android:text="集群地址"
             android:textColor="#6e6e73"
             android:textSize="12sp" />
 
@@ -61,18 +61,18 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginTop="18dp"
-            android:text="配对码（扫码可跳过）"
+            android:text="加入密码"
             android:textColor="#6e6e73"
             android:textSize="12sp" />
 
         <EditText
-            android:id="@+id/code"
+            android:id="@+id/password"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="6dp"
             android:background="@drawable/input_bg"
-            android:inputType="number"
-            android:maxLength="6"
+            android:hint="对方设备设置的加入密码"
+            android:inputType="textPassword"
             android:paddingStart="16dp"
             android:paddingEnd="16dp"
             android:paddingTop="14dp"
@@ -82,37 +82,15 @@
             android:textSize="15sp" />
 
         <com.google.android.material.button.MaterialButton
-            android:id="@+id/btn_scan"
+            android:id="@+id/btn_connect"
             android:layout_width="match_parent"
             android:layout_height="52dp"
             android:layout_marginTop="22dp"
-            android:text="扫码配对"
+            android:text="加入集群"
             android:textColor="#ffffff"
             android:textSize="15sp"
             app:backgroundTint="#2997ff"
             app:cornerRadius="14dp" />
-
-        <com.google.android.material.button.MaterialButton
-            android:id="@+id/btn_paste"
-            style="@style/Widget.Material3.Button.TextButton"
-            android:layout_width="match_parent"
-            android:layout_height="48dp"
-            android:layout_marginTop="8dp"
-            android:text="粘贴电脑上的链接"
-            android:textColor="#a1a1a6"
-            android:textSize="14sp" />
-
-        <com.google.android.material.button.MaterialButton
-            android:id="@+id/btn_connect"
-            style="@style/Widget.Material3.Button.OutlinedButton"
-            android:layout_width="match_parent"
-            android:layout_height="52dp"
-            android:layout_marginTop="6dp"
-            android:text="连接"
-            android:textColor="#f5f5f7"
-            android:textSize="15sp"
-            app:cornerRadius="14dp"
-            app:strokeColor="#2c2c2e" />
 
         <com.google.android.material.button.MaterialButton
             android:id="@+id/btn_local"
@@ -130,7 +108,7 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="22dp"
             android:lineSpacingExtra="3dp"
-            android:text="在电脑上打开「设备 → 手机」，复制地址或扫二维码。"
+            android:text="在电脑上「设备」页设置加入密码；服务器部署时用启动参数设置。"
             android:textColor="#6e6e73"
             android:textSize="12.5sp" />
     </LinearLayout>

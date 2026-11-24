@@ -76,8 +76,6 @@ tasks.named("preBuild") { dependsOn(syncHarnessAssets) }
 dependencies {
     implementation("androidx.core:core-ktx:1.13.1")
     implementation("androidx.appcompat:appcompat:1.7.0")
-    // 内置 ZXing：不依赖 Google Play 服务，去 GMS 的机器也能扫码
-    implementation("com.journeyapps:zxing-android-embedded:4.3.0")
     implementation("com.google.android.material:material:1.12.0")
     implementation("androidx.recyclerview:recyclerview:1.3.2")
     implementation("androidx.drawerlayout:drawerlayout:1.2.0")

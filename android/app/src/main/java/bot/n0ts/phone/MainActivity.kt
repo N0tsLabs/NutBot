@@ -29,8 +29,6 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
-import com.journeyapps.barcodescanner.ScanContract
-import com.journeyapps.barcodescanner.ScanOptions
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -57,13 +55,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var drawer: androidx.drawerlayout.widget.DrawerLayout
 
     private var serverInput: EditText? = null
-    private var codeInput: EditText? = null
+    private var passwordInput: EditText? = null
     private var statusText: TextView? = null
-
-    private val scanLauncher = registerForActivityResult(ScanContract()) { result ->
-        val contents = result.contents ?: return@registerForActivityResult
-        handleDeepLink(Uri.parse(contents))
-    }
 
     /** 语音输入：走系统识别，识别完填进输入框，不自动发送。 */
     private val pickImageLauncher = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.GetContent()) { uri ->
@@ -110,21 +103,15 @@ class MainActivity : AppCompatActivity() {
         SecurePrefs.migrate(this)
         WindowCompat.setDecorFitsSystemWindows(window, false)
         loadSession()
-        if (token.isNotEmpty()) {
+        if (token.isNotEmpty() || LocalHarness.ensureToken(this).isNotEmpty()) {
             PhoneConnectionService.start(this)
             showShell()
         } else {
             showConnect()
         }
-        intent?.data?.let { handleDeepLink(it) }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
         }
-    }
-
-    override fun onNewIntent(intent: Intent?) {
-        super.onNewIntent(intent)
-        intent?.data?.let { handleDeepLink(it) }
     }
 
     private fun deviceKey(): String =
@@ -142,12 +129,10 @@ class MainActivity : AppCompatActivity() {
         setContentView(R.layout.activity_connect)
         applyInsets(findViewById<View>(R.id.status).rootView)
         serverInput = findViewById(R.id.server)
-        codeInput = findViewById(R.id.code)
+        passwordInput = findViewById(R.id.password)
         statusText = findViewById(R.id.status)
         if (server.isNotEmpty()) serverInput?.setText(server)
-        findViewById<View>(R.id.btn_scan).setOnClickListener { startScan() }
-        findViewById<View>(R.id.btn_paste).setOnClickListener { pasteLink() }
-        findViewById<View>(R.id.btn_connect).setOnClickListener { pair() }
+        findViewById<View>(R.id.btn_connect).setOnClickListener { joinCluster() }
         findViewById<View>(R.id.btn_local).setOnClickListener { startLocalMode() }
     }
 
@@ -194,71 +179,65 @@ class MainActivity : AppCompatActivity() {
         }.start()
     }
 
-    private fun pasteLink() {
-        val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        val raw = clipboard.primaryClip?.getItemAt(0)?.text?.toString()?.trim().orEmpty()
-        if (raw.isEmpty()) return toast("剪贴板是空的")
-        handleDeepLink(Uri.parse(raw))
-    }
-
-    private fun startScan() {
-        scanLauncher.launch(
-            ScanOptions()
-                .setDesiredBarcodeFormats(ScanOptions.QR_CODE)
-                .setPrompt("对准电脑上的配对二维码")
-                .setBeepEnabled(false)
-                .setOrientationLocked(true)
-                .setCaptureActivity(ScanActivity::class.java)
-        )
-    }
-
-    private fun pair() {
+    private fun joinCluster() {
         val typedServer = serverInput?.text?.toString()?.trim()?.trimEnd('/').orEmpty()
-        val code = codeInput?.text?.toString()?.trim().orEmpty()
-        if (typedServer.isEmpty() || code.length != 6) return toast("地址和 6 位配对码都要填")
-        pairWith(typedServer, code)
+        val password = passwordInput?.text?.toString().orEmpty()
+        if (typedServer.isEmpty() || password.isEmpty()) return toast("集群地址和加入密码都要填")
+        joinClusterWith(typedServer, password)
     }
 
-    private fun pairWith(typedServer: String, code: String) {
-        statusText?.text = "正在连接…"
+    /** 地址 + 密码加入集群：本地内核负责握手，成功后按 client / peer 模式同步。 */
+    private fun joinClusterWith(typedServer: String, password: String) {
+        statusText?.text = "正在启动本机内核…"
         Thread {
-            var used = typedServer
-            var result = PhoneApi.pair(used, code, "${Build.MANUFACTURER} ${Build.MODEL}", Build.MODEL, deviceKey())
-            if (!result.optBoolean("ok") && !typedServer.contains("127.0.0.1") && !typedServer.contains("localhost")) {
-                val local = PhoneApi.pair("http://127.0.0.1:17890", code, "${Build.MANUFACTURER} ${Build.MODEL}", Build.MODEL, deviceKey())
-                if (local.optBoolean("ok")) {
-                    used = "http://127.0.0.1:17890"
-                    result = local
-                }
+            val started = NodeRuntime.startHarness(this)
+            if (!started) {
+                runOnUiThread { statusText?.text = "本机内核启动失败，检查日志" }
+                return@Thread
             }
-            val ok = result.optBoolean("ok")
+            var tries = 0
+            while (tries < 30 && !NodeRuntime.health().contains("\"ok\":true")) {
+                Thread.sleep(300)
+                tries += 1
+            }
+            val health = NodeRuntime.health()
+            if (!health.contains("\"ok\":true")) {
+                runOnUiThread { statusText?.text = "本机内核没有就绪，检查日志" }
+                return@Thread
+            }
+            val initialized = health.contains("\"initialized\":true")
+            val body = JSONObject()
+                .put("serverUrl", typedServer)
+                .put("password", password)
+                .put("deviceName", Build.MODEL)
+            val raw = try {
+                if (initialized) LocalHarness.postWithToken(this, "/api/server/merge", body)
+                else LocalHarness.post("/api/server/join", body)
+            } catch (err: Exception) {
+                runOnUiThread { statusText?.text = "加入失败：${err.message}" }
+                return@Thread
+            }
+            val result = runCatching { JSONObject(raw) }.getOrDefault(JSONObject())
+            if (!result.optBoolean("ok")) {
+                val message = result.optJSONObject("error")?.optString("message") ?: "加入失败"
+                runOnUiThread { statusText?.text = message }
+                return@Thread
+            }
+            if (result.optBoolean("restartRequired")) {
+                NodeRuntime.restartHarness(this)
+                Thread.sleep(2500)
+            }
+            LocalHarness.ensureToken(this)
+            getSharedPreferences("nutbot", MODE_PRIVATE).edit().putBoolean("useLocal", true).apply()
+            val mode = result.optString("mode").ifEmpty { "client" }
             runOnUiThread {
-                if (ok) {
-                    SecurePrefs.put(this, "server", used)
-                    SecurePrefs.put(this, "phoneId", result.optString("phoneId"))
-                    SecurePrefs.put(this, "token", result.optString("token"))
-                    loadSession()
-                    PhoneConnectionService.start(this)
-                    showShell()
-                } else {
-                    statusText?.text = "连接失败：${result.optJSONObject("error")?.optString("message") ?: result.optString("error")}"
-                }
+                SecurePrefs.put(this, "server", typedServer)
+                loadSession()
+                PhoneConnectionService.start(this)
+                showShell()
+                toast(if (mode == "peer") "已加入局域网集群" else "已加入服务器")
             }
         }.start()
-    }
-
-    private fun handleDeepLink(uri: Uri) {
-        var linkServer = uri.getQueryParameter("server")
-        var code = uri.getQueryParameter("code")
-        if (linkServer == null && uri.fragment?.startsWith("pair=") == true) {
-            code = uri.fragment?.removePrefix("pair=")
-            linkServer = "${uri.scheme}://${uri.authority}"
-        }
-        if (code.isNullOrEmpty()) return
-        if (!linkServer.isNullOrEmpty()) server = linkServer.trimEnd('/')
-        serverInput?.setText(server)
-        codeInput?.setText(code)
-        if (server.isNotEmpty()) pairWith(server, code)
     }
 
     /* ------------------------------ 主界面 ------------------------------ */
@@ -647,6 +626,9 @@ class MainActivity : AppCompatActivity() {
                 getSharedPreferences("nutbot", MODE_PRIVATE).edit().putBoolean("wakeWord", false).apply()
                 toast("没有麦克风权限，语音唤醒不可用")
             }
+        }
+        if (requestCode == 5) {
+            toast(if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) "相机已授权" else "没有相机权限，拍照发图不可用")
         }
     }
 
@@ -1069,7 +1051,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showChatMenu() {
-        val options = arrayOf("切换模型", "查看在线设备", "清空本地记录", "扫码重新配对", "开启无障碍权限")
+        val options = arrayOf("切换模型", "查看在线设备", "清空本地记录", "重新加入集群", "开启无障碍权限")
         MaterialAlertDialogBuilder(this)
             .setTitle("更多")
             .setItems(options) { _, which ->
@@ -1080,7 +1062,7 @@ class MainActivity : AppCompatActivity() {
                         getSharedPreferences("nutbot", MODE_PRIVATE).edit().putString("chat", "[]").apply()
                         renderHistory()
                     }
-                    3 -> startScan()
+                    3 -> showConnect()
                     4 -> startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
                 }
             }
@@ -1462,7 +1444,9 @@ class MainActivity : AppCompatActivity() {
         addSetting(permissionList, "电池优化", "关闭优化，避免后台被冻结", if (ignoringBattery()) "已忽略" else "未忽略", if (ignoringBattery()) "ok" else "bad") {
             requestBatteryWhitelist()
         }
-        addSetting(permissionList, "相机", "用于扫码配对", if (cameraGranted()) "已授权" else "未授权", if (cameraGranted()) "ok" else "bad") { startScan() }
+        addSetting(permissionList, "相机", "用于拍照发图", if (cameraGranted()) "已授权" else "未授权", if (cameraGranted()) "ok" else "bad") {
+            if (cameraGranted()) toast("相机已授权") else requestPermissions(arrayOf(Manifest.permission.CAMERA), 5)
+        }
         addSetting(permissionList, "前台服务", "保持和电脑的长连接", if (token.isNotEmpty()) "运行中" else "未启动", if (token.isNotEmpty()) "ok" else "bad") {
             PhoneConnectionService.start(this)
             toast("已尝试启动")
