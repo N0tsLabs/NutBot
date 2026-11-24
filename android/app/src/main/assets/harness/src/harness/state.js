@@ -186,7 +186,13 @@ export class HarnessState {
 
   policy() {
     const stored = this.get('config/policy', {});
-    return { ...defaultPolicy(), ...(stored || {}) };
+    const base = defaultPolicy();
+    // 危险命令黑名单始终合并内置规则，用户/旧配置不能把它删掉。
+    return {
+      ...base,
+      ...(stored || {}),
+      deny: [...new Set([...(base.deny || []), ...(((stored || {}).deny) || [])])],
+    };
   }
 
   updatePolicy(patch) {

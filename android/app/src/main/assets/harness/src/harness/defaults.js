@@ -36,7 +36,13 @@ export function defaultPolicy() {
     ],
     deny: [
       '(^|\\s)rm\\s+-[a-z]*[rf][a-z]*\\s+/(\\s|$)',
+      '(^|\\s)rm\\s+-[a-z]*[rf][a-z]*\\s+\\*(\\s|$)',
       '^(del|rmdir)\\s+[a-z]:\\\\\\s*$',
+      'Remove-Item[^\\n]*-Recurse[^\\n]*-Force',
+      '^(rmdir|rd)\\s+/s\\b',
+      'git\\s+reset\\s+--hard\\b',
+      'git\\s+clean\\s+-[a-z]*f',
+      'git\\s+push\\s+--force\\b',
       '^(format|mkfs|diskpart)\\b',
       '^(shutdown|reboot|halt)\\b',
       'dd\\s+if=',

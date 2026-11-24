@@ -465,6 +465,8 @@ function getConfig({ core }) {
     agent: core.state.agentConfig(),
     identity: core.state.identity(),
     proactive: core.state.proactive(),
+    workspace: core.state.get('config/workspace', '') || '',
+    autoApprove: core.state.get('config/autoApprove', false) === true,
     executors: ['shell', 'agent', 'noop'],
     sync: { intervalSec: core.peers?.syncConfig.intervalSec || 12 },
     local: {
@@ -512,8 +514,20 @@ function updateConfig({ core, body }) {
     }
     core.state.set('config/agent', patch);
   }
+  if (body?.workspace !== undefined) {
+    core.state.set('config/workspace', String(body.workspace || '').trim().slice(0, 400));
+  }
+  if (body?.autoApprove !== undefined) {
+    core.state.set('config/autoApprove', Boolean(body.autoApprove));
+  }
   core.kick();
-  return { ok: true, policy: core.state.policy(), agent: core.state.agentConfig() };
+  return {
+    ok: true,
+    policy: core.state.policy(),
+    agent: core.state.agentConfig(),
+    workspace: core.state.get('config/workspace', '') || '',
+    autoApprove: core.state.get('config/autoApprove', false) === true,
+  };
 }
 
 /* ------------------------------- 设备 ------------------------------- */

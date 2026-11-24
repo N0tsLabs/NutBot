@@ -3686,6 +3686,39 @@ const views = {
         button.disabled = false;
       }
     };
+    const profile = harnessData.harness?.profile || {};
+    const persona = harnessData.harness?.persona || {};
+    const assistantName = h('input', { value: profile.name || persona.name || '坚果', placeholder: '助理的名字' });
+    const assistantTone = h('textarea', { rows: '2', placeholder: '说话语气，例如：简洁、直接，先说结论' });
+    assistantTone.value = persona.tone || '';
+    const assistantBoundaries = h('textarea', { rows: '2', placeholder: '边界，例如：不替我做不可逆决定' });
+    assistantBoundaries.value = persona.boundaries || '';
+    const assistantPrompt = h('textarea', { rows: '3', placeholder: '补充设定：只属于这个助理的角色、习惯或说话方式' });
+    assistantPrompt.value = persona.systemPrompt || '';
+    const saveIdentity = async (button) => {
+      button.disabled = true;
+      try {
+        await api('/api/harness', {
+          method: 'PUT',
+          body: {
+            name: assistantName.value.trim() || '坚果',
+            persona: {
+              name: assistantName.value.trim() || '坚果',
+              tone: assistantTone.value.trim(),
+              boundaries: assistantBoundaries.value.trim(),
+              systemPrompt: assistantPrompt.value.trim(),
+            },
+          },
+        });
+        state.bootstrap = await apiPublic('/api/bootstrap');
+        renderChrome();
+        toast('助理身份已保存，所有设备同步');
+      } catch (err) {
+        toast(err.message, true);
+      } finally {
+        button.disabled = false;
+      }
+    };
     const missingCount = (userName ? 0 : 1) + Object.keys(PROFILE_FIELDS).filter((key) => !knownProfile[key]).length;
     const selfId = state.bootstrap?.device?.id || '';
     // 默认只展示用户能理解的记忆；identity/thread 等内部键不进列表。
@@ -3696,6 +3729,19 @@ const views = {
     return h(
       'div',
       {},
+      h('div', { class: 'section-title' }, h('h2', {}, '关于助理'), h('span', { class: 'spacer' }),
+        h('span', { class: 'muted small' }, '名字、语气和边界都随记忆同步到所有设备')),
+      h('div', { class: 'card identity-card' },
+        h('div', { class: 'identity-grid' },
+          h('div', { class: 'field' }, h('span', {}, '助理名字'), assistantName),
+          h('div', { class: 'field' }, h('span', {}, '说话语气'), assistantTone),
+          h('div', { class: 'field' }, h('span', {}, '边界（不做什么）'), assistantBoundaries),
+          h('div', { class: 'field field-wide' }, h('span', {}, '补充设定'), assistantPrompt),
+        ),
+        h('div', { class: 'row', style: 'justify-content:flex-end;margin-top:12px' },
+          h('button', { class: 'primary', onclick: (event) => saveIdentity(event.currentTarget) }, '保存身份'),
+        ),
+      ),
       h('div', { class: 'section-title' }, h('h2', {}, '关于你'), h('span', { class: 'spacer' }),
         h('span', { class: 'muted small' }, missingCount ? `还差 ${missingCount} 项` : '已经比较了解你')),
       h('div', { class: 'card' },
@@ -4302,6 +4348,24 @@ const views = {
       const current = desktop.getUpdateStatus ? await desktop.getUpdateStatus().catch(() => null) : null;
       if (current && state.update.status === 'idle') state.update = current;
     }
+    const workspaceInput = h('input', { value: config.workspace || '', placeholder: '默认工作区，例如 D:\\NutBotWork' });
+    const globalAutoApprove = switchInput({ checked: config.autoApprove === true });
+    const saveSafety = async (button) => {
+      button.disabled = true;
+      try {
+        const next = await api('/api/config', {
+          method: 'PUT',
+          body: { workspace: workspaceInput.value.trim(), autoApprove: globalAutoApprove.checked },
+        });
+        config.workspace = next.workspace || '';
+        config.autoApprove = next.autoApprove === true;
+        toast('安全与工作区设置已保存，所有设备同步');
+      } catch (err) {
+        toast(err.message, true);
+      } finally {
+        button.disabled = false;
+      }
+    };
     const autoLaunch = switchInput({
       onchange: () => desktop?.setAutoLaunch?.(autoLaunch.checked).catch?.(() => {}),
     });
@@ -4336,6 +4400,21 @@ const views = {
           )
         : null,
       androidSettingsCard(),
+      h('div', { class: 'section-title' }, h('h2', {}, '安全与工作区')),
+      h('div', { class: 'card', style: 'display:grid;gap:12px' },
+        h('div', { class: 'field' }, h('span', {}, '默认工作区'), workspaceInput,
+          h('div', { class: 'muted small' }, '子任务默认在这个目录里读写文件、跑命令；需要目录外路径时会先向你申请。')),
+        h('label', { class: 'row', style: 'gap:10px' },
+          globalAutoApprove,
+          h('div', {},
+            h('div', {}, '完全权限（所有设备）'),
+            h('div', { class: 'muted small' }, '开启后任务不再逐步问权限；删除、git reset 等危险命令仍会被策略拦截。'),
+          ),
+        ),
+        h('div', { class: 'row', style: 'justify-content:flex-end' },
+          h('button', { class: 'primary', onclick: (event) => saveSafety(event.currentTarget) }, '保存'),
+        ),
+      ),
       h('div', { class: 'section-title' }, h('h2', {}, '你的助理')),
       h(
         'div',

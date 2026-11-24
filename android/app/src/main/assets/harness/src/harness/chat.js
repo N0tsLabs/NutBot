@@ -771,6 +771,8 @@ export class ChatService {
             '能直接用已有信息回答的（时间、常识、记忆中的人/偏好、简单解释），直接回答，不要开任务。',
             '凡是写文件、跑命令、操作手机/浏览器、跨设备操作、需要多步或会改变外部状态的事情，一律调用 spawn_task 开一个后台任务会话处理；不要在 main 直接调用 run / write_file / phone_* / browser_* / screenshot_computer。',
             'spawn_task 后只回一句「好，我让后台去做，完成后告诉你」；不要 wait_tasks 阻塞当前对话，也不要因为同一件事重复 spawn_task。任务完成或需要决策时，结果会回到这里。',
+            `默认工作区：${this.core.state?.get?.('config/workspace', '') || '软件目录下的 work 文件夹'}；子任务涉及文件/命令时默认在这里，需要工作区外路径时先问用户授权。`,
+            '任务结果回来后你要检查：没达成目标、结果不对或证据不足，就用 review_task 打回或 message_task 让子会话继续，不要直接把未完成说成完成；连续补救仍不行才向用户解释原因。',
             '汇报任务时只给结果、关键路径/测试/证据和剩余风险，最多 2 句、最多 2 个气泡；不要复述工具流水、中间小意外或“我遇到了……”的过程，也不要原样复述 [会话事件] 标题。用户问过程时再展开。',
           ].join('\n')
         : [
@@ -983,7 +985,8 @@ export class ChatService {
             if (!tool) throw new N0tsError(`不认识这个工具：${call.name}`, { code: 'tool_unknown' });
             const needsApproval = typeof tool.approval === 'function' ? Boolean(tool.approval()) : Boolean(tool.approval);
             if (needsApproval) {
-              if (this.autoApprove || this.runAutoApprove || this.sessionAllowed.has(call.name)) {
+              const globalAutoApprove = this.core.state?.get?.('config/autoApprove', false) === true;
+              if (this.autoApprove || this.runAutoApprove || globalAutoApprove || this.sessionAllowed.has(call.name)) {
                 approved = true;
               } else {
                 const decision = await this.requestApproval({ tool: call.name, args });
