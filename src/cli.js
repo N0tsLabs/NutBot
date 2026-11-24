@@ -193,9 +193,6 @@ const commands = {
   async join(args) {
     const { values } = parse(args, {
       home: { type: 'string' },
-      pairing: { type: 'string' },
-      endpoint: { type: 'string' },
-      code: { type: 'string' },
       server: { type: 'string' },
       password: { type: 'string' },
       device: { type: 'string' },
@@ -204,40 +201,15 @@ const commands = {
     const core = new HarnessCore({ home, logger: createLogger('join', { level: 'warn' }) });
     if (core.initialized) throw new N0tsError('这台设备已经属于一个 Harness');
 
-    if (values.server || values.password) {
-      if (!values.server || !values.password) throw new N0tsError('连接服务器需要同时提供 --server 和 --password');
-      const snapshot = await core.joinServer({ serverUrl: values.server, password: values.password, deviceName: values.device });
-      await core.close();
-      console.log(`\n  ${c.green('✓')} 已加入服务器「${snapshot.server?.name || snapshot.harness.name}」`);
-      console.log(`  ${c.dim('服务器：')}${snapshot.server?.url}`);
-      console.log(`  ${c.dim('本机：')}${snapshot.device.name}   ${c.dim('模式：')}client\n`);
-      return;
+    if (!values.server || !values.password) {
+      throw new N0tsError('用法：n0ts join --server http://ip:17890 --password <加入密码>');
     }
-
-    const parsed = parsePairing(values.pairing);
-    const endpoint = values.endpoint || parsed?.endpoint;
-    const code = values.code || parsed?.code;
-    if (!endpoint || !code) {
-      throw new N0tsError('用法：n0ts join --server http://ip:17890 --password <密码>，或 --pairing "<配对信息>"');
-    }
-
-    const snapshot = await core.join({ endpoint, code, deviceName: values.device });
+    const snapshot = await core.joinServer({ serverUrl: values.server, password: values.password, deviceName: values.device });
     await core.close();
-    console.log(`\n  ${c.green('✓')} 已加入 Harness「${snapshot.harness.name}」`);
-    console.log(`  ${c.dim('本机：')}${snapshot.device.name}   ${c.dim('同步自：')}${endpoint}`);
+    console.log(`\n  ${c.green('✓')} 已加入「${snapshot.server?.name || snapshot.harness.name}」`);
+    console.log(`  ${c.dim('地址：')}${snapshot.server?.url || values.server}`);
+    console.log(`  ${c.dim('本机：')}${snapshot.device.name}   ${c.dim('模式：')}${snapshot.mode}`);
     console.log(`  ${c.dim('记忆：')}${snapshot.counts?.memory?.keys ?? 0} 条\n`);
-  },
-
-  async pair(args) {
-    const { values } = parse(args, { home: { type: 'string' }, json: { type: 'boolean' } });
-    const client = await localClient(values);
-    const data = await client.call('/api/pair/start', { method: 'POST' });
-    if (values.json) return printJson(data);
-    console.log(`\n  ${c.green('✓')} 配对码（10 分钟内有效）：${c.bold(c.cyan(data.code))}`);
-    console.log(`  ${c.dim('地址：')}${data.endpoint}\n`);
-    console.log('  在另一台电脑上打开坚果助手，选择「加入已有 Harness」，粘贴：');
-    console.log(`  ${c.bold(data.payload)}\n`);
-    console.log(`  ${c.dim('或手动填写地址 + 配对码。')}\n`);
   },
 
   async devices(args) {
@@ -662,21 +634,6 @@ async function follow(client, taskId, deviceId, json) {
   }
 }
 
-function parsePairing(input) {
-  const text = String(input || '').trim();
-  if (!text) return null;
-  try {
-    if (text.startsWith('n0ts://')) {
-      const url = new URL(text);
-      return { endpoint: url.searchParams.get('endpoint'), code: url.searchParams.get('code') };
-    }
-    if (text.startsWith('{')) return JSON.parse(text);
-    return JSON.parse(Buffer.from(text, 'base64url').toString('utf8'));
-  } catch {
-    return null;
-  }
-}
-
 function electronBinary() {
   const candidates =
     process.platform === 'win32'
@@ -770,9 +727,8 @@ function printHelp() {
     server --password <密码>    作为中心服务器运行（客户端填地址+密码加入）
     serve                      无界面运行（局域网直连模式）
     init [--name 名字]          创建新的 Harness
-    join --server <地址> --password <密码>   加入服务器
-    join --pairing "<配对信息>"  加入局域网内的 Harness
-    pair                       生成配对信息（需要应用正在运行）
+    join --server <地址> --password <密码>   加入集群（服务器或局域网）
+    password --set "密码"        设置/重置集群加入密码
 
   ${c.cyan('日常')}
     task "<命令>"               在本机执行
@@ -782,7 +738,6 @@ function printHelp() {
     approve <id>                批准等待确认的任务
     devices                     设备列表
     devices rm <id> [--rotate]  移除设备（可同时轮换共享密钥）
-    password --set "密码"        设置/重置集群加入密码
     rotate                      轮换共享密钥（移除设备/怀疑泄漏后使用）
     export --out <目录>         备份整个 Harness（含密钥，可迁移）
     import --from <目录>        从备份恢复/迁移

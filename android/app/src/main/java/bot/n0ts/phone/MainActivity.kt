@@ -2123,7 +2123,7 @@ class MainActivity : AppCompatActivity() {
             addView(code)
         }
         MaterialAlertDialogBuilder(this)
-            .setTitle(if (usingLocal()) "连到电脑（电脑变成可选后端）" else "当前已连电脑")
+            .setTitle(if (usingLocal()) "旧版：手机远程执行端（6 位码）" else "当前是远程执行端（6 位码）")
             .setView(box)
             .setPositiveButton("连接") { _, _ ->
                 val a = addr.text.toString().trim()
