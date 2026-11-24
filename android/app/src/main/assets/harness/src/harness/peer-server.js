@@ -78,6 +78,12 @@ export class PeerServer {
     if (path === '/peer/join-request' && req.method === 'POST') {
       this.guardJoinRequestRate(req);
       if (!this.joinRequests) throw notFound('加入请求未启用');
+      if (this.settings.mode === 'server') {
+        throw new N0tsError('这是服务器，请返回上一步选择「连接服务器」，用地址+密码加入', {
+          code: 'server_join_requires_password',
+          status: 400,
+        });
+      }
       if (this.settings.mode === 'client') throw badRequest('客户端不能接收加入请求，请在服务器或局域网主设备上操作');
       const body = parseJson(rawBody);
       const device = normalizeDevice(body?.device);

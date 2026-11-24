@@ -58,6 +58,30 @@ test('附近加入：对方允许后拿到同一份 Harness 密钥并同步名�
   assert.equal(bDevice.publicKey, b.core.settings.deviceKey.publicKey);
 });
 
+test('服务器模式不接受请求加入，提示改用地址+密码', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'n0ts-jr-server-'));
+  let server = null;
+  t.after(async () => {
+    await server?.close().catch(() => {});
+    rmSync(home, { recursive: true, force: true });
+  });
+  server = await startHarness({
+    home,
+    port: 0,
+    host: '127.0.0.1',
+    logger: silent,
+    init: { name: '坚果', mode: 'server', password: 'test-password-1234' },
+  });
+  const response = await fetch(`${base(server.port)}/peer/join-request`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ device: { id: 'dev_test', name: '测试', platform: 'win32', endpoint: 'http://127.0.0.1:1' } }),
+  });
+  const data = await response.json();
+  assert.equal(response.status, 400);
+  assert.equal(data.error.code, 'server_join_requires_password');
+});
+
 test('附近加入：拒绝后不落盘，设备仍保持未初始化', async (t) => {
   const homes = {
     a: mkdtempSync(join(tmpdir(), 'n0ts-jr-r-a-')),

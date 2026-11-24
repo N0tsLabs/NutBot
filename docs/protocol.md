@@ -94,6 +94,9 @@ GET /peer/join-request/<requestId>?deviceId=dev_b
 `HKDF-SHA256(ECDH(B_priv, A_pub), salt="n0ts-join-request-v1")` 解出 Harness 凭据。
 请求 5 分钟过期，只有创建它的 `deviceId` 能取到密文。
 
+服务器模式**不开放**这个端点（返回 `server_join_requires_password`），因为没有交互式确认界面；
+连接服务器请走 `/join/*` 地址 + 密码流程。
+
 ### `POST /peer/rekey`（签名，可用旧 epoch）
 
 正常请求用当前 epoch；如果对端已经轮换，会返回：

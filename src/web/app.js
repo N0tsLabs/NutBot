@@ -5351,10 +5351,10 @@ function wizardBody(id) {
       h('div', { class: 'field' },
         h('span', {}, '或者手动填写地址'),
         h('div', { class: 'row', style: 'gap:8px' }, endpoint,
-          h('button', { class: 'ghost', onclick: () => requestNearbyJoin(wizard.data.join.endpoint) }, '请求加入'),
+          h('button', { class: 'ghost', title: '仅局域网主设备支持；服务器请用「连接服务器」+密码', onclick: () => requestNearbyJoin(wizard.data.join.endpoint) }, '请求加入'),
         ),
       ),
-      h('div', { class: 'hint-box' }, '「请求加入」不需要配对码：对方设备会在「设备」页弹出确认，点允许即可。也可以用配对码加入。'),
+      h('div', { class: 'hint-box' }, '局域网主设备可以直接「请求加入」，对方会在「设备」页点允许；服务器没有交互界面，请返回上一步选「连接服务器」，用地址 + 密码加入。'),
     ];
   }
 
@@ -5548,7 +5548,8 @@ async function requestNearbyJoin(endpoint) {
   }
 }
 
-async function startDiscoverPolling() {  const box = () => $('#wizard-nearby');
+async function startDiscoverPolling() {
+  const box = () => $('#wizard-nearby');
   const refresh = async () => {
     const target = box();
     if (!target) return;
@@ -5560,26 +5561,40 @@ async function startDiscoverPolling() {  const box = () => $('#wizard-nearby');
         return;
       }
       target.replaceChildren(
-        ...list.map((device) =>
-          h('div', { class: 'nearby-item' },
+        ...list.map((device) => {
+          const isServer = device.mode === 'server';
+          const actions = isServer
+            ? [h('button', {
+                class: 'sm primary',
+                onclick: () => {
+                  wizard.mode = 'server';
+                  wizard.step = 0;
+                  wizard.data.server.url = device.endpoint;
+                  renderWizard();
+                },
+              }, '连接服务器')]
+            : [
+                h('button', {
+                  class: 'sm',
+                  onclick: () => {
+                    wizard.data.join.endpoint = device.endpoint;
+                    wizard.step += 1;
+                    renderWizard();
+                  },
+                }, '选择'),
+                h('button', {
+                  class: 'sm primary',
+                  onclick: () => requestNearbyJoin(device.endpoint),
+                }, '请求加入'),
+              ];
+          return h('div', { class: 'nearby-item' },
             h('div', { style: 'flex:1;min-width:0' },
               h('strong', {}, device.name),
-              h('div', { class: 'muted small' }, `${device.platform} · ${device.endpoint}`),
+              h('div', { class: 'muted small' }, `${device.platform} · ${device.endpoint}${isServer ? ' · 服务器' : ''}`),
             ),
-            h('button', {
-              class: 'sm',
-              onclick: () => {
-                wizard.data.join.endpoint = device.endpoint;
-                wizard.step += 1;
-                renderWizard();
-              },
-            }, '选择'),
-            h('button', {
-              class: 'sm primary',
-              onclick: () => requestNearbyJoin(device.endpoint),
-            }, '请求加入'),
-          ),
-        ),
+            ...actions,
+          );
+        }),
       );
     } catch {
       /* 忽略轮询错误 */

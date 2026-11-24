@@ -504,8 +504,41 @@ const commands = {
     console.log(`  原设备 ID 会一起恢复；同一 Harness 里不要同时运行两份相同设备 ID。`);
   },
 
-  async rotate(args) {
-    const { values } = parse(args, {
+  /** 无界面模式（n0ts serve）也能处理附近设备的请求加入。 */
+  async requests(args) {
+    const [sub = 'ls', ...rest] = args;
+    const { values, positionals } = parse(
+      rest,
+      { ...adminArgs(), json: { type: 'boolean' } },
+      { allowPositionals: true },
+    );
+    const client = await localClient(values);
+    if (sub === 'ls' || sub === 'list') {
+      const data = await client.call('/api/join-requests');
+      const items = (data.requests || []).filter((item) => item.status === 'pending');
+      if (values.json) return printJson(items);
+      if (!items.length) return console.log(`\n  ${c.dim('没有待确认的加入请求')}\n`);
+      console.log('');
+      table(items, [
+        { key: 'device', label: '设备', width: 20, format: (v) => v?.name || '-' },
+        { key: 'platform', label: '平台', width: 10, format: (_, row) => row.device?.platform || '-' },
+        { key: 'ip', label: '来源 IP', width: 16 },
+        { key: 'id', label: '请求 ID', width: 26 },
+      ]);
+      console.log(`\n  允许：${c.cyan('n0ts requests approve <请求 ID>')}   拒绝：n0ts requests reject <请求 ID>\n`);
+      return;
+    }
+    if (sub === 'approve' || sub === 'reject') {
+      const id = positionals[0];
+      if (!id) throw new N0tsError(`用法：n0ts requests ${sub} <请求 ID>`);
+      const result = await client.call(`/api/join-requests/${encodeURIComponent(id)}/${sub}`, { method: 'POST', body: {} });
+      console.log(`\n  ${c.green('✓')} 已${sub === 'approve' ? '允许' : '拒绝'}「${result.request?.device?.name || id}」加入\n`);
+      return;
+    }
+    throw new N0tsError(`未知子命令：requests ${sub}（可用 ls / approve / reject）`);
+  },
+
+  async rotate(args) {    const { values } = parse(args, {
       ...adminArgs(),
       json: { type: 'boolean' },
       'skip-push': { type: 'boolean' },
@@ -765,6 +798,7 @@ function printHelp() {
     approve <id>                批准等待确认的任务
     devices                     设备列表
     devices rm <id> [--rotate]  移除设备（可同时轮换共享密钥）
+    requests [ls|approve|reject] 处理附近设备的加入请求（无界面模式用）
     rotate                      轮换共享密钥（移除设备/怀疑泄漏后使用）
     export --out <目录>         备份整个 Harness（含密钥，可迁移）
     import --from <目录>        从备份恢复/迁移
