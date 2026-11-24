@@ -129,7 +129,10 @@ export function createDeviceTools({ core }) {
         additionalProperties: false,
       },
       async run(args) {
-        const target = assertWritable(String(args?.path || ''));
+        const path = String(args?.path || '').trim();
+        // 参数被截断/模型只给了 raw 时，不能把 cwd 当成文件路径去写。
+        if (!path) throw new N0tsError('write_file 需要完整的 path', { code: 'tool_bad_args', status: 400 });
+        const target = assertWritable(path);
         const content = String(args?.content ?? '');
         if (Buffer.byteLength(content, 'utf8') > MAX_WRITE_BYTES) {
           throw new N0tsError('文件太大，P1 限制 256KB', { code: 'tool_too_large', status: 400 });

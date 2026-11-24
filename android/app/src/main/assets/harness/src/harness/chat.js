@@ -88,6 +88,30 @@ async function withToolTimeout(name, promise, limits = /** @type {Record<string,
 /** 重复调用提醒阈值：同一工具 + 同一参数连续第 3/5/8 次时提醒一次。 */
 const REPEAT_THRESHOLDS = [3, 5, 8];
 
+/** 解析模型给的工具参数；代码块/前后说明/被截断的情况给出可修复的错误。 */
+function parseToolArguments(raw) {
+  const text = String(raw ?? '').trim();
+  if (!text) return {};
+  const cleaned = text
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
+  try {
+    return JSON.parse(cleaned);
+  } catch {
+    const start = cleaned.indexOf('{');
+    const end = cleaned.lastIndexOf('}');
+    if (start >= 0 && end > start) {
+      try {
+        return JSON.parse(cleaned.slice(start, end + 1));
+      } catch {
+        /* 继续报清晰错误 */
+      }
+    }
+    throw new Error(`工具参数不是合法 JSON（${cleaned.length} 字符，可能被截断），请把文件拆小或分段写`);
+  }
+}
+
 function argsSignature(name, args) {
   const sorted = Object.keys(args || {}).sort().map((key) => [key, args[key]]);
   return `${name}:${JSON.stringify(sorted).slice(0, 500)}`;
@@ -886,7 +910,9 @@ export class ChatService {
         messages: convo,
         system,
         tools: schemas,
-        maxTokens: 1200,
+        // 工具参数（写文件、补丁）也算在输出 token 里；1200 会在写稍长的代码时
+        // 把 JSON 截断，导致 write_file 拿到半截参数。给工具轮留足空间。
+        maxTokens: 4096,
         stream: true,
         signal,
         // 同一个 Harness 用同一个会话 id：OpenCode Go 用它做路由与缓存。
@@ -920,10 +946,11 @@ export class ChatService {
           calls += 1;
 
           let args = {};
+          let argsError = '';
           try {
-            args = JSON.parse(call.arguments || '{}');
-          } catch {
-            args = { raw: call.arguments };
+            args = parseToolArguments(call.arguments);
+          } catch (err) {
+            argsError = err.message;
           }
           this.emit({ type: 'tool.start', runId, name: call.name, args });
           // 重复调用检测：连续用同样的参数调同一个工具时，提醒模型换方法（不阻断）。
@@ -939,6 +966,7 @@ export class ChatService {
           let approved = false;
           const toolStartedAt = Date.now();
           try {
+            if (argsError) throw new N0tsError(argsError, { code: 'tool_bad_args', status: 400 });
             if (!tool) throw new N0tsError(`不认识这个工具：${call.name}`, { code: 'tool_unknown' });
             const needsApproval = typeof tool.approval === 'function' ? Boolean(tool.approval()) : Boolean(tool.approval);
             if (needsApproval) {
