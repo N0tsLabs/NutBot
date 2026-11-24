@@ -7,7 +7,7 @@
 | 范围 | 方式 |
 |---|---|
 | `/api/*` | `Authorization: Bearer <uiToken>`，token 在软件目录（服务端为服务端目录）的 `harness.json` |
-| `/peer/hello`、`/peer/pair`、`/join/*` | 公开（pair 为旧版一次性配对码；`/join/*` 需加入密码） |
+| `/peer/hello`、`/join/*` | 公开（`/join/*` 需加入密码） |
 | `/peer/*` 其它 | HMAC-SHA256 签名 |
 
 SSE 可以用 `?token=`（浏览器 EventSource 不能设 Header）。
@@ -38,35 +38,6 @@ n0ts-peer-v1
 
 校验：时间戳 ±120 秒；nonce 在 TTL 内不能重复；设备必须在名册里。
 
-## 3. 配对
-
-### `POST /peer/pair`（公开）
-
-请求：
-
-```json
-{
-  "code": "K7M2-9QXA",
-  "device": { "id": "dev_x", "name": "笔记本", "platform": "win32", "endpoint": "http://192.168.1.20:17890" },
-  "publicKey": "<X25519 SPKI DER, base64>"
-}
-```
-
-响应：
-
-```json
-{
-  "ok": true,
-  "harnessId": "hs_x",
-  "publicKey": "<A 的临时公钥>",
-  "iv": "<base64>",
-  "tag": "<base64>",
-  "payload": "<AES-256-GCM 密文，内含 harnessId/key/keyEpoch/name/createdAt>"
-}
-```
-
-密钥派生：`HKDF-SHA256(ECDH(shared), salt=SHA256(code), info="n0ts-pair-v1", 32)`。
-
 ### `GET /peer/hello`
 
 ```json
@@ -86,7 +57,6 @@ POST /join/complete    { challengeId, device, proof, publicKey }
 
 `proof = HMAC-SHA256(scrypt(password, salt), serverId + nonce + deviceId)`。
 服务端校验后通过 ECDH 临时密钥 + AES-GCM 下发 Harness 凭据；密码不落明文、不传输。
-旧版 `/peer/pair` 配对码保留作兼容，客户端不再使用。
 
 ### `POST /peer/rekey`（签名，可用旧 epoch）
 
@@ -152,12 +122,11 @@ sha256 内容寻址，天然去重与校验。
 | GET | `/api/bootstrap` | 是否已初始化、Harness/设备/统计（公开） |
 | POST | `/api/login` | 校验 uiToken |
 | POST | `/api/harness/init` | 创建 Harness（未初始化时） |
-| POST | `/api/pair/join` | 加入 Harness（未初始化时） |
+| POST | `/api/join` / `/api/server/join` | 用地址 + 加入密码加入集群（未初始化时） |
 | GET/PUT | `/api/harness` | 名字、人格 |
 | GET/PUT | `/api/config` | 策略、agent 模板 |
 | GET | `/api/devices` | 名册 + 在线状态 |
 | PATCH/DELETE | `/api/devices/:id` | 改地址/名字、移除 |
-| POST | `/api/pair/start` | 生成配对码/链接/payload |
 | GET/POST | `/api/tasks` | 聚合列表（本地+远端）、创建 |
 | GET | `/api/tasks/:id?deviceId=` | 详情（远端代理） |
 | POST | `/api/tasks/:id/{cancel,approve,reject}` | 操作（远端代理） |
@@ -179,7 +148,6 @@ SSE 事件：`hello`、`task.updated`、`task.output`、`device.updated`、`stat
 | `not_initialized` | 409 | 还没加入 Harness |
 | `already_initialized` | 400 | 已经加入，不能再 init/join |
 | `unauthorized` | 401 | UI 令牌错误 |
-| `pair_code_invalid` | 401 | 配对码错误/过期/已用 |
 | `peer_unsigned` / `peer_bad_signature` | 401 | 签名缺失或不匹配 |
 | `peer_replay` | 401 | nonce 重放 |
 | `peer_clock_skew` | 401 | 时间戳超窗 |

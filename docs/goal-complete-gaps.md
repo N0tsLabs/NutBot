@@ -17,7 +17,7 @@
 - [x] **覆盖率门槛**：`npm run test:coverage`（行 80% / 分支 65% / 函数 70%），CI 使用同一命令
 - [x] **CI 冒烟**：`live:local`（10 项）与 `live:lan`（9 项）进 CI
 - [x] **文档守卫**：乱码与失效相对链接检查（`test/docs.test.js`）；恢复被写坏的 roadmap/phase5 文档
-- [x] **回归矩阵**：17 组 / 305 用例 / 0 失败（`docs/regression.md`）
+- [x] **回归矩阵**：17 组 / 303 用例 / 0 失败（`docs/regression.md`）
 
 ## 仍需后续处理
 
@@ -32,10 +32,10 @@
 
 ```text
 npm run typecheck         通过
-npm test                  305 / 305 通过
-npm run test:coverage     通过（all files: lines 87.28% / branches 73.98% / functions 82.89%）
+npm test                  303 / 303 通过
+npm run test:coverage     通过（all files: lines 87.19% / branches 74.39% / functions 82.77%）
 npm run live:local        10 / 10 通过
 npm run live:lan          9 / 9 通过
 sync-android-assets --check  通过（84 个文件）
-npm run regression        17 组 / 305 用例 / 0 失败
+npm run regression        17 组 / 303 用例 / 0 失败
 ```

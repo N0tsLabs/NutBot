@@ -9,16 +9,13 @@
 import { createLogger } from '../core/logger.js';
 import { N0tsError, badRequest, notFound } from '../core/errors.js';
 import { VERSION, currentEpoch, keyForEpoch } from '../core/config.js';
-import { acceptPair, verifySignature } from './pairing.js';
+import { verifySignature } from './pairing.js';
 import { sendJson } from './http.js';
 import { REKEY_PATH, applyPushedPackage } from './rekey.js';
 
-const PAIR_WINDOW_MS = 10 * 60 * 1000;
-const PAIR_MAX_ATTEMPTS = 20;
-
 export class PeerServer {
   /**
-   * @param {{ settings: any, state: any, memory: any, tasks: any, blobs?: any, codeStore: any, nonces: any, logger?: any, linkServer?: any, localFetch?: Function, onRekeyApplied?: (applied: any) => void }} options
+   * @param {{ settings: any, state: any, memory: any, tasks: any, blobs?: any, nonces: any, logger?: any, linkServer?: any, localFetch?: Function, onRekeyApplied?: (applied: any) => void }} options
    */
   constructor(options) {
     this.settings = options.settings;
@@ -26,14 +23,11 @@ export class PeerServer {
     this.memory = options.memory;
     this.tasks = options.tasks;
     this.blobs = options.blobs;
-    this.codeStore = options.codeStore;
     this.nonces = options.nonces;
     this.linkServer = options.linkServer || null;
     this.localFetch = options.localFetch || null;
     this.onRekeyApplied = options.onRekeyApplied || null;
     this.logger = options.logger || createLogger('peer');
-    /** @type {Map<string, { count: number, resetAt: number }>} */
-    this.pairAttempts = new Map();
   }
 
   /**
@@ -55,24 +49,6 @@ export class PeerServer {
         time: new Date().toISOString(),
       });
       return true;
-    }
-
-    if (path === '/peer/pair' && req.method === 'POST') {
-      this.guardPairRate(req);
-      const body = parseJson(rawBody);
-      const result = acceptPair({
-        body,
-        codeStore: this.codeStore,
-        state: this.state,
-        settings: this.settings,
-        logger: this.logger,
-      });
-      sendJson(res, 200, result);
-      return true;
-    }
-
-    if (path === '/peer/join-request' && req.method === 'POST') {
-      throw new N0tsError('已改为地址 + 密码加入，请升级对方设备', { code: 'join_requires_password', status: 410 });
     }
 
     if (!path.startsWith('/peer/')) return false;
@@ -262,20 +238,6 @@ export class PeerServer {
 
     sendJson(res, 404, { ok: false, error: { code: 'peer_not_found', message: `未知对端接口 ${req.method} ${path}` } });
     return true;
-  }
-
-  guardPairRate(req) {    const ip = req.socket?.remoteAddress || 'unknown';
-    const now = Date.now();
-    const record = this.pairAttempts.get(ip) || { count: 0, resetAt: now + PAIR_WINDOW_MS };
-    if (record.resetAt < now) {
-      record.count = 0;
-      record.resetAt = now + PAIR_WINDOW_MS;
-    }
-    record.count += 1;
-    this.pairAttempts.set(ip, record);
-    if (record.count > PAIR_MAX_ATTEMPTS) {
-      throw Object.assign(new Error('配对请求过于频繁，请稍后再试'), { status: 429, code: 'rate_limited' });
-    }
   }
 
   refreshEndpoint(deviceId, req) {

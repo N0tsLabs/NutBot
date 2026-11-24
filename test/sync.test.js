@@ -38,7 +38,7 @@ async function call(base, path, options = {}) {
   return data;
 }
 
-test('两台设备配对后共享一个 Harness：人格/配置/记忆同步，可跨设备执行任务', { timeout: 90_000 }, async (t) => {
+test('两台设备密码加入后共享一个 Harness：人格/配置/记忆同步，可跨设备执行任务', { timeout: 90_000 }, async (t) => {
   const previousAdvertise = process.env.N0TS_ADVERTISE_HOST;
   process.env.N0TS_ADVERTISE_HOST = '127.0.0.1';
 
@@ -68,6 +68,7 @@ test('两台设备配对后共享一个 Harness：人格/配置/记忆同步，�
       userName: '测试用户',
       persona: { tone: '简洁直接', boundaries: '不替我做大决定' },
       proactive: { enabled: false },
+      joinPassword: 'sync-password-123',
     },
   });
   const tokenA = created.uiToken;
@@ -78,15 +79,13 @@ test('两台设备配对后共享一个 Harness：人格/配置/记忆同步，�
   assert.equal(created.proactive.enabled, false);
   assert.equal(created.harness.persona.tone, '简洁直接');
 
-  // 2. 生成配对信息
-  const pair = await call(baseA, '/api/pair/start', { method: 'POST', token: tokenA });
-  assert.match(pair.code, /^[A-Z2-9]{4}-[A-Z2-9]{4}$/);
-  assert.ok(pair.payload.length > 10);
-
-  // 3. 第二台设备加入
+  // 2. 第二台设备用地址 + 密码加入
   B = await startHarness({ home: homeB, port: 0, host: '127.0.0.1', logger: silent });
   const baseB = `http://127.0.0.1:${B.port}`;
-  const joined = await call(baseB, '/api/pair/join', { method: 'POST', body: { pairing: pair.payload, deviceName: '笔记本' } });
+  const joined = await call(baseB, '/api/join', {
+    method: 'POST',
+    body: { serverUrl: baseA, password: 'sync-password-123', deviceName: '笔记本' },
+  });
   const tokenB = joined.uiToken;
   assert.equal(joined.initialized, true);
   assert.equal(joined.harness.id, created.harness.id, '两台设备属于同一个 Harness');

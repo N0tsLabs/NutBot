@@ -17,7 +17,7 @@ import { TaskService } from './tasks.js';
 import { runTask } from './runner.js';
 import { AuditLog } from './audit.js';
 import { HarnessState } from './state.js';
-import { NonceCache, PairCodeStore, joinHarness, peerRequest } from './pairing.js';
+import { NonceCache, peerRequest } from './pairing.js';
 import { LinkServer } from './link-server.js';
 import { ServerLink } from './link-client.js';
 import { DiscoveryService } from './discovery.js';
@@ -73,7 +73,6 @@ export class HarnessCore {  /**
     this.settings = loaded.settings;
     this.port = Number(options.port) || this.settings?.network?.port || DEFAULT_PORT;
     this.events = new EventEmitter();
-    this.codeStore = new PairCodeStore({ logger: this.logger });
     this.nonces = new NonceCache();
 
     this.memory = null;
@@ -253,38 +252,6 @@ export class HarnessCore {  /**
       });
     }
     this.kick();
-    return this.snapshot();
-  }
-
-  /** 加入局域网内的 Harness（配对码）。 */
-  async join(options) {
-    if (this.initialized) throw conflict('这台设备已经属于一个 Harness');
-    const endpoint = String(options.endpoint || '').trim();
-    if (!endpoint) throw badRequest('请填写另一台设备的地址');
-    if (!options.code) throw badRequest('请填写配对码');
-
-    const provisional = createLocalSettings({ mode: 'peer', port: this.port, deviceName: options.deviceName });
-    provisional.workdir = this.paths.home;
-
-    const payload = await joinHarness({
-      endpoint,
-      code: options.code,
-      device: {
-        id: provisional.device.id,
-        name: provisional.device.name,
-        platform: provisional.device.platform,
-        endpoint: localEndpoint(provisional, this.port),
-        publicKey: provisional.deviceKey.publicKey,
-      },
-    });
-
-    provisional.harnessId = payload.harnessId;
-    provisional.key = payload.key;
-    provisional.keyEpoch = Number(payload.keyEpoch) >= 1 ? Number(payload.keyEpoch) : 1;
-    provisional.createdAt = payload.createdAt || provisional.createdAt;
-    provisional.endpoint = localEndpoint(provisional, this.port);
-    this.settings = provisional;
-    await this.activate({ bootstrapEndpoint: endpoint, save: true });
     return this.snapshot();
   }
 
@@ -599,7 +566,6 @@ export class HarnessCore {  /**
       memory: this.memory,
       tasks: this.tasks,
       blobs: this.blobs,
-      codeStore: this.codeStore,
       nonces: this.nonces,
       linkServer: this.linkServer,
       localFetch: (path, method, body) => this.localFetch(path, method, body),

@@ -10,7 +10,7 @@ import { createLogger } from '../src/core/logger.js';
 const silent = createLogger('test', { level: 'silent' });
 const base = (port) => `http://127.0.0.1:${port}`;
 
-test('局域网直连：配对后 device.* 工具经 /peer/rpc 在另一台设备执行', async (t) => {
+test('局域网直连：密码加入后 device.* 工具经 /peer/rpc 在另一台设备执行', async (t) => {
   const homes = {
     a: mkdtempSync(join(tmpdir(), 'n0ts-peer-a-')),
     b: mkdtempSync(join(tmpdir(), 'n0ts-peer-b-')),
@@ -22,21 +22,14 @@ test('局域网直连：配对后 device.* 工具经 /peer/rpc 在另一台设�
     for (const home of Object.values(homes)) rmSync(home, { recursive: true, force: true });
   });
 
-  const a = await startHarness({ home: homes.a, port: 0, host: '0.0.0.0', logger: silent, init: { name: '坚果', deviceName: '电脑A' } });
+  const a = await startHarness({ home: homes.a, port: 0, host: '0.0.0.0', logger: silent, init: { name: '坚果', deviceName: '电脑A', joinPassword: 'test-password-123' } });
   const b = await startHarness({ home: homes.b, port: 0, host: '0.0.0.0', logger: silent });
   instances.push(a, b);
 
-  const pair = await fetch(`${base(a.port)}/api/pair/start`, {
-    method: 'POST',
-    headers: { authorization: `Bearer ${a.core.settings.uiToken}`, 'content-type': 'application/json' },
-    body: '{}',
-  }).then((response) => response.json());
-  assert.equal(pair.ok, true);
-
-  const joined = await fetch(`${base(b.port)}/api/pair/join`, {
+  const joined = await fetch(`${base(b.port)}/api/join`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ endpoint: pair.endpoint, code: pair.code, deviceName: '电脑B' }),
+    body: JSON.stringify({ serverUrl: base(a.port), password: 'test-password-123', deviceName: '电脑B' }),
   }).then((response) => response.json());
   assert.equal(joined.ok, true, JSON.stringify(joined));
 

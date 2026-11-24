@@ -31,19 +31,14 @@ test('局域网轮换：在线设备主动收包，旧密钥被拒，离线设�
     for (const home of Object.values(homes)) rmSync(home, { recursive: true, force: true });
   });
 
-  const a = await startHarness({ home: homes.a, port: 0, host: '0.0.0.0', logger: silent, init: { name: '坚果', deviceName: '电脑A' } });
+  const a = await startHarness({ home: homes.a, port: 0, host: '0.0.0.0', logger: silent, init: { name: '坚果', deviceName: '电脑A', joinPassword: 'test-password-123' } });
   const b = await startHarness({ home: homes.b, port: 0, host: '0.0.0.0', logger: silent });
   instances.push(a, b);
 
-  const pair = await fetch(`${base(a.port)}/api/pair/start`, {
-    method: 'POST',
-    headers: { authorization: `Bearer ${a.core.settings.uiToken}`, 'content-type': 'application/json' },
-    body: '{}',
-  }).then((response) => response.json());
-  const joined = await fetch(`${base(b.port)}/api/pair/join`, {
+  const joined = await fetch(`${base(b.port)}/api/join`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ endpoint: pair.endpoint, code: pair.code, deviceName: '电脑B' }),
+    body: JSON.stringify({ serverUrl: base(a.port), password: 'test-password-123', deviceName: '电脑B' }),
   }).then((response) => response.json());
   assert.equal(joined.ok, true, JSON.stringify(joined));
 

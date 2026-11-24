@@ -77,7 +77,6 @@ let coreInfo = null;
 /** @type {any} */
 let logger = console;
 let quitting = false;
-let pairLink = null;
 let updater = null;
 
 // 中文产品名统一为「坚果助手」，英文名 NutBot；N0ts 是作者/组织名。
@@ -90,16 +89,8 @@ const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) {
   app.quit();
 } else {
-  app.on('second-instance', (_event, argv) => {
-    const link = argv.find((arg) => arg.startsWith('n0ts://'));
-    if (link) deliverPairLink(link);
+  app.on('second-instance', () => {
     showWindow();
-  });
-
-  app.setAsDefaultProtocolClient('n0ts');
-  app.on('open-url', (event, url) => {
-    event.preventDefault();
-    deliverPairLink(url);
   });
 
   app
@@ -147,7 +138,6 @@ async function bootstrap() {
     updater?.check().catch(() => {});
   }, 6 * 60 * 60 * 1000).unref?.();
 
-  if (pairLink) deliverPairLink(pairLink);
 }
 
 function startCore(home) {
@@ -324,16 +314,6 @@ function wireIpc() {
   ipcMain.handle('n0ts:update-check', () => updater?.check());
   ipcMain.handle('n0ts:update-download', () => updater?.download());
   ipcMain.handle('n0ts:update-install', () => updater?.install());
-}
-
-function deliverPairLink(link) {
-  if (!mainWindow) {
-    pairLink = link;
-    return;
-  }
-  pairLink = null;
-  mainWindow.webContents.send('pair-link', link);
-  showWindow();
 }
 
 function iconPath(size) {

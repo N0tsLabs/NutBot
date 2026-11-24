@@ -25,7 +25,4 @@ contextBridge.exposeInMainWorld('n0tsDesktop', {
   onUpdateStatus: (callback) => {
     ipcRenderer.on('update-status', (_event, status) => callback(status));
   },
-  onPairLink: (callback) => {
-    ipcRenderer.on('pair-link', (_event, link) => callback(link));
-  },
 });

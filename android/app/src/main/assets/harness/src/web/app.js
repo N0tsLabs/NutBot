@@ -5560,18 +5560,4 @@ $('#nav').addEventListener('click', (event) => {
   if (button) navigate(button.dataset.route);
 });
 
-window.n0tsDesktop?.onPairLink?.((link) => {
-  try {
-    const url = new URL(link);
-    if (state.bootstrap?.initialized) return;
-    wizard.data.join.endpoint = url.searchParams.get('endpoint') || '';
-    wizard.data.join.password = '';
-    showWizard('join');
-    wizard.step = wizard.data.join.endpoint ? 1 : 0;
-    renderWizard();
-  } catch {
-    /* ignore */
-  }
-});
-
 boot();

@@ -138,11 +138,12 @@ export class ProactiveService {
       if (!reference || now.getTime() - reference < IDLE_MINUTES * 60_000) return null;
     }
 
-    // 集群里只让一台设备负责。
+    // 集群里只让一台设备负责：服务器大脑优先；peer 模式按 id 最小。
     try {
       const cluster = await this.core.cluster();
       const online = (cluster.devices || []).filter((device) => device.online !== false);
-      if (online.length > 1) {
+      const selfIsServer = online.some((device) => device.id === this.core.deviceId && device.role === 'server');
+      if (!selfIsServer && online.length > 1) {
         const owner = online.map((device) => device.id).sort()[0];
         if (owner !== this.core.deviceId) return null;
       }

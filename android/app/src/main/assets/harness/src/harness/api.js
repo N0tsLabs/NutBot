@@ -58,7 +58,6 @@ export function createApi(core) {
     ['GET', '/api/bootstrap', 'public', bootstrap],
     ['POST', '/api/login', 'public', login],
     ['POST', '/api/harness/init', 'init', initHarness],
-    ['POST', '/api/pair/join', 'init', joinHarnessHandler],
     ['POST', '/api/server/join', 'init', joinServerHandler],
     ['POST', '/api/join', 'init', joinServerHandler],
     ['POST', '/api/server/merge', 'admin', mergeServerHandler],
@@ -77,7 +76,6 @@ export function createApi(core) {
     ['GET', '/api/discovery', 'admin', listNearby],
     ['PATCH', '/api/devices/:id', 'admin', updateDevice],
     ['DELETE', '/api/devices/:id', 'admin', removeDevice],
-    ['POST', '/api/pair/start', 'admin', startPair],
 
     ['GET', '/api/tasks', 'admin', listTasks],
     ['POST', '/api/tasks', 'admin', createTask],
@@ -348,15 +346,6 @@ async function setupTest({ core, body }) {
   return { ok: true, ...result };
 }
 
-async function joinHarnessHandler({ core, body }) {
-  const parsed = parsePairingInput(body?.pairing) || { endpoint: '', code: '' };
-  const endpoint = String(body?.endpoint || parsed.endpoint || '').trim();
-  const code = String(body?.code || parsed.code || '').trim();
-  if (!endpoint || !code) throw badRequest('请粘贴配对信息，或同时填写地址与配对码');
-  const snapshot = await core.join({ endpoint, code, deviceName: body?.deviceName });
-  return { ok: true, ...snapshot, uiToken: core.settings.uiToken };
-}
-
 async function joinServerHandler({ core, body }) {
   const serverUrl = String(body?.serverUrl || body?.endpoint || '').trim();
   const password = String(body?.password || '');
@@ -552,23 +541,6 @@ function removeDevice({ core, params }) {
   core.linkServer?.revoke(params.id);
   core.kick();
   return { ok: true };
-}
-
-function startPair({ core }) {
-  assertInitialized(core);
-  if (core.mode === 'client') throw badRequest('客户端模式下由服务器负责配对');
-  const pair = core.codeStore.create();
-  const endpoint = core.endpoint();
-  const link = `n0ts://pair?endpoint=${encodeURIComponent(endpoint)}&code=${encodeURIComponent(pair.code)}`;
-  return {
-    ok: true,
-    ...pair,
-    endpoint,
-    harnessId: core.settings.harnessId,
-    harnessName: core.state.profile().name,
-    link,
-    payload: Buffer.from(JSON.stringify({ endpoint, code: pair.code }), 'utf8').toString('base64url'),
-  };
 }
 
 /* ------------------------------- 任务 ------------------------------- */
@@ -2211,30 +2183,6 @@ function parseJson(raw) {
     return JSON.parse(raw.toString('utf8'));
   } catch {
     throw badRequest('请求体不是合法 JSON');
-  }
-}
-
-/** 支持三种粘贴格式：n0ts:// 链接、base64 配对串、或纯 JSON。 */
-/**
- * @param {string} input
- * @returns {{ endpoint: string, code: string } | null}
- */
-export function parsePairingInput(input) {
-  const text = String(input || '').trim();
-  if (!text) return null;
-  try {
-    if (text.startsWith('n0ts://')) {
-      const url = new URL(text);
-      return { endpoint: url.searchParams.get('endpoint') || '', code: url.searchParams.get('code') || '' };
-    }
-    if (text.startsWith('{')) {
-      const parsed = JSON.parse(text);
-      return { endpoint: parsed.endpoint, code: parsed.code };
-    }
-    const parsed = JSON.parse(Buffer.from(text, 'base64url').toString('utf8'));
-    return { endpoint: parsed.endpoint, code: parsed.code };
-  } catch {
-    return null;
   }
 }
 

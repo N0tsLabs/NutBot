@@ -3,7 +3,6 @@ import assert from 'node:assert/strict';
 import { createHash, createHmac } from 'node:crypto';
 import {
   NonceCache,
-  PairCodeStore,
   canonicalRequest,
   signHeaders,
   verifySignature,
@@ -14,24 +13,6 @@ const KEY = 'test-shared-key';
 function fakeRequest(headers, method = 'POST') {
   return { headers, method };
 }
-
-test('配对码一次性、大小写/空格归一化', () => {
-  const store = new PairCodeStore();
-  const { code } = store.create();
-  assert.match(code, /^[A-Z2-9]{4}-[A-Z2-9]{4}$/);
-  assert.equal(store.consume(code.toLowerCase()), true);
-  assert.equal(store.consume(code), false, '第二次使用必须失败');
-});
-
-test('过期的配对码不可用', () => {
-  const store = new PairCodeStore({ ttlMs: 1 });
-  const { code } = store.create();
-  const wait = Date.now() + 5;
-  while (Date.now() < wait) {
-    /* busy wait 5ms */
-  }
-  assert.equal(store.consume(code), false);
-});
 
 test('签名可被验证，篡改路径/请求体/时间戳都会失败', () => {
   const nonces = new NonceCache();

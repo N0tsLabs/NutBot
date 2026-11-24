@@ -8,7 +8,6 @@ export { HarnessState } from './harness/state.js';
 export { PeerManager } from './harness/peers.js';
 export { TaskService } from './harness/tasks.js';
 export { ScheduleRunner } from './harness/scheduler.js';
-export { joinHarness, acceptPair, PairCodeStore } from './harness/pairing.js';
 export { MemoryStore } from './memory/store.js';
 export { MemoryService } from './memory/service.js';
 export { BlobStore } from './memory/blobs.js';
