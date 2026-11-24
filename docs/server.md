@@ -164,6 +164,22 @@ n0ts task "echo hello" --wait
 `--reset-password` 只影响之后新加入的设备；已经加入的设备用各自令牌，仍可连接。
 要彻底收回权限，先移除设备再重置密码。
 
+### 7.1 升级与自动更新
+
+桌面安装版会通过 GitHub Releases 检查更新（启动后 8 秒检查一次，之后每 6 小时检查）；有 Release 时可在设置页下载并重启安装。便携版会打开下载页，手动替换目录。
+
+服务端升级：
+
+```bash
+# Windows
+powershell -ExecutionPolicy Bypass -File deploy/update.ps1 -Restart
+
+# Linux
+bash deploy/update.sh --restart
+```
+
+脚本执行 `git pull --ff-only`、`npm ci --omit=dev`，有 PM2 或 systemd 时重启。默认不自动执行，避免在用户对话中途重启；需要定时更新可以用计划任务/cron 调用脚本。
+
 ---
 
 ## 8. 安全清单（HTTP 版）
