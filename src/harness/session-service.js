@@ -10,6 +10,8 @@
 import { ChatService } from './chat.js';
 import { randomId } from '../core/ids.js';
 import { N0tsError } from '../core/errors.js';
+import { mkdirSync } from 'node:fs';
+import { join } from 'node:path';
 import {
   MAIN_SESSION,
   acceptanceItems,
@@ -154,7 +156,19 @@ export class SessionService {
 
   /** 建一个任务；默认立刻开跑，start:false 时先排队。 */
   createTask(input = {}) {
-    const session = createTask(this.core, input);
+    // 一个任务 = 一个工作文件夹。用户没指定目录时，默认在 work 下按任务名建目录；
+    // 用户明确给了路径时，授权范围就是那个目录。
+    const base = String(input.workdir || '').trim()
+      || this.core.state?.get?.('config/workspace', '')
+      || join(this.core.home || process.cwd(), 'work');
+    const label = String(input.title || input.objective || '任务').slice(0, 40);
+    const workdir = String(input.workdir || '').trim() || join(base, safeFolderName(label));
+    try {
+      mkdirSync(workdir, { recursive: true });
+    } catch {
+      /* 目录创建失败时让任务自己报错，不在这里吞掉 */
+    }
+    const session = createTask(this.core, { ...input, workdir });
     if (session.serialGroup) {
       const queue = this.serialQueues.get(session.serialGroup) || [];
       queue.push(session.id);
@@ -632,6 +646,16 @@ export class SessionService {
     ].filter(Boolean).join('\n');
     void main.send({ text, internal: true }).catch(() => {});
   }
+}
+
+function safeFolderName(value) {
+  const name = String(value || '任务')
+    .replace(/[\\/:*?"<>|]/g, '_')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 40)
+    .replace(/[. ]+$/g, '');
+  return name || '任务';
 }
 
 function buildTaskPrompt(session) {

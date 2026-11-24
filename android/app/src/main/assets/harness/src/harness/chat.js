@@ -225,7 +225,11 @@ export class ChatService {
     /** 这个实例负责的会话；主会话 id 固定为 main。 */
     this.sessionId = options.sessionId || 'main';
     this.chatFn = options.chatFn || chatCompletion;
-    this.tools = createAssistantTools({ core: this.core, sessionId: this.sessionId });
+    const session = this.sessionId === 'main' ? null : this.core.sessions?.get?.(this.sessionId);
+    const workspace = this.sessionId === 'main'
+      ? ''
+      : (session?.workdir || this.core.state?.get?.('config/workspace', '') || join(this.core.home || process.cwd(), 'work'));
+    this.tools = createAssistantTools({ core: this.core, sessionId: this.sessionId, workspace });
     // 手机内核：只给模型能真正执行的工具，避免它反复调用不存在的浏览器/任务/MCP。
     // 任务会话额外保留 finish_task，否则模型无法把任务标成 done/blocked。
     if (process.platform === 'android') {

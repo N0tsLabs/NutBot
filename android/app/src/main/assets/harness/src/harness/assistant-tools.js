@@ -17,7 +17,7 @@ const execFileAsync = promisify(execFile);
 import { randomId } from '../core/ids.js';
 import { currentEpoch } from '../core/config.js';
 import { detectObstacle, isAppAllowed } from './phone-adb.js';
-import { join } from 'node:path';
+import { isAbsolute, join, relative, resolve } from 'node:path';
 import { MAX_ACTIVE_TASKS } from './sessions.js';
 import { buildManualFact } from '../memory/remember.js';
 
@@ -129,7 +129,7 @@ async function execOn(core, target, tool, args, approved = false) {
   throw new N0tsError('无法连接到目标设备', { code: 'device_unreachable', status: 502 });
 }
 
-export function createAssistantTools({ core, sessionId = 'main' }) {
+export function createAssistantTools({ core, sessionId = 'main', workspace = '' }) {
   const deviceParam = {
     type: 'string',
     description: '目标设备名称或 ID；auto 表示由你根据上下文选择（默认本机）',
@@ -1393,6 +1393,39 @@ export function createAssistantTools({ core, sessionId = 'main' }) {
       if (!tool?.parameters?.properties?.device || typeof tool.run !== 'function') continue;
       const original = tool.run;
       tool.run = (args = {}, context) => original.call(tool, { device: boundDevice, ...(args || {}) }, context);
+    }
+  }
+
+  // 任务会话的工作区沙盒：写文件和命令 cwd 只能在会话目录内。
+  // 主会话 workspace 为空，不在这里拦；实际工作应交给任务会话。
+  if (workspace) {
+    const root = resolve(workspace);
+    const inside = (target) => {
+      const full = resolve(root, String(target || '.'));
+      const rel = relative(root, full);
+      return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
+    };
+    const deny = (target) => {
+      throw new N0tsError(`当前会话工作区是 ${root}，不能操作工作区外的路径：${target}。请让用户把目标目录作为任务工作区。`, {
+        code: 'workspace_denied',
+        status: 403,
+      });
+    };
+    if (tools.write_file?.run) {
+      const original = tools.write_file.run;
+      tools.write_file.run = (args = {}, context) => {
+        const target = String(args?.path || '').trim();
+        if (!inside(target)) deny(target);
+        return original.call(tools.write_file, { ...args, path: resolve(root, target) }, context);
+      };
+    }
+    if (tools.run?.run) {
+      const original = tools.run.run;
+      tools.run.run = (args = {}, context) => {
+        const cwd = String(args?.cwd || '').trim() || root;
+        if (!inside(cwd)) deny(cwd);
+        return original.call(tools.run, { ...args, cwd: resolve(root, cwd) }, context);
+      };
     }
   }
   return tools;
