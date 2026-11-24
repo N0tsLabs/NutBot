@@ -787,7 +787,14 @@ function showApp() {
 }
 
 async function refreshAll() {
-  await Promise.allSettled([refreshDevices(), refreshTasks(), refreshSkills(), refreshOnlineDevices(), refreshOutbox()]);
+  await Promise.allSettled([
+    refreshDevices(),
+    refreshTasks(),
+    refreshSkills(),
+    refreshOnlineDevices(),
+    refreshOutbox(),
+    api('/api/config').then((data) => { state.workspace = data.workspace || ''; }).catch(() => {}),
+  ]);
   renderChrome();
   clearInterval(state.onlineTimer);
   state.onlineTimer = setInterval(refreshOnlineDevices, 20_000);
@@ -1855,7 +1862,8 @@ function updateChatMeta() {
     ? `${state.chat.quickModels.default.model}`
     : '未配置模型';
   const run = state.chat.lastRun;
-  const parts = [device, model];
+  const workspace = currentSession()?.workdir || state.workspace || '';
+  const parts = [device, model, workspace ? `工作区 ${truncate(workspace, 52)}` : ''];
   if (run) {
     if (run.steps) parts.push(`${run.steps} 步`);
     if (run.tools) parts.push(`${run.tools} 次工具`);
@@ -1863,7 +1871,7 @@ function updateChatMeta() {
     if (usage?.input || usage?.output) parts.push(`${usage.input || 0} in / ${usage.output || 0} out`);
   }
   const goal = state.chat.goal;
-  const left = h('span', { class: 'app-status-left' }, parts.join(' · '));
+  const left = h('span', { class: 'app-status-left' }, parts.filter(Boolean).join(' · '));
   const right = h('span', { class: 'app-status-right' },
     goal ? h('span', { class: `app-status-goal ${goal.status}` }, `目标 ${goal.rounds}/${goal.maxRounds}`) : null,
     state.chat.planMode ? h('span', { class: 'app-status-plan' }, '计划模式') : null,
