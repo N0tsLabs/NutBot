@@ -5,11 +5,6 @@
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <meta name="theme-color" content="#0e1014" />
     <title>坚果助手</title>
-    <script>
-      try {
-        document.documentElement.dataset.theme = localStorage.getItem('n0ts.theme') === 'light' ? 'light' : 'dark';
-      } catch {}
-    </script>
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
     <link rel="icon" href="/favicon.png" sizes="64x64" type="image/png" />
     <link rel="manifest" href="/manifest.webmanifest" />
@@ -43,7 +38,8 @@
     </div>
 
     <div id="app" class="shell hidden">
-      <aside class="sidebar">
+      <div id="sidebar-backdrop" class="sidebar-backdrop hidden"></div>
+      <aside class="sidebar" id="sidebar">
         <div class="brand">
           <img class="brand-logo" src="/icon.png" alt="" />
           <div class="brand-text">
@@ -83,7 +79,8 @@
 
       <main class="main">
         <header class="main-head">
-          <div>
+          <button id="mobile-menu" class="mobile-menu" type="button" aria-label="打开菜单">☰</button>
+          <div class="main-head-text">
             <h1 id="page-title">对话</h1>
             <p class="muted small" id="page-sub"></p>
           </div>

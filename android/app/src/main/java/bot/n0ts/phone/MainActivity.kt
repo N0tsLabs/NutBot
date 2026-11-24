@@ -96,15 +96,18 @@ class MainActivity : AppCompatActivity() {
     private var chatInputView: EditText? = null
     private var voiceIO: VoiceIO? = null
     private var voiceReplyPending = false
+    private var nativeMode = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        nativeMode = intent?.getStringExtra("native") != null
         voiceIO = VoiceIO(this)
         SecurePrefs.migrate(this)
         WindowCompat.setDecorFitsSystemWindows(window, false)
         loadSession()
         if (token.isNotEmpty() || LocalHarness.ensureToken(this).isNotEmpty()) {
             showShell()
+            if (nativeMode) showPage("settings")
             // 先把自己配给本机内核，再启动控制服务；顺序反了服务会拿到旧配置。
             Thread {
                 if (NodeRuntime.running) LocalHarness.selfPair(this)
@@ -248,6 +251,13 @@ class MainActivity : AppCompatActivity() {
     /* ------------------------------ 主界面 ------------------------------ */
 
     private fun showShell() {
+        // 默认进入和桌面一致的 Web UI；只有从网页点“手机权限”时才回到原生设置页。
+        if (!nativeMode) {
+            android.util.Log.i("NutBotWeb", "MainActivity -> WebShell")
+            startActivity(Intent(this, WebShellActivity::class.java))
+            finish()
+            return
+        }
         setContentView(R.layout.activity_main)
         applyInsets(findViewById(R.id.content))
         drawer = findViewById(R.id.drawer)
@@ -1418,7 +1428,9 @@ class MainActivity : AppCompatActivity() {
         container().removeAllViews()
         container().addView(view)
         if (previousScroll > 0) view.post { view.scrollTo(0, previousScroll) }
-        view.findViewById<ImageButton>(R.id.back_button).setOnClickListener { showPage("chat") }
+        view.findViewById<ImageButton>(R.id.back_button).setOnClickListener {
+            if (nativeMode) finish() else showPage("chat")
+        }
         val permissionList = view.findViewById<LinearLayout>(R.id.permission_list)
         val connectionList = view.findViewById<LinearLayout>(R.id.connection_list)
         val assistantList = view.findViewById<LinearLayout>(R.id.assistant_list)

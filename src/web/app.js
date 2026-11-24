@@ -832,6 +832,8 @@ function dedupeDevices(devices = []) {
   const serverLoopback = ['127.0.0.1', 'localhost', '::1'].includes(serverHost);
   const grouped = new Map();
   for (const device of devices) {
+    // 没有地址的旧记录既不能连也不能同步，直接不显示。
+    if (!device.endpoint && !device.self) continue;
     const host = endpointHost(device.endpoint);
     // 当前设备的地址上又出现一个“客户端”，是同一台机器的重复记录。
     if (host && selfHost && host === selfHost && !device.self && device.role !== 'server') continue;
@@ -1060,10 +1062,21 @@ function setConn(online, text) {
 
 /* --------------------------------- 路由 --------------------------------- */
 
+function openMobileSidebar() {
+  $('#sidebar')?.classList.add('open');
+  $('#sidebar-backdrop')?.classList.remove('hidden');
+}
+
+function closeMobileSidebar() {
+  $('#sidebar')?.classList.remove('open');
+  $('#sidebar-backdrop')?.classList.add('hidden');
+}
+
 function navigate(route, options = {}) {
   if (!ROUTES.some(([id]) => id === route)) route = 'assistant';
   state.route = route;
   if (options.push !== false) location.hash = route;
+  closeMobileSidebar();
   renderChrome();
   render();
 }
@@ -2339,10 +2352,22 @@ function updatePttButton() {
 
 /** 语音状态变了就刷新一次「＋」菜单里的文案。 */
 
+function nativeVoiceBridge() {
+  return window.NutBotNative && typeof window.NutBotNative.startVoice === 'function'
+    ? window.NutBotNative
+    : null;
+}
+
 async function startPushToTalk() {
   if (state.voice.ptt) return;
   state.voice.ptt = true;
   updatePttButton();
+  const native = nativeVoiceBridge();
+  if (native) {
+    // 安卓端用系统语音识别，识别结果由 window.NutBotVoice 送回页面。
+    native.startVoice();
+    return;
+  }
   try {
     await api('/api/voice/ptt', { method: 'POST', body: { action: 'start' } });
   } catch (err) {
@@ -2356,6 +2381,11 @@ function stopPushToTalk() {
   if (!state.voice.ptt) return;
   state.voice.ptt = false;
   updatePttButton();
+  const native = nativeVoiceBridge();
+  if (native) {
+    native.stopVoice();
+    return;
+  }
   // 给识别器一点时间把最后一句收尾，再停止。
   setTimeout(() => {
     api('/api/voice/ptt', { method: 'POST', body: { action: 'stop' } }).catch(() => {});
@@ -2403,6 +2433,16 @@ async function sendChat() {
     toast(err.message, true);
   }
 }
+
+// 安卓原生语音识别的结果从这里回到网页：填进输入框并直接发送。
+window.NutBotVoice = (text) => {
+  state.voice.ptt = false;
+  updatePttButton();
+  const input = $('#chat-input');
+  if (!input || state.chat.pending) return;
+  input.value = String(text || '').trim();
+  if (input.value) void sendChat();
+};
 
 /** /compact：手动把较早的对话压成摘要。 */
 async function compactChat() {
@@ -2890,6 +2930,65 @@ async function beginChannelScan(platform, box, attempt = 0) {
   }
 }
 
+/** Android WebView 里的原生权限入口；桌面浏览器不显示。 */
+function androidSettingsCard() {
+  const native = window.NutBotNative;
+  if (!native || typeof native.permissions !== 'function') return null;
+  let status = {};
+  try {
+    status = JSON.parse(native.permissions());
+  } catch {
+    status = {};
+  }
+  const row = (label, ok, kind, hint = '') => h('div', {
+    class: 'row',
+    style: 'justify-content:space-between;gap:10px;padding:10px 0;border-bottom:1px solid var(--line-soft)',
+  },
+    h('div', {},
+      h('div', {}, label),
+      h('div', { class: 'muted small' }, hint || (ok ? '已开启' : '未开启')),
+    ),
+    h('button', { class: 'sm', onclick: () => native.openSystem(kind) }, ok ? '设置' : '去开启'),
+  );
+  return h('div', { class: 'card', style: 'display:grid;gap:2px' },
+    h('div', { class: 'row', style: 'justify-content:space-between;align-items:center' },
+      h('strong', {}, '手机权限'),
+      h('button', { class: 'sm', onclick: () => native.openSettings() }, '原生设置'),
+    ),
+    row('无障碍服务', status.accessibility, 'accessibility', '读屏、点击、输入'),
+    row('通知', status.notifications, 'notification', '前台服务保活'),
+    row('电池优化', status.battery, 'battery', '避免后台被冻结'),
+    row('悬浮提示', status.overlay, 'overlay', 'AI 操作时显示动作'),
+    h('div', { class: 'muted small', style: 'padding-top:8px' }, '手机和桌面是同一套页面；这里只保留 Android 独有的权限入口。'),
+  );
+}
+
+/** 客户端脱离服务器，改成局域网主机。 */
+function openDetachDialog() {
+  const password = h('input', { type: 'password', placeholder: '设置一个局域网加入密码' });
+  const submit = async () => {
+    if (!password.value.trim()) return toast('先设置加入密码', true);
+    try {
+      const result = await api('/api/server/detach', { method: 'POST', body: { password: password.value.trim() } });
+      closeModal();
+      toast(`已保存。重启应用后，这台设备会以局域网主机运行：${result.endpoint || ''}`);
+    } catch (err) {
+      toast(err.message, true);
+    }
+  };
+  openModal(h('div', {},
+    h('div', { class: 'modal-head' }, h('h3', {}, '脱离服务器，改为局域网主机')),
+    h('div', { class: 'modal-body' },
+      h('div', { class: 'hint-box' }, '本机会保留现有记忆、会话和配置。重启后不再连服务器；其它设备用这台设备的地址 + 下面的密码加入，互相直接同步。'),
+      h('div', { class: 'field' }, h('span', {}, '局域网加入密码'), password),
+    ),
+    h('div', { class: 'modal-foot' },
+      h('button', { class: 'ghost', onclick: closeModal }, '取消'),
+      h('button', { class: 'primary', onclick: submit }, '保存'),
+    ),
+  ));
+}
+
 const views = {
   async assistant() {
     await refreshChat().catch(() => {});
@@ -3063,6 +3162,7 @@ const views = {
 
     return h('div', { class: 'chat-wrap' },
       h('div', { class: 'session-tabs-bar' },
+        h('button', { class: 'tab-icon mobile-only', title: '菜单', onclick: openMobileSidebar }, '☰'),
         h('div', { id: 'session-tabs', class: 'session-tabs pinned' }),
         h('div', { id: 'session-strip', class: 'session-strip' }),
         h('button', { class: 'tab-icon', title: '查看全部会话', onclick: () => openSessionManager() }, '👁'),
@@ -3410,6 +3510,18 @@ const views = {
           }, state.bootstrap?.harness?.joinEnabled ? '修改密码' : '设置密码'),
         ),
       ),
+      state.bootstrap?.mode === 'client'
+        ? h('div', { class: 'card', style: 'margin-bottom:14px' },
+            h('div', { class: 'row', style: 'justify-content:space-between;align-items:flex-start;gap:12px' },
+              h('div', {},
+                h('strong', {}, '不需要服务器？'),
+                h('div', { class: 'muted small', style: 'margin-top:4px' },
+                  '这台设备现在把大脑放在服务器上。脱离后会保留本机数据，变成局域网主机；其它设备用「地址 + 新密码」直接加入。'),
+              ),
+              h('button', { class: 'sm', onclick: openDetachDialog }, '脱离服务器'),
+            ),
+          )
+        : null,
       h(
         'div',
         { class: 'grid cards' },
@@ -4144,6 +4256,7 @@ const views = {
             ),
           )
         : null,
+      androidSettingsCard(),
       h('div', { class: 'section-title' }, h('h2', {}, '你的助理')),
       h(
         'div',
@@ -5564,29 +5677,37 @@ async function startDiscoverPolling() {
     if (!target) return;
     try {
       const data = await apiPublic('/api/bootstrap');
-      const list = (data.nearby || []).filter((device) => device.mode !== 'client');
+      const list = data.nearby || [];
       if (!list.length) {
         target.replaceChildren(h('div', { class: 'muted small' }, '没有发现设备。确认另一台已打开、在同一局域网，并允许了防火墙；也可以手动填写地址。'));
         return;
       }
       target.replaceChildren(
-        ...list.map((device) =>
-          h('div', { class: 'nearby-item' },
+        ...list.map((device) => {
+          const label = device.mode === 'server'
+            ? '服务器'
+            : device.mode === 'client'
+              ? `客户端 · 大脑在 ${device.serverName || device.serverUrl || '服务器'}`
+              : '局域网设备';
+          const joinTarget = device.joinTarget || device.endpoint;
+          return h('div', { class: 'nearby-item' },
             h('div', { style: 'flex:1;min-width:0' },
               h('strong', {}, device.name),
-              h('div', { class: 'muted small' }, `${device.platform} · ${device.endpoint} · ${device.mode === 'server' ? '服务器' : '局域网设备'}`),
+              h('div', { class: 'muted small' }, `${device.platform} · ${device.endpoint} · ${label}`),
             ),
-            h('button', {
-              class: 'sm primary',
-              onclick: () => {
-                wizard.data.join.endpoint = device.endpoint;
-                wizard.data.join.verified = false;
-                wizard.step += 1;
-                renderWizard();
-              },
-            }, '加入'),
-          ),
-        ),
+            device.joinable
+              ? h('button', {
+                class: 'sm primary',
+                onclick: () => {
+                  wizard.data.join.endpoint = joinTarget;
+                  wizard.data.join.verified = false;
+                  wizard.step += 1;
+                  renderWizard();
+                },
+              }, device.mode === 'client' ? '加入其服务器' : '加入')
+              : h('span', { class: 'muted small' }, '不能直接加入'),
+          );
+        }),
       );
     } catch {
       /* 忽略轮询错误 */
@@ -5711,6 +5832,10 @@ window.addEventListener('hashchange', () => {
 
 // 左下角「设备 ›」：只绑一次，跳到设备页
 document.getElementById('online-more')?.addEventListener('click', () => { location.hash = '#devices'; });
+
+// 手机端侧栏：和桌面一样的导航，只是收成抽屉。
+document.getElementById('mobile-menu')?.addEventListener('click', openMobileSidebar);
+document.getElementById('sidebar-backdrop')?.addEventListener('click', closeMobileSidebar);
 
 window.addEventListener('keydown', (event) => {
   if (state.route !== 'assistant' || event.repeat) return;

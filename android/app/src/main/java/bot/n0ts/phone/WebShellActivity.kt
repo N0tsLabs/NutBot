@@ -1,0 +1,294 @@
+package bot.n0ts.phone
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.app.Activity
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.os.PowerManager
+import android.provider.Settings
+import android.view.View
+import android.view.ViewGroup
+import android.webkit.JavascriptInterface
+import android.webkit.PermissionRequest
+import android.webkit.ValueCallback
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.widget.FrameLayout
+import android.widget.ProgressBar
+import android.widget.TextView
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
+import org.json.JSONObject
+
+/**
+ * 手机端主界面：直接加载 Harness 自带的 Web UI。
+ *
+ * 这样桌面和手机是同一套页面、同一套设计（侧栏、设置、卡片、开关），
+ * 不再维护一份功能更少的原生 UI。Android 独有的能力（无障碍、通知、
+ * 悬浮窗、语音唤醒）通过 [NativeBridge] 暴露给网页。
+ */
+class WebShellActivity : AppCompatActivity() {
+
+    private lateinit var webView: WebView
+    private lateinit var loading: FrameLayout
+    private lateinit var loadingHint: TextView
+    private var voiceIO: VoiceIO? = null
+    private var voiceBusy = false
+    private var pendingVoiceStart = false
+    private var fileCallback: ValueCallback<Array<Uri>>? = null
+
+    private val filePicker = registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        val callback = fileCallback
+        fileCallback = null
+        callback?.onReceiveValue(if (uri == null) null else arrayOf(uri))
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        android.util.Log.i("NutBotWeb", "WebShell onCreate")
+        voiceIO = VoiceIO(this)
+        val root = FrameLayout(this)
+        webView = WebView(this)
+        root.addView(webView, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        loading = FrameLayout(this).apply { setBackgroundColor(0xFF000000.toInt()) }
+        loading.addView(ProgressBar(this), FrameLayout.LayoutParams(72, 72, android.view.Gravity.CENTER))
+        loadingHint = TextView(this).apply {
+            text = "正在启动本地内核…"
+            setTextColor(0xFFA1A1A6.toInt())
+            textSize = 13f
+        }
+        loading.addView(loadingHint, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            android.view.Gravity.CENTER,
+        ).apply { topMargin = 120 })
+        root.addView(loading, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        setContentView(root)
+        configureWebView()
+        bootLocalHarness()
+    }
+
+    private fun bootLocalHarness() {
+        Thread {
+            android.util.Log.i("NutBotWeb", "boot: running=${NodeRuntime.running}")
+            if (!NodeRuntime.running) NodeRuntime.startHarness(this)
+            var ready = false
+            for (attempt in 0 until 120) {
+                if (LocalHarness.get("/api/health").contains("\"ok\":true")) {
+                    ready = true
+                    break
+                }
+                try {
+                    Thread.sleep(500)
+                } catch (err: InterruptedException) {
+                    return@Thread
+                }
+            }
+            val token = LocalHarness.ensureToken(this)
+            android.util.Log.i("NutBotWeb", "boot: ready=$ready token=${token.isNotEmpty()}")
+            runOnUiThread {
+                if (token.isEmpty()) {
+                    // 还没初始化：回原生连接页，用户填地址 + 密码后再回来。
+                    startActivity(Intent(this, MainActivity::class.java))
+                    finish()
+                    return@runOnUiThread
+                }
+                if (!ready) {
+                    loadingHint.text = "本地内核没有启动。点这里重试，或打开原生设置检查。"
+                    loadingHint.setOnClickListener { recreate() }
+                    return@runOnUiThread
+                }
+                val url = "http://127.0.0.1:17890/#t=${Uri.encode(token)}"
+                android.util.Log.i("NutBotWeb", "loading $url")
+                webView.loadUrl(url)
+            }
+        }.start()
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    private fun configureWebView() {
+        webView.setBackgroundColor(0xFF000000.toInt())
+        webView.settings.apply {
+            javaScriptEnabled = true
+            domStorageEnabled = true
+            databaseEnabled = true
+            mediaPlaybackRequiresUserGesture = false
+            allowFileAccess = true
+            cacheMode = WebSettings.LOAD_DEFAULT
+            mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+        }
+        webView.addJavascriptInterface(NativeBridge(), "NutBotNative")
+        webView.webViewClient = object : WebViewClient() {
+            override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+                val host = request.url.host ?: ""
+                if (host == "127.0.0.1" || host == "localhost") return false
+                runCatching { startActivity(Intent(Intent.ACTION_VIEW, request.url)) }
+                return true
+            }
+
+            override fun onPageFinished(view: WebView, url: String) {
+                loading.visibility = View.GONE
+            }
+        }
+        webView.webChromeClient = object : WebChromeClient() {
+            override fun onPermissionRequest(request: PermissionRequest) {
+                runOnUiThread { request.grant(request.resources) }
+            }
+
+            override fun onShowFileChooser(
+                webView: WebView,
+                callback: ValueCallback<Array<Uri>>,
+                params: FileChooserParams,
+            ): Boolean {
+                fileCallback?.onReceiveValue(null)
+                fileCallback = callback
+                return runCatching {
+                    filePicker.launch("*/*")
+                    true
+                }.getOrDefault(false)
+            }
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        AppState.foreground = true
+        val wake = getSharedPreferences("nutbot", MODE_PRIVATE).getBoolean("wakeWord", false)
+        if (wake && ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+            voiceIO?.startWake {
+                runOnUiThread {
+                    if (!voiceBusy) {
+                        toast("我在，请说")
+                        startVoice()
+                    }
+                }
+            }
+        }
+    }
+
+    override fun onPause() {
+        super.onPause()
+        AppState.foreground = false
+        voiceIO?.stopWake()
+    }
+
+    override fun onDestroy() {
+        voiceIO?.destroy()
+        voiceIO = null
+        runCatching { webView.destroy() }
+        super.onDestroy()
+    }
+
+    private fun startVoice() {
+        if (voiceIO?.available() != true) {
+            toast("这台手机没有可用的语音识别")
+            return
+        }
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            pendingVoiceStart = true
+            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 21)
+            return
+        }
+        voiceBusy = true
+        voiceIO?.onFinal = { text ->
+            voiceBusy = false
+            if (text.isNotBlank()) sendVoiceText(text)
+        }
+        voiceIO?.onError = { message ->
+            voiceBusy = false
+            toast(message)
+        }
+        voiceIO?.onState = { state -> if (state.isNotEmpty()) toast(state) }
+        voiceIO?.start()
+    }
+
+    private fun stopVoice() {
+        voiceIO?.stop()
+    }
+
+    private fun sendVoiceText(text: String) {
+        val quoted = JSONObject.quote(text)
+        webView.post {
+            webView.evaluateJavascript("window.NutBotVoice && window.NutBotVoice($quoted)", null)
+        }
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == 21 && pendingVoiceStart) {
+            pendingVoiceStart = false
+            if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) startVoice() else toast("没有麦克风权限")
+        }
+    }
+
+    private fun toast(message: String) {
+        runOnUiThread { android.widget.Toast.makeText(this, message, android.widget.Toast.LENGTH_SHORT).show() }
+    }
+
+    override fun onBackPressed() {
+        if (::webView.isInitialized && webView.canGoBack()) {
+            webView.goBack()
+        } else {
+            super.onBackPressed()
+        }
+    }
+
+    /** 网页通过 window.NutBotNative 调用的 Android 能力。 */
+    inner class NativeBridge {
+        @JavascriptInterface
+        fun permissions(): String {
+            val notifications = (getSystemService(NOTIFICATION_SERVICE) as android.app.NotificationManager).areNotificationsEnabled()
+            val battery = (getSystemService(POWER_SERVICE) as PowerManager).isIgnoringBatteryOptimizations(packageName)
+            return JSONObject()
+                .put("accessibility", accessibilityEnabled())
+                .put("notifications", notifications)
+                .put("battery", battery)
+                .put("camera", ContextCompat.checkSelfPermission(this@WebShellActivity, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED)
+                .put("overlay", Settings.canDrawOverlays(this@WebShellActivity))
+                .put("voice", voiceIO?.available() == true)
+                .toString()
+        }
+
+        @JavascriptInterface
+        fun accessibilityEnabled(): Boolean {
+            if (PhoneAccessibilityService.instance != null) return true
+            val raw = Settings.Secure.getString(contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES) ?: return false
+            return raw.split(':').any { it.startsWith("$packageName/") }
+        }
+
+        @JavascriptInterface
+        fun openSettings() {
+            startActivity(Intent(this@WebShellActivity, MainActivity::class.java).putExtra("native", "settings"))
+        }
+
+        @JavascriptInterface
+        fun openSystem(kind: String) {
+            val intent = when (kind) {
+                "accessibility" -> Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
+                "notification" -> Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+                "battery" -> Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName"))
+                "overlay" -> Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName"))
+                "camera" -> Intent(android.provider.MediaStore.ACTION_IMAGE_CAPTURE)
+                else -> Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))
+            }
+            runCatching { startActivity(intent) }
+        }
+
+        @JavascriptInterface
+        fun startVoice() = this@WebShellActivity.startVoice()
+
+        @JavascriptInterface
+        fun stopVoice() = this@WebShellActivity.stopVoice()
+
+        @JavascriptInterface
+        fun toast(message: String) = this@WebShellActivity.toast(message)
+    }
+}

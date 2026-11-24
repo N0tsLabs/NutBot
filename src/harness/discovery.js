@@ -100,6 +100,10 @@ export class DiscoveryService {
       port: this.settings.network?.port || 0,
       endpoint: `http://${primaryAddress()}:${this.settings.network?.port || 0}`,
       mode: this.settings.mode || 'peer',
+      // 客户端模式本身不收人，但把大脑地址公开出来，别人可以直接加入它的服务器。
+      serverUrl: this.settings.mode === 'client' ? String(this.settings.serverUrl || '') : '',
+      serverName: this.settings.mode === 'client' ? String(this.settings.serverName || '') : '',
+      serverId: this.settings.mode === 'client' ? String(this.settings.serverId || '') : '',
       version: VERSION,
       ts: Date.now(),
     };
@@ -144,6 +148,9 @@ export class DiscoveryService {
       address: rinfo.address,
       port: Number(payload.port) || 0,
       mode: String(payload.mode || 'peer'),
+      serverUrl: String(payload.serverUrl || '').replace(/\/+$/, ''),
+      serverName: String(payload.serverName || ''),
+      serverId: String(payload.serverId || ''),
       version: String(payload.version || ''),
       lastSeen: Date.now(),
       seenAt: new Date().toISOString(),
@@ -172,13 +179,11 @@ export class DiscoveryService {
         return String(item.address || '').toLowerCase();
       }
     };
-    const rank = (item) => (item.mode === 'server' ? 3 : item.mode === 'peer' ? 2 : 0) + (item.mode === 'client' ? -1 : 0);
+    const rank = (item) => (item.mode === 'server' ? 4 : item.mode === 'peer' ? 3 : item.mode === 'client' ? 1 : 0);
     const grouped = new Map();
     for (const item of this.items.values()) {
       if (now - item.lastSeen > TTL_MS) continue;
-      // 客户端模式设备把大脑放在服务器上，本身不能接受别人加入；同一个
-      // Harness 的设备也不需要再“加入”。只显示真正能收人的 server / peer。
-      if (!['server', 'peer'].includes(item.mode)) continue;
+      // 已经在同一个 Harness 里，不需要再“加入”一次。
       if (item.harnessId && item.harnessId === this.settings.harnessId) continue;
       const key = hostOf(item) || item.deviceId;
       const previous = grouped.get(key);
@@ -186,7 +191,14 @@ export class DiscoveryService {
         grouped.set(key, item);
       }
     }
-    return [...grouped.values()].sort((a, b) => b.lastSeen - a.lastSeen);
+    return [...grouped.values()]
+      .map((item) => ({
+        ...item,
+        // 客户端自己没有加入密码，不能直接收人；但可以加入它背后的服务器。
+        joinTarget: item.mode === 'client' ? (item.serverUrl || '') : item.endpoint,
+        joinable: item.mode !== 'client' || Boolean(item.serverUrl),
+      }))
+      .sort((a, b) => b.lastSeen - a.lastSeen);
   }
 }
 

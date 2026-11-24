@@ -62,6 +62,7 @@ export function createApi(core) {
     ['POST', '/api/join', 'init', joinServerHandler],
     ['POST', '/api/join/check', 'init', checkJoinHandler],
     ['POST', '/api/server/merge', 'admin', mergeServerHandler],
+    ['POST', '/api/server/detach', 'admin', detachServerHandler],
     ['GET', '/api/setup/catalog', 'public', setupCatalog],
     ['POST', '/api/setup/test', 'public', setupTest],
 
@@ -375,6 +376,14 @@ async function mergeServerHandler({ core, body }) {
     serverUrl: String(body?.serverUrl || '').trim(),
     password: String(body?.password || ''),
   });
+  return { ok: true, ...result };
+}
+
+/** 客户端脱离服务器，变成局域网主机（重启后生效）。 */
+async function detachServerHandler({ core, body }) {
+  assertInitialized(core);
+  const result = await core.detachToPeer({ password: String(body?.password || '') });
+  core.audit.append({ actor: 'local', action: 'server.detach', target: core.deviceId });
   return { ok: true, ...result };
 }
 
@@ -1195,11 +1204,13 @@ async function phonePanel({ core, body }) {
       phones: core.phone.status().phones,
       devices: (cluster.devices || [])
         // 服务器所在电脑上的客户端实例和服务器是同一台机器，手机上只留服务器。
+        .filter((device) => device.endpoint)
         .filter((device) => device.role === 'server' || loopback || hostOf(device.endpoint) !== serverHost)
         .map((device) => ({
           id: device.id,
           name: device.name,
           platform: device.platform || 'unknown',
+          endpoint: device.endpoint || '',
           online: Boolean(device.online),
           role: device.role,
           self: device.id === core.deviceId,

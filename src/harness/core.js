@@ -408,6 +408,36 @@ export class HarnessCore {  /**
     };
   }
 
+  /**
+   * 从服务器脱离，改成局域网 peer 主机：保留本机数据，生成自己的加入密码。
+   * 需要重启内核后生效；之后别的设备用「地址 + 密码」直接加入这台机器。
+   */
+  async detachToPeer(options = {}) {
+    if (!this.initialized) throw badRequest('这台设备还没有加入任何集群', 'not_initialized');
+    if (this.mode !== 'client') throw conflict('只有客户端模式可以脱离服务器');
+    const password = String(options.password || '');
+    if (!password) throw badRequest('请设置一个局域网加入密码');
+    const credentials = generateServerCredentials(password);
+    const next = {
+      ...this.settings,
+      mode: 'peer',
+      serverUrl: '',
+      serverToken: '',
+      serverName: '',
+      serverId: '',
+      joinSalt: credentials.joinSalt,
+      joinKey: credentials.joinKey,
+    };
+    saveLocalSettings(next, { home: this.home });
+    this.settings = next;
+    return {
+      ok: true,
+      mode: 'peer',
+      endpoint: this.endpoint(),
+      restartRequired: true,
+    };
+  }
+
   /** 设置/重置集群加入密码（不落明文，只存 scrypt 结果）。 */
   setJoinPassword(password, options = {}) {
     if (!this.settings) throw new N0tsError('还没有 Harness', { code: 'not_initialized' });

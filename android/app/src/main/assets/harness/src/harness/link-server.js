@@ -382,7 +382,7 @@ export class LinkServer {
         online: this.isOnline(id),
         lastSeen: lastSeen ? new Date(lastSeen).toISOString() : base.updatedAt || null,
       };
-    });
+    }).filter((device) => device.id === this.serverId || device.endpoint);
     devices.sort((a, b) => Number(b.role === 'server') - Number(a.role === 'server') || Number(b.online) - Number(a.online));
     // 同一台电脑可能因为重装/重新加入留下多条记录；按「地址 + 平台」去重。
     // 如果服务器自己就在这台电脑上，同地址的客户端实例也一并隐藏（它就是服务器本机）。

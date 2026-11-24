@@ -50,11 +50,21 @@ test('忽略自己的公告、坏包和错误版本', () => {
   assert.equal(discovery.peers().length, 0);
 });
 
-test('只显示可加入的 server / peer，客户端和同 Harness 设备不出现', () => {
+test('客户端也能被发现：有服务器地址时可加入它背后的服务器，同 Harness 设备不出现', () => {
   const discovery = service();
-  discovery.receive(packet({ deviceId: 'dev_client', name: '客户端', mode: 'client' }), { address: '192.168.1.30' });
+  discovery.receive(packet({
+    deviceId: 'dev_client',
+    name: '客户端',
+    mode: 'client',
+    serverUrl: 'http://192.168.1.40:17890',
+    serverName: '主服务器',
+  }), { address: '192.168.1.30' });
   discovery.receive(packet({ deviceId: 'dev_same', name: '同一集群', harnessId: 'hs_self', mode: 'peer' }), { address: '192.168.1.31' });
-  assert.equal(discovery.peers().length, 0);
+  const peers = discovery.peers();
+  assert.equal(peers.length, 1);
+  assert.equal(peers[0].name, '客户端');
+  assert.equal(peers[0].joinTarget, 'http://192.168.1.40:17890');
+  assert.equal(peers[0].joinable, true);
 });
 
 test('同一台电脑同时报 server 和客户端时只留 server', () => {

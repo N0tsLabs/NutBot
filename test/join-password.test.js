@@ -77,6 +77,42 @@ test('局域网密码加入：peer 设备用地址 + 密码加入同一个 Harne
   assert.equal(device.publicKey, b.core.settings.deviceKey.publicKey);
 });
 
+test('客户端可以脱离服务器，改为局域网主机', async (t) => {
+  const homes = {
+    server: mkdtempSync(join(tmpdir(), 'n0ts-detach-s-')),
+    client: mkdtempSync(join(tmpdir(), 'n0ts-detach-c-')),
+  };
+  const instances = [];
+  t.after(async () => {
+    for (const instance of instances) await instance.close().catch(() => {});
+    for (const home of Object.values(homes)) rmSync(home, { recursive: true, force: true });
+  });
+  const server = await startHarness({
+    home: homes.server,
+    port: 0,
+    host: '127.0.0.1',
+    logger: silent,
+    init: { name: '坚果', mode: 'server', password: 'server-pass-123' },
+  });
+  const client = await startHarness({ home: homes.client, port: 0, host: '127.0.0.1', logger: silent });
+  instances.push(server, client);
+  const joined = await fetch(`${base(client.port)}/api/join`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ serverUrl: base(server.port), password: 'server-pass-123', deviceName: '电脑B' }),
+  }).then((response) => response.json());
+  assert.equal(joined.ok, true, JSON.stringify(joined));
+  assert.equal(client.core.mode, 'client');
+
+  const result = await client.core.detachToPeer({ password: 'lan-password-456' });
+  assert.equal(result.mode, 'peer');
+  assert.equal(result.restartRequired, true);
+  assert.equal(client.core.settings.serverUrl, '');
+  assert.equal(client.core.mode, 'peer');
+  assert.ok(client.core.settings.joinSalt);
+  assert.ok(client.core.settings.joinKey);
+});
+
 test('未设置加入密码时，局域网密码加入给出明确提示', async (t) => {
   const homes = {
     a: mkdtempSync(join(tmpdir(), 'n0ts-pwjoin-none-a-')),
