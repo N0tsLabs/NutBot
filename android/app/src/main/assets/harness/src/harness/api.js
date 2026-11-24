@@ -465,7 +465,7 @@ function getConfig({ core }) {
     agent: core.state.agentConfig(),
     identity: core.state.identity(),
     proactive: core.state.proactive(),
-    workspace: core.state.get('config/workspace', '') || '',
+    workspace: core.state.get('config/workspace', '') || join(core.home, 'work'),
     autoApprove: core.state.get('config/autoApprove', false) === true,
     executors: ['shell', 'agent', 'noop'],
     sync: { intervalSec: core.peers?.syncConfig.intervalSec || 12 },
@@ -525,7 +525,7 @@ function updateConfig({ core, body }) {
     ok: true,
     policy: core.state.policy(),
     agent: core.state.agentConfig(),
-    workspace: core.state.get('config/workspace', '') || '',
+    workspace: core.state.get('config/workspace', '') || join(core.home, 'work'),
     autoApprove: core.state.get('config/autoApprove', false) === true,
   };
 }
