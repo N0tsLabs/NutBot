@@ -29,6 +29,8 @@ import { N0tsError, badRequest, unauthorized } from '../core/errors.js';
 const SCRYPT = { N: 16384, r: 8, p: 1 };
 const JOIN_INFO = 'n0ts-join-v1';
 const CHALLENGE_TTL_MS = 2 * 60 * 1000;
+/** 局域网免密码匹配时，ECDH 的上下文（两端写死，用来派生加密 Harness 凭据的密钥）。 */
+const LAN_KEY_CONTEXT = Buffer.from('n0ts-lan-open-v1');
 
 export function deriveJoinKey(password, salt) {
   if (!password) throw badRequest('密码不能为空');
@@ -110,10 +112,41 @@ export function completeJoin(options) {
   }
 
   const clientPublic = importPublicKey(body?.publicKey);
+  const result = issueCredentials({ settings, state, device, clientPublic, joinKey });
+  logger?.info?.('设备通过密码加入', { device: device.name, id: device.id });
+  return result;
+}
+
+/**
+ * 局域网匹配：peer 主机没有设置密码时，同一内网的设备可以直接加入。
+ * 服务器模式永远走密码，不暴露这个入口。
+ */
+export function completeLanJoin(options) {
+  const { settings, state, body, logger } = options;
+  if (settings.mode !== 'peer') {
+    throw new N0tsError('只有局域网设备可以免密码匹配', { code: 'lan_join_disabled', status: 403 });
+  }
+  if (settings.joinSalt && settings.joinKey) {
+    throw new N0tsError('这台设备设置了加入密码，请填写密码加入', { code: 'join_password_required', status: 401 });
+  }
+  const device = normalizeClientDevice(body?.device);
+  if (!device) throw badRequest('设备信息非法');
+  const clientPublic = importPublicKey(body?.publicKey);
+  const result = issueCredentials({
+    settings,
+    state,
+    device,
+    clientPublic,
+    joinKey: LAN_KEY_CONTEXT,
+  });
+  logger?.info?.('设备通过局域网匹配加入', { device: device.name, id: device.id });
+  return result;
+}
+
+/** 生成并加密下发 Harness 凭据；密码加入和局域网匹配共用。 */
+function issueCredentials({ settings, state, device, clientPublic, joinKey }) {
   const ephemeral = generateKeyPairSync('x25519');
   const shared = diffieHellman({ privateKey: ephemeral.privateKey, publicKey: clientPublic });
-
-  const linkToken = randomBytes(32).toString('base64url');
   const encrypted = encryptPayload(
     JSON.stringify({
       harnessId: settings.harnessId,
@@ -131,12 +164,11 @@ export function completeJoin(options) {
 
   // 名册里记录设备；通道令牌由 LinkServer 单独保存（不参与同步）。
   state.upsertDevice({ ...device, role: 'device' });
-  logger?.info?.('设备通过密码加入', { device: device.name, id: device.id });
 
   return {
     ok: true,
     harnessId: settings.harnessId,
-    token: linkToken,
+    token: randomBytes(32).toString('base64url'),
     publicKey: ephemeral.publicKey.export({ type: 'spki', format: 'der' }).toString('base64'),
     iv: encrypted.iv,
     tag: encrypted.tag,
@@ -148,32 +180,44 @@ export function completeJoin(options) {
 export async function joinWithPassword(options) {
   const base = String(options.serverUrl || '').replace(/\/+$/, '');
   if (!/^https?:\/\//i.test(base)) throw badRequest('服务器地址需要以 http:// 或 https:// 开头');
-  if (!options.password) throw badRequest('请填写密码');
   const device = options.device;
   const fetchImpl = options.fetchImpl || fetch;
+  const password = String(options.password || '');
 
   const info = await fetchJson(`${base}/join/info`, fetchImpl);
-  if (!info?.ok || !info.salt) throw new N0tsError('对方没有开启密码加入（请先在对方设备设置加入密码）', { code: 'server_join_disabled' });
+  if (!info?.ok) throw new N0tsError('对方不是可加入的设备', { code: 'join_unavailable' });
 
-  const challenge = await fetchJson(`${base}/join/challenge`, fetchImpl, {
-    method: 'POST',
-    body: { deviceId: device.id },
-  });
-  if (!challenge?.challengeId) throw new N0tsError('服务器没有返回挑战', { code: 'join_challenge_failed' });
-
-  const joinKey = deriveJoinKey(options.password, info.salt);
-  const proof = joinProof(joinKey, info.serverId, challenge.nonce, device.id);
+  const lanOpen = info.mode === 'peer' && info.lanOpen === true;
+  if (!password && !lanOpen) {
+    throw badRequest('这台设备需要加入密码（只有同一局域网的 peer 设备可以免密码匹配）');
+  }
 
   const ephemeral = generateKeyPairSync('x25519');
-  const response = await fetchJson(`${base}/join/complete`, fetchImpl, {
-    method: 'POST',
-    body: {
-      challengeId: challenge.challengeId,
-      device,
-      proof,
-      publicKey: ephemeral.publicKey.export({ type: 'spki', format: 'der' }).toString('base64'),
-    },
-  });
+  const publicKey = ephemeral.publicKey.export({ type: 'spki', format: 'der' }).toString('base64');
+
+  let response;
+  let decryptKey;
+  if (!password) {
+    response = await fetchJson(`${base}/join/lan`, fetchImpl, {
+      method: 'POST',
+      body: { device, publicKey },
+    });
+    decryptKey = LAN_KEY_CONTEXT;
+  } else {
+    if (!info.salt) throw new N0tsError('对方没有开启密码加入（请先在对方设备设置加入密码）', { code: 'server_join_disabled' });
+    const challenge = await fetchJson(`${base}/join/challenge`, fetchImpl, {
+      method: 'POST',
+      body: { deviceId: device.id },
+    });
+    if (!challenge?.challengeId) throw new N0tsError('服务器没有返回挑战', { code: 'join_challenge_failed' });
+    const joinKey = deriveJoinKey(password, info.salt);
+    const proof = joinProof(joinKey, info.serverId, challenge.nonce, device.id);
+    response = await fetchJson(`${base}/join/complete`, fetchImpl, {
+      method: 'POST',
+      body: { challengeId: challenge.challengeId, device, proof, publicKey },
+    });
+    decryptKey = joinKey;
+  }
 
   const shared = diffieHellman({
     privateKey: ephemeral.privateKey,
@@ -183,7 +227,7 @@ export async function joinWithPassword(options) {
   try {
     const decipher = createDecipheriv(
       'aes-256-gcm',
-      encryptionKey(shared, joinKey),
+      encryptionKey(shared, decryptKey),
       Buffer.from(response.iv, 'base64'),
     );
     decipher.setAuthTag(Buffer.from(response.tag, 'base64'));
@@ -191,7 +235,7 @@ export async function joinWithPassword(options) {
       Buffer.concat([decipher.update(Buffer.from(response.payload, 'base64')), decipher.final()]).toString('utf8'),
     );
   } catch {
-    throw unauthorized('无法解密服务器返回的凭据', 'join_decrypt_failed');
+    throw unauthorized('无法解密设备返回的凭据', 'join_decrypt_failed');
   }
 
   return { ...payload, token: response.token, serverUrl: base, serverName: info.name, serverId: info.serverId, mode: payload.mode || info.mode || 'server' };

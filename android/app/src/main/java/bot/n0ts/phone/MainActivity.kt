@@ -189,7 +189,8 @@ class MainActivity : AppCompatActivity() {
     private fun joinCluster() {
         val typedServer = serverInput?.text?.toString()?.trim()?.trimEnd('/').orEmpty()
         val password = passwordInput?.text?.toString().orEmpty()
-        if (typedServer.isEmpty() || password.isEmpty()) return toast("集群地址和加入密码都要填")
+        if (typedServer.isEmpty()) return toast("先填集群地址")
+        // 局域网匹配不需要密码；服务器没有密码时后端会返回明确提示。
         joinClusterWith(typedServer, password)
     }
 

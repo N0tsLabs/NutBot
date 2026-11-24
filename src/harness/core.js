@@ -277,7 +277,6 @@ export class HarnessCore {  /**
     if (this.initialized) throw conflict('这台设备已经属于一个 Harness');
     const serverUrl = String(options.serverUrl || '').trim().replace(/\/+$/, '');
     if (!serverUrl) throw badRequest('请填写集群地址');
-    if (!options.password) throw badRequest('请填写加入密码');
 
     const provisional = createLocalSettings({ mode: 'client', port: this.port, deviceName: options.deviceName });
     provisional.workdir = this.paths.home;
@@ -414,10 +413,9 @@ export class HarnessCore {  /**
    */
   async detachToPeer(options = {}) {
     if (!this.initialized) throw badRequest('这台设备还没有加入任何集群', 'not_initialized');
-    if (this.mode !== 'client') throw conflict('只有客户端模式可以脱离服务器');
+    if (this.mode !== 'client') throw conflict('只有客户端模式可以切换为局域网匹配');
     const password = String(options.password || '');
-    if (!password) throw badRequest('请设置一个局域网加入密码');
-    const credentials = generateServerCredentials(password);
+    const credentials = password ? generateServerCredentials(password) : { joinSalt: '', joinKey: '' };
     const next = {
       ...this.settings,
       mode: 'peer',

@@ -1182,15 +1182,6 @@ async function phonePanel({ core, body }) {
   if (action === 'overview') {
     const models = core.state.models();
     const cluster = await core.cluster();
-    const hostOf = (endpoint) => {
-      try {
-        return new URL(String(endpoint || '')).hostname.toLowerCase();
-      } catch {
-        return '';
-      }
-    };
-    const serverHost = hostOf((cluster.devices || []).find((device) => device.role === 'server')?.endpoint);
-    const loopback = serverHost === '127.0.0.1' || serverHost === 'localhost' || serverHost === '::1';
     return {
       ok: true,
       harness: {
@@ -1205,7 +1196,6 @@ async function phonePanel({ core, body }) {
       devices: (cluster.devices || [])
         // 服务器所在电脑上的客户端实例和服务器是同一台机器，手机上只留服务器。
         .filter((device) => device.endpoint)
-        .filter((device) => device.role === 'server' || loopback || hostOf(device.endpoint) !== serverHost)
         .map((device) => ({
           id: device.id,
           name: device.name,

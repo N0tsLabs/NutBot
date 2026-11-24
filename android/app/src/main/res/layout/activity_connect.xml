@@ -29,7 +29,7 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="8dp"
             android:lineSpacingExtra="3dp"
-            android:text="填集群地址和加入密码；同一局域网会自动发现设备。"
+            android:text="同一局域网直接填地址就能加入；只有服务器才需要密码。"
             android:textColor="#a1a1a6"
             android:textSize="14sp" />
 
@@ -61,7 +61,7 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginTop="18dp"
-            android:text="加入密码"
+            android:text="加入密码（可选）"
             android:textColor="#6e6e73"
             android:textSize="12sp" />
 
@@ -71,7 +71,7 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="6dp"
             android:background="@drawable/input_bg"
-            android:hint="对方设备设置的加入密码"
+            android:hint="局域网可留空；服务器必填"
             android:inputType="textPassword"
             android:paddingStart="16dp"
             android:paddingEnd="16dp"

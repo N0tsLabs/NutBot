@@ -77,6 +77,43 @@ test('局域网密码加入：peer 设备用地址 + 密码加入同一个 Harne
   assert.equal(device.publicKey, b.core.settings.deviceKey.publicKey);
 });
 
+test('局域网 peer 没设密码时可以直接匹配，服务器仍然必须填密码', async (t) => {
+  const homes = {
+    peer: mkdtempSync(join(tmpdir(), 'n0ts-lanopen-a-')),
+    client: mkdtempSync(join(tmpdir(), 'n0ts-lanopen-b-')),
+    server: mkdtempSync(join(tmpdir(), 'n0ts-lanopen-s-')),
+    serverClient: mkdtempSync(join(tmpdir(), 'n0ts-lanopen-sc-')),
+  };
+  const instances = [];
+  t.after(async () => {
+    for (const instance of instances) await instance.close().catch(() => {});
+    for (const home of Object.values(homes)) rmSync(home, { recursive: true, force: true });
+  });
+  const peer = await startHarness({ home: homes.peer, port: 0, host: '127.0.0.1', logger: silent, init: { name: '局域网主机', deviceName: '电脑A' } });
+  const client = await startHarness({ home: homes.client, port: 0, host: '127.0.0.1', logger: silent });
+  instances.push(peer, client);
+  assert.equal((await fetch(`${base(peer.port)}/join/info`).then((r) => r.json())).lanOpen, true);
+
+  const joined = await client.core.joinServer({ serverUrl: base(peer.port), password: '', deviceName: '电脑B' });
+  assert.equal(joined.mode, 'peer');
+  assert.equal(client.core.settings.harnessId, peer.core.settings.harnessId);
+  assert.ok(peer.core.state.device(client.core.deviceId));
+
+  const server = await startHarness({
+    home: homes.server,
+    port: 0,
+    host: '127.0.0.1',
+    logger: silent,
+    init: { name: '服务器', mode: 'server', password: 'server-pass' },
+  });
+  const serverClient = await startHarness({ home: homes.serverClient, port: 0, host: '127.0.0.1', logger: silent });
+  instances.push(server, serverClient);
+  await assert.rejects(
+    () => serverClient.core.joinServer({ serverUrl: base(server.port), password: '', deviceName: '电脑C' }),
+    /加入密码/,
+  );
+});
+
 test('客户端可以脱离服务器，改为局域网主机', async (t) => {
   const homes = {
     server: mkdtempSync(join(tmpdir(), 'n0ts-detach-s-')),

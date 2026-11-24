@@ -807,14 +807,6 @@ async function refreshOutbox() {
   }
 }
 
-function endpointHost(endpoint) {
-  try {
-    return new URL(String(endpoint || '')).hostname.toLowerCase();
-  } catch {
-    return '';
-  }
-}
-
 /** IP + 端口 + 平台相同，基本就是同一台机器（重装/重新加入留下的重复记录）。 */
 function endpointKey(device) {
   try {
@@ -827,18 +819,11 @@ function endpointKey(device) {
 
 /** 同一台机器只保留一条；有本机/在线/服务器优先。 */
 function dedupeDevices(devices = []) {
-  const selfHost = endpointHost(state.bootstrap?.endpoint);
-  const serverHost = endpointHost((devices || []).find((device) => device.role === 'server')?.endpoint);
-  const serverLoopback = ['127.0.0.1', 'localhost', '::1'].includes(serverHost);
   const grouped = new Map();
   for (const device of devices) {
     // 没有地址的旧记录既不能连也不能同步，直接不显示。
     if (!device.endpoint && !device.self) continue;
-    const host = endpointHost(device.endpoint);
-    // 当前设备的地址上又出现一个“客户端”，是同一台机器的重复记录。
-    if (host && selfHost && host === selfHost && !device.self && device.role !== 'server') continue;
-    // 服务器所在电脑上的客户端实例和服务器是同一台机器，只保留服务器。
-    if (!serverLoopback && serverHost && host === serverHost && device.role !== 'server') continue;
+    // 只合并「同一个地址 + 同一平台」的重复记录；同机的 server/client 是不同端口，保留。
     const endpoint = endpointKey(device);
     const key = endpoint ? `host:${endpoint}:${device.platform || 'unknown'}` : `id:${device.id}`;
     const previous = grouped.get(key);
@@ -2963,24 +2948,24 @@ function androidSettingsCard() {
   );
 }
 
-/** 客户端脱离服务器，改成局域网主机。 */
+/** 客户端切换为局域网匹配（不再连服务器）。 */
 function openDetachDialog() {
-  const password = h('input', { type: 'password', placeholder: '设置一个局域网加入密码' });
+  const password = h('input', { type: 'password', placeholder: '可选：只有公网部署才需要' });
   const submit = async () => {
-    if (!password.value.trim()) return toast('先设置加入密码', true);
     try {
       const result = await api('/api/server/detach', { method: 'POST', body: { password: password.value.trim() } });
       closeModal();
-      toast(`已保存。重启应用后，这台设备会以局域网主机运行：${result.endpoint || ''}`);
+      toast(`已保存。重启应用后按局域网匹配运行：${result.endpoint || ''}`);
     } catch (err) {
       toast(err.message, true);
     }
   };
   openModal(h('div', {},
-    h('div', { class: 'modal-head' }, h('h3', {}, '脱离服务器，改为局域网主机')),
+    h('div', { class: 'modal-head' }, h('h3', {}, '切换为局域网匹配')),
     h('div', { class: 'modal-body' },
-      h('div', { class: 'hint-box' }, '本机会保留现有记忆、会话和配置。重启后不再连服务器；其它设备用这台设备的地址 + 下面的密码加入，互相直接同步。'),
-      h('div', { class: 'field' }, h('span', {}, '局域网加入密码'), password),
+      h('div', { class: 'hint-box' }, '本机会保留现有记忆、会话和配置。重启后不再连服务器；同一局域网的设备会自动发现并直接连接，不需要密码。'),
+      h('div', { class: 'field' }, h('span', {}, '加入密码（可选）'), password),
+      h('div', { class: 'muted small' }, '留空 = 同一内网免密码匹配；填了密码则加入时必须输入，适合公网/不可信网络。'),
     ),
     h('div', { class: 'modal-foot' },
       h('button', { class: 'ghost', onclick: closeModal }, '取消'),
@@ -3450,7 +3435,7 @@ const views = {
         'div',
         { class: 'toolbar' },
         h('button', { class: 'primary', onclick: openJoinPassword }, '＋ 设置加入密码'),
-        h('span', { class: 'muted small' }, '新电脑在同一局域网会自动发现这台设备，输入地址 + 密码即可加入。'),
+        h('span', { class: 'muted small' }, '同一局域网会直接匹配，无需密码；公网/服务器才需要设置加入密码。'),
       ),
       h(
         'div',
@@ -3501,8 +3486,8 @@ const views = {
             h('strong', {}, '集群加入密码'),
             h('div', { class: 'muted small', style: 'margin-top:4px' },
               state.bootstrap?.harness?.joinEnabled
-                ? '已开启。新电脑在同一局域网会自动发现这台设备，输入地址 + 加入密码即可加入。'
-                : '还没设置。设置后，局域网设备可以凭地址 + 密码加入，不再需要配对码。'),
+                ? '已设置密码。加入时必须输入密码；同一局域网也要。'
+                : '未设置密码。同一局域网的设备会自动匹配、直接连接；公网/服务器部署请设置密码。'),
           ),
           h('button', {
             class: 'sm',
@@ -3514,11 +3499,11 @@ const views = {
         ? h('div', { class: 'card', style: 'margin-bottom:14px' },
             h('div', { class: 'row', style: 'justify-content:space-between;align-items:flex-start;gap:12px' },
               h('div', {},
-                h('strong', {}, '不需要服务器？'),
+                h('strong', {}, '局域网匹配'),
                 h('div', { class: 'muted small', style: 'margin-top:4px' },
-                  '这台设备现在把大脑放在服务器上。脱离后会保留本机数据，变成局域网主机；其它设备用「地址 + 新密码」直接加入。'),
+                  '不需要服务器：切换后保留本机数据，同一局域网的设备会自动发现并直接连接，不需要密码。'),
               ),
-              h('button', { class: 'sm', onclick: openDetachDialog }, '脱离服务器'),
+              h('button', { class: 'sm', onclick: openDetachDialog }, '切换为局域网匹配'),
             ),
           )
         : null,
@@ -5370,7 +5355,7 @@ const wizard = {
     persona: 'concise',
     deviceName: '',
     model: { providerId: '', providerName: '', apiKey: '', model: '', baseURL: '', kind: 'openai', custom: false },
-    join: { endpoint: '', password: '' },
+    join: { endpoint: '', password: '', passwordless: false },
     joinPassword: '',
   },
 };
@@ -5379,7 +5364,7 @@ const WIZARD_STEPS = {
   create: [
     ['name', '先给它起个名字', '以后它会用这个名字介绍自己。'],
     ['nickname', '它该怎么称呼你？', '这个昵称会随 Harness 同步到所有设备。'],
-    ['join-password', '设置集群密码', '其他电脑在同一局域网会自动发现，输入地址 + 这个密码就能加入。'],
+    ['join-password', '要不要设置密码？', '同一局域网可以直接匹配，不填也能加入；只有部署到公网/服务器时才需要密码。'],
     ['persona', '你希望它是什么性格？', '之后可以随时在设置里修改。'],
     ['model', '接入一个模型', '选供应商、填 API Key；也可以先跳过。'],
     ['confirm', '准备就绪', '确认一下，马上开始。'],
@@ -5480,11 +5465,10 @@ function wizardBody(id) {
   }
 
   if (id === 'join-password') {
-    const input = h('input', { type: 'password', value: wizard.data.joinPassword, placeholder: '设置一个加入密码（可稍后设置）', oninput: (event) => { wizard.data.joinPassword = event.target.value; } });
-    setTimeout(() => input.focus(), 30);
+    const input = h('input', { type: 'password', value: wizard.data.joinPassword, placeholder: '可选：公网/服务器才需要', oninput: (event) => { wizard.data.joinPassword = event.target.value; } });
     return [
-      h('div', { class: 'field' }, h('span', {}, '集群加入密码'), input),
-      h('div', { class: 'hint-box' }, '其他电脑加入时只需地址 + 这个密码。留空也可以，之后在「设备」页设置。'),
+      h('div', { class: 'field' }, h('span', {}, '集群加入密码（可选）'), input),
+      h('div', { class: 'hint-box' }, '留空时，同一局域网的设备可以直接匹配加入；填了密码则加入时必须输入。部署到公网或作为服务器时必须设置密码。'),
     ];
   }
 
@@ -5502,7 +5486,7 @@ function wizardBody(id) {
   if (id === 'model') return modelStep();
 
   if (id === 'discover') {
-    const endpoint = h('input', { id: 'wizard-endpoint', value: wizard.data.join.endpoint, placeholder: 'http://192.168.1.5:17890', oninput: (event) => { wizard.data.join.endpoint = event.target.value; wizard.data.join.verified = false; } });
+    const endpoint = h('input', { id: 'wizard-endpoint', value: wizard.data.join.endpoint, placeholder: 'http://192.168.1.5:17890', oninput: (event) => { wizard.data.join.endpoint = event.target.value; wizard.data.join.verified = false; wizard.data.join.passwordless = false; } });
     return [
       h('div', { class: 'field' },
         h('span', {}, '附近的设备（自动发现）'),
@@ -5514,8 +5498,17 @@ function wizardBody(id) {
   }
 
   if (id === 'password') {
-    const input = h('input', { type: 'password', value: wizard.data.join.password, placeholder: '加入密码', oninput: (event) => { wizard.data.join.password = event.target.value; wizard.data.join.verified = false; } });
     const device = h('input', { value: wizard.data.deviceName, placeholder: '这台电脑的名字（可选）', oninput: (event) => { wizard.data.deviceName = event.target.value; } });
+    if (wizard.data.join.passwordless) {
+      return [
+        h('div', { class: 'hint-box' },
+          h('div', {}, `目标设备：${wizard.data.join.endpoint || '未选择'}`),
+          h('div', { style: 'margin-top:6px' }, '同一局域网匹配，不需要密码。直接点「下一步」即可加入。'),
+        ),
+        h('div', { class: 'field' }, h('span', {}, '这台电脑的名字'), device),
+      ];
+    }
+    const input = h('input', { type: 'password', value: wizard.data.join.password, placeholder: '加入密码', oninput: (event) => { wizard.data.join.password = event.target.value; wizard.data.join.verified = false; } });
     setTimeout(() => input.focus(), 30);
     return [
       h('div', { class: 'field' }, h('span', {}, `目标设备：${wizard.data.join.endpoint || '未选择'}`), input),
@@ -5665,7 +5658,7 @@ function confirmStep() {
     rows.push(['模型', model.apiKey && model.model ? `${model.providerName || model.providerId} / ${model.model}` : '稍后配置']);
     rows.push(['加入密码', wizard.data.joinPassword ? '已设置' : '稍后设置']);
   } else {
-    rows.push(['设备', wizard.data.join.endpoint || '未选择'], ['加入密码', wizard.data.join.verified ? '已验证' : wizard.data.join.password ? '已填写' : '未填写']);
+    rows.push(['设备', wizard.data.join.endpoint || '未选择'], ['加入方式', wizard.data.join.passwordless ? '局域网匹配（免密码）' : wizard.data.join.verified ? '密码已验证' : wizard.data.join.password ? '已填写密码' : '未填写密码']);
   }
   return h('div', { class: 'wizard-summary' }, rows.map(([label, value]) => h('div', {}, h('span', {}, label), h('span', {}, value))));
 }
@@ -5688,7 +5681,9 @@ async function startDiscoverPolling() {
             ? '服务器'
             : device.mode === 'client'
               ? `客户端 · 大脑在 ${device.serverName || device.serverUrl || '服务器'}`
-              : '局域网设备';
+              : device.joinMode === 'lan'
+                ? '局域网设备 · 免密码'
+                : '局域网设备';
           const joinTarget = device.joinTarget || device.endpoint;
           return h('div', { class: 'nearby-item' },
             h('div', { style: 'flex:1;min-width:0' },
@@ -5701,10 +5696,18 @@ async function startDiscoverPolling() {
                 onclick: () => {
                   wizard.data.join.endpoint = joinTarget;
                   wizard.data.join.verified = false;
-                  wizard.step += 1;
+                  if (device.joinMode === 'lan') {
+                    // 同一局域网直接匹配：不填密码，跳到确认页。
+                    wizard.data.join.passwordless = true;
+                    wizard.data.join.password = '';
+                    wizard.step = WIZARD_STEPS.join.length - 1;
+                  } else {
+                    wizard.data.join.passwordless = false;
+                    wizard.step += 1;
+                  }
                   renderWizard();
                 },
-              }, device.mode === 'client' ? '加入其服务器' : '加入')
+              }, device.joinMode === 'lan' ? '直接连接' : device.mode === 'client' ? '加入其服务器' : '加入')
               : h('span', { class: 'muted small' }, '不能直接加入'),
           );
         }),
@@ -5725,7 +5728,8 @@ function wizardNext(skip = false) {
   if (error) return toast(error, true);
 
   // 密码这一步当场验证：错了就停在这里改，不用退回去重选设备。
-  if (!skip && wizard.mode === 'join' && current === 'password') {
+  // 局域网免密码匹配直接过。
+  if (!skip && wizard.mode === 'join' && current === 'password' && !wizard.data.join.passwordless) {
     void verifyWizardPassword();
     return;
   }
@@ -5767,7 +5771,7 @@ async function verifyWizardPassword() {
 function validateWizardStep(id) {
   if (id === 'name' && !wizard.data.name.trim()) return '给助手起个名字';
   if (id === 'discover' && !wizard.data.join.endpoint.trim()) return '选择附近的设备，或填写地址';
-  if (id === 'password' && !wizard.data.join.password) return '填写加入密码';
+  if (id === 'password' && !wizard.data.join.passwordless && !wizard.data.join.password) return '填写加入密码';
   if (id === 'model' && wizard.data.model.apiKey && !wizard.data.model.model) return '选择一个模型，或清空 Key 跳过';
   if (id === 'model' && !wizard.customMode && !wizard.selectedProvider) return '先选择一个供应商，或点「稍后配置」';
   return '';

@@ -104,6 +104,7 @@ export class DiscoveryService {
       serverUrl: this.settings.mode === 'client' ? String(this.settings.serverUrl || '') : '',
       serverName: this.settings.mode === 'client' ? String(this.settings.serverName || '') : '',
       serverId: this.settings.mode === 'client' ? String(this.settings.serverId || '') : '',
+      lanOpen: (this.settings.mode || 'peer') === 'peer' && !this.settings.joinSalt,
       version: VERSION,
       ts: Date.now(),
     };
@@ -151,6 +152,7 @@ export class DiscoveryService {
       serverUrl: String(payload.serverUrl || '').replace(/\/+$/, ''),
       serverName: String(payload.serverName || ''),
       serverId: String(payload.serverId || ''),
+      lanOpen: Boolean(payload.lanOpen),
       version: String(payload.version || ''),
       lastSeen: Date.now(),
       seenAt: new Date().toISOString(),
@@ -172,31 +174,21 @@ export class DiscoveryService {
 
   peers() {
     const now = Date.now();
-    const hostOf = (item) => {
-      try {
-        return new URL(String(item.endpoint || '')).hostname.toLowerCase();
-      } catch {
-        return String(item.address || '').toLowerCase();
-      }
-    };
-    const rank = (item) => (item.mode === 'server' ? 4 : item.mode === 'peer' ? 3 : item.mode === 'client' ? 1 : 0);
-    const grouped = new Map();
+    const unique = new Map();
     for (const item of this.items.values()) {
       if (now - item.lastSeen > TTL_MS) continue;
       // 已经在同一个 Harness 里，不需要再“加入”一次。
       if (item.harnessId && item.harnessId === this.settings.harnessId) continue;
-      const key = hostOf(item) || item.deviceId;
-      const previous = grouped.get(key);
-      if (!previous || rank(item) > rank(previous) || (rank(item) === rank(previous) && item.lastSeen > previous.lastSeen)) {
-        grouped.set(key, item);
-      }
+      // 按设备 ID 去重；同一台电脑上的 server + client 是两个真实实例，都保留。
+      unique.set(item.deviceId, item);
     }
-    return [...grouped.values()]
+    return [...unique.values()]
       .map((item) => ({
         ...item,
         // 客户端自己没有加入密码，不能直接收人；但可以加入它背后的服务器。
         joinTarget: item.mode === 'client' ? (item.serverUrl || '') : item.endpoint,
         joinable: item.mode !== 'client' || Boolean(item.serverUrl),
+        joinMode: item.mode === 'client' ? 'server' : item.lanOpen ? 'lan' : 'password',
       }))
       .sort((a, b) => b.lastSeen - a.lastSeen);
   }

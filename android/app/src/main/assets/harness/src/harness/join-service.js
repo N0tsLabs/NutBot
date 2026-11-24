@@ -8,7 +8,7 @@ import { RateLimiter } from '../core/rate-limit.js';
 import { N0tsError } from '../core/errors.js';
 import { VERSION } from '../core/config.js';
 import { sendJson } from './http.js';
-import { completeJoin, JoinChallenges } from './join.js';
+import { completeJoin, completeLanJoin, JoinChallenges } from './join.js';
 
 export class JoinService {
   constructor(options) {
@@ -21,6 +21,8 @@ export class JoinService {
   }
 
   info() {
+    const hasPassword = Boolean(this.settings.joinSalt && this.settings.joinKey);
+    const peer = (this.settings.mode || 'peer') === 'peer';
     return {
       ok: true,
       mode: this.settings.mode || 'peer',
@@ -28,7 +30,9 @@ export class JoinService {
       name: this.state.profile().name,
       salt: this.settings.joinSalt || '',
       version: VERSION,
-      joinEnabled: Boolean(this.settings.joinSalt && this.settings.joinKey),
+      joinEnabled: hasPassword || peer,
+      // 局域网 peer 且没设密码：同一内网直接匹配，不需要密码。
+      lanOpen: peer && !hasPassword,
     };
   }
 
@@ -51,6 +55,15 @@ export class JoinService {
     });
   }
 
+  completeLan(body) {
+    return completeLanJoin({
+      settings: this.settings,
+      state: this.state,
+      body,
+      logger: this.logger,
+    });
+  }
+
   /** @param {import('node:http').IncomingMessage} req @param {import('node:http').ServerResponse} res @param {URL} url @param {Buffer} raw */
   handleJoin(req, res, url, raw) {
     if (url.pathname === '/join/info' && req.method === 'GET') {
@@ -61,6 +74,20 @@ export class JoinService {
       const gate = this.joinLimiter.hit(requestIp(req));
       if (!gate.ok) throw rateLimited(gate.retryAfterMs);
       sendJson(res, 200, this.challenge(parseJson(raw)));
+      return true;
+    }
+    if (url.pathname === '/join/lan' && req.method === 'POST') {
+      const ip = requestIp(req);
+      // 免密码只允许内网/本机，公网 IP 永远走密码。
+      if (!isPrivateIp(ip)) {
+        throw new N0tsError('局域网免密码匹配只允许内网设备，公网请使用加入密码', {
+          code: 'lan_only',
+          status: 403,
+        });
+      }
+      const gate = this.joinLimiter.hit(ip);
+      if (!gate.ok) throw rateLimited(gate.retryAfterMs);
+      sendJson(res, 200, this.completeLan(parseJson(raw)));
       return true;
     }
     if (url.pathname === '/join/complete' && req.method === 'POST') {
@@ -84,6 +111,22 @@ export class JoinService {
 
 function requestIp(req) {
   return String(req?.socket?.remoteAddress || 'unknown').replace(/^::ffff:/, '');
+}
+
+/** 内网/链路本地/回环才算「同一局域网」。 */
+function isPrivateIp(ip) {
+  const value = String(ip || '').toLowerCase();
+  if (!value) return false;
+  if (value === '127.0.0.1' || value === '::1') return true;
+  if (value.startsWith('10.') || value.startsWith('192.168.') || value.startsWith('169.254.')) return true;
+  if (value.startsWith('172.')) {
+    const second = Number(value.split('.')[1]);
+    return second >= 16 && second <= 31;
+  }
+  if (value.includes(':')) {
+    return value.startsWith('fc') || value.startsWith('fd') || value.startsWith('fe80');
+  }
+  return false;
 }
 
 function rateLimited(retryAfterMs) {
