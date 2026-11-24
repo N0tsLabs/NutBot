@@ -1412,10 +1412,10 @@ function runSummaryNode(message, tools) {
   if (!parts.length && !tools.length) return null;
 
   const failed = message.kind === 'error';
+  // 默认不展示“用时/步数/工具数”这些过程指标；用户想看时再展开详情。
   const head = h('span', { class: 'run-summary-text' },
     h('span', { class: `run-summary-dot${failed ? ' bad' : ''}` }),
-    failed ? '出错' : '已完成',
-    parts.length ? ` · ${parts.join(' · ')}` : '',
+    failed ? '出错' : '详情',
   );
 
   if (!tools.length) {
