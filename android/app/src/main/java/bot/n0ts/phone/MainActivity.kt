@@ -114,9 +114,6 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun deviceKey(): String =
-        Settings.Secure.getString(contentResolver, Settings.Secure.ANDROID_ID) ?: "${Build.MANUFACTURER}-${Build.MODEL}"
-
     private fun loadSession() {
         server = SecurePrefs.get(this, "server")
         phoneId = SecurePrefs.get(this, "phoneId")
@@ -1522,7 +1519,7 @@ class MainActivity : AppCompatActivity() {
             else if (usingLocal()) "本机内核（不依赖电脑）" else ("电脑：" + server),
             if (syncing) "服务器" else if (usingLocal()) "本机" else "电脑",
             if (syncing || usingLocal()) "ok" else "muted",
-        ) { showModeDialog() }
+        ) { toast(if (syncing) "当前由服务器运行大脑" else "当前使用本机内核") }
         val serverLabel = harnessConfig?.optString("serverName").orEmpty()
             .ifEmpty { harnessConfig?.optString("serverUrl").orEmpty() }
         addSetting(
@@ -2049,95 +2046,6 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun toast(message: String) = Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
-
-    /** 切到电脑：把手机当电脑的设备用（电脑变成可选后端）。 */
-    private fun connectToComputer(addr: String, code: String) {
-        Thread {
-            val url = java.net.URL(addr.trimEnd('/') + "/api/phone/pair")
-            val body = JSONObject()
-                .put("code", code)
-                .put("name", android.os.Build.MODEL)
-                .put("model", android.os.Build.MODEL)
-                .put("deviceKey", android.provider.Settings.Secure.getString(contentResolver, android.provider.Settings.Secure.ANDROID_ID) ?: "")
-            val result = runCatching {
-                val conn = (url.openConnection() as java.net.HttpURLConnection).apply {
-                    requestMethod = "POST"
-                    connectTimeout = 6000
-                    readTimeout = 15000
-                    doOutput = true
-                    setRequestProperty("content-type", "application/json")
-                }
-                conn.outputStream.use { it.write(body.toString().toByteArray()) }
-                val stream = if (conn.responseCode in 200..299) conn.inputStream else conn.errorStream
-                val raw = stream?.bufferedReader()?.use { it.readText() } ?: ""
-                JSONObject(raw)
-            }.getOrNull()
-            val phoneId = result?.optString("phoneId").orEmpty()
-            val token = result?.optString("token").orEmpty()
-            runOnUiThread {
-                if (phoneId.isEmpty() || token.isEmpty()) {
-                    val msg = result?.optJSONObject("error")?.optString("message") ?: "配对码或地址不对"
-                    toast("连接失败：" + msg)
-                    return@runOnUiThread
-                }
-                SecurePrefs.put(this, "server", addr.trimEnd('/'))
-                SecurePrefs.put(this, "phoneId", phoneId)
-                SecurePrefs.put(this, "token", token)
-                getSharedPreferences("nutbot", MODE_PRIVATE).edit()
-                    .putBoolean("useLocal", false)
-                    .apply()
-                runCatching { stopService(android.content.Intent(this, PhoneConnectionService::class.java)) }
-                PhoneConnectionService.start(this)
-                toast("已切到电脑：" + addr)
-                adapter?.submit(mutableListOf())
-                renderHistory()
-                showSettings()
-            }
-        }.start()
-    }
-
-    /** 切回本机：用手机自己的内核。 */
-    private fun switchToLocal() {
-        getSharedPreferences("nutbot", MODE_PRIVATE).edit().putBoolean("useLocal", true).apply()
-        Thread {
-            NodeRuntime.startHarness(this)
-            LocalHarness.selfPair(this)
-            runOnUiThread {
-                runCatching { stopService(android.content.Intent(this, PhoneConnectionService::class.java)) }
-                PhoneConnectionService.start(this)
-                toast("已切回本机")
-                adapter?.submit(mutableListOf())
-                renderHistory()
-                showSettings()
-            }
-        }.start()
-    }
-
-    private fun showModeDialog() {
-        val addr = EditText(this).apply { hint = "电脑地址，如 http://192.168.1.48:17890"; setText(server) }
-        val code = EditText(this).apply { hint = "电脑上生成的 6 位配对码" }
-        val box = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(20), dp(8), dp(20), 0)
-            addView(addr)
-            addView(code)
-        }
-        MaterialAlertDialogBuilder(this)
-            .setTitle(if (usingLocal()) "旧版：手机远程执行端（6 位码）" else "当前是远程执行端（6 位码）")
-            .setView(box)
-            .setPositiveButton("连接") { _, _ ->
-                val a = addr.text.toString().trim()
-                val c = code.text.toString().trim()
-                if (a.isEmpty() || c.isEmpty()) {
-                    toast("地址和配对码都要填")
-                } else {
-                    connectToComputer(a, c)
-                }
-            }
-            .setNeutralButton("切回本机") { _, _ -> switchToLocal() }
-            .setNegativeButton("取消", null)
-            .show()
-    }
 
     /** 本地内核第一次启动：填模型三件套。 */
     private fun promptLocalModel(health: String) {

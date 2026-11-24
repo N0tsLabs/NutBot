@@ -6,7 +6,7 @@
  * —— 也避免 Chromium 主线程和同步/任务执行抢事件循环。
  */
 const { app, BrowserWindow, Menu, Notification, Tray, dialog, ipcMain, nativeImage, shell, utilityProcess } = require('electron');
-const { cpSync, existsSync, mkdirSync } = require('node:fs');
+const { cpSync, existsSync, mkdirSync, writeFileSync } = require('node:fs');
 const { dirname, join, resolve } = require('node:path');
 const { createUpdater } = require('./updater.cjs');
 
@@ -114,6 +114,17 @@ if (!gotLock) {
 
 async function bootstrap() {
   app.setAppUserModelId('com.n0ts.bot');
+  // 首次安装默认开启开机自启；用户手动关掉后不再强行打开。
+  try {
+    mkdirSync(join(APP_HOME, 'electron'), { recursive: true });
+    const marker = join(APP_HOME, 'electron', 'auto-launch.initialized');
+    if (!existsSync(marker)) {
+      app.setLoginItemSettings({ openAtLogin: true });
+      writeFileSync(marker, '1');
+    }
+  } catch {
+    /* 权限受限时忽略，设置页仍可手动改 */
+  }
 
   const { createLogger, initFileLogging } = await import('../core/logger.js');
   logger = createLogger('desktop');
@@ -132,6 +143,9 @@ async function bootstrap() {
   setTimeout(() => {
     updater?.check().catch(() => {});
   }, 8000).unref?.();
+  setInterval(() => {
+    updater?.check().catch(() => {});
+  }, 6 * 60 * 60 * 1000).unref?.();
 
   if (pairLink) deliverPairLink(pairLink);
 }

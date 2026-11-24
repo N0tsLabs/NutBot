@@ -23,7 +23,7 @@ const GROUPS = [
   { feature: '自我管理（技能/定时/MCP）', files: ['self-manage.test.js'] },
   { feature: '语音状态机', files: ['voice.test.js'] },
   { feature: '定时 / 主动 / 时区', files: ['cron.test.js', 'timezone.test.js', 'proactive.test.js'] },
-  { feature: '备份 / 日志 / 镜像', files: ['backup.test.js', 'logger.test.js', 'mirror.test.js'] },
+  { feature: '备份 / 日志 / 镜像', files: ['backup.test.js', 'backup-scheduler.test.js', 'logger.test.js', 'mirror.test.js'] },
   { feature: '模型 / 浏览器 / 更新 / 其它', files: ['models.test.js', 'model-catalog.test.js', 'model-fallback.test.js', 'browser.test.js', 'updater.test.js', 'decode.test.js'] },
   { feature: '文档与链接守卫', files: ['docs.test.js'] },
 ];

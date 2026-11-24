@@ -9,7 +9,7 @@
 import { createReadStream, existsSync, readFileSync, statSync } from 'node:fs';
 import { basename, dirname, extname, join, normalize, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { VERSION } from '../core/config.js';
+import { VERSION, saveLocalSettings } from '../core/config.js';
 import { badRequest, N0tsError, notFound, unauthorized } from '../core/errors.js';
 import { safeEqual } from '../core/ids.js';
 import { parseCron, nextRun } from '../core/cron.js';
@@ -178,6 +178,8 @@ export function createApi(core) {
     ['GET', '/api/queue', 'admin', listQueue],
     ['DELETE', '/api/queue/:id', 'admin', deleteQueueItem],
     ['POST', '/api/backup', 'admin', createBackup],
+    ['GET', '/api/backup/settings', 'admin', backupSettings],
+    ['PUT', '/api/backup/settings', 'admin', updateBackupSettings],
     ['GET', '/api/events', 'admin', events],
   ];
 
@@ -532,6 +534,10 @@ function updateDevice({ core, params, body }) {
     patch.endpoint = endpoint.replace(/\/+$/, '');
   }
   core.state.upsertDevice(patch);
+  if (params.id === core.deviceId) {
+    if (body?.name !== undefined) core.settings.device.name = patch.name;
+    saveLocalSettings(core.settings, { home: core.home });
+  }
   core.kick();
   core.peers?.syncAll();
   return { ok: true, device: core.state.device(params.id) };
@@ -2085,12 +2091,30 @@ function getBlobBase64({ core, params }) {
 /** 一键导出备份到软件目录旁边。 */
 function createBackup({ core, body }) {
   assertInitialized(core);
+  if (core.backups && !body?.out) {
+    return core.backups.runNow('manual').then((result) => {
+      if (!result) throw new N0tsError('备份正在进行中', { code: 'backup_busy', status: 409 });
+      core.audit.append({ actor: 'local', action: 'backup.export', target: result.path });
+      return { ok: true, path: result.path, manifest: result.manifest, settings: core.backups.settings(), backups: core.backups.list() };
+    });
+  }
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
   const fallback = join(dirname(core.home), `${basename(core.home)}-backup-${stamp}`);
   const out = String(body?.out || '').trim() || fallback;
   const manifest = exportHarness({ home: core.home, out });
   core.audit.append({ actor: 'local', action: 'backup.export', target: out });
   return { ok: true, path: out, manifest };
+}
+
+function backupSettings({ core }) {
+  assertInitialized(core);
+  return { ok: true, settings: core.backups.settings(), backups: core.backups.list() };
+}
+
+function updateBackupSettings({ core, body }) {
+  assertInitialized(core);
+  const settings = core.backups.update(body || {});
+  return { ok: true, settings, backups: core.backups.list() };
 }
 
 async function putBlob({ core, rawBody }) {

@@ -838,22 +838,18 @@ async function refreshSkills() {
 function renderOnlineDevices() {
   const box = $('#online-list');
   if (!box) return;
-  const self = state.bootstrap?.device;
-  const peers = (state.devices || []).filter((device) => !device.self);
-  const phones = state.phones || [];
+  const selfDevice = (state.devices || []).find((device) => device.self);
+  const self = selfDevice && selfDevice.role !== 'server'
+    ? { kind: 'self', name: selfDevice.name, online: true, meta: '本机' }
+    : null;
+  const peers = (state.devices || []).filter((device) => !device.self && device.role !== 'server');
   const items = [
-    self ? { kind: 'self', name: self.name, online: true, meta: '本机' } : null,
+    self,
     ...peers.map((device) => ({
       kind: 'peer',
       name: device.name,
       online: Boolean(device.online),
-      meta: device.role === 'server' ? '服务器' : '电脑',
-    })),
-    ...phones.map((phone) => ({
-      kind: 'phone',
-      name: phone.name || '手机',
-      online: Boolean(phone.online),
-      meta: phone.model || '安卓',
+      meta: '电脑',
     })),
   ].filter(Boolean);
 
@@ -864,15 +860,11 @@ function renderOnlineDevices() {
   )));
 }
 
-/** 拉一次在线设备（电脑 + 手机），给左下角用。 */
+/** 拉一次在线设备（电脑），给左下角用。 */
 async function refreshOnlineDevices() {
   try {
-    const [devices, phones] = await Promise.all([
-      api('/api/devices').catch(() => ({ devices: [] })),
-      api('/api/phone/status').catch(() => ({ phones: [] })),
-    ]);
+    const devices = await api('/api/devices').catch(() => ({ devices: [] }));
     state.devices = devices.devices || state.devices;
-    state.phones = phones.phones || [];
   } catch {
     /* 离线时保留上一次结果 */
   }
@@ -1421,8 +1413,15 @@ function approvalNode(approval) {
 
 function chatNodes() {
   const nodes = [];
+  const keyed = (node, key, signature) => {
+    if (node) {
+      node.dataset.key = key;
+      node.dataset.sig = signature;
+    }
+    return node;
+  };
   if (state.chat.hasMore) {
-    nodes.push(h('div', { class: 'chat-more' }, h('button', {
+    nodes.push(keyed(h('div', { class: 'chat-more' }, h('button', {
       class: 'ghost sm',
       onclick: async (event) => {
         const button = event.currentTarget;
@@ -1435,14 +1434,14 @@ function chatNodes() {
           button.disabled = false;
         }
       },
-    }, state.chat.loadingOlder ? '加载中…' : '加载更早的消息')));
+    }, state.chat.loadingOlder ? '加载中…' : '加载更早的消息'))), 'state:more', String(state.chat.loadingOlder));
   } else if (state.chat.messages.length) {
-    nodes.push(h('div', { class: 'chat-more done' }, '没有更早的消息了'));
+    nodes.push(keyed(h('div', { class: 'chat-more done' }, '没有更早的消息了'), 'state:more', 'done'));
   }
   if (!state.chat.messages.length) {
-    nodes.push(h('div', { class: 'chat-empty' },
+    nodes.push(keyed(h('div', { class: 'chat-empty' },
       h('p', { class: 'chat-empty-title' }, '有什么可以帮你的？'),
-    ));
+    ), 'state:empty', 'empty'));
     return nodes;
   }
   // 工具执行不占聊天记录，只留一条「正在做什么」的当前状态；
@@ -1456,34 +1455,55 @@ function chatNodes() {
   }
   const visible = state.chat.messages.filter((message) => message.role !== 'tool' && !message.internal);
   visible.forEach((message, index) => {
-    nodes.push(chatMessageNode(message));
+    const node = chatMessageNode(message);
+    nodes.push(keyed(node, `msg:${message.id}`, messageSignature(message)));
     const isLastOfRun = message.role === 'assistant'
       && message.runMs != null
       && (index === visible.length - 1 || visible[index + 1].runId !== message.runId);
     if (isLastOfRun) {
       const summary = runSummaryNode(message, toolByRun.get(message.runId) || []);
-      if (summary) nodes.push(summary);
+      if (summary) {
+        const tools = toolByRun.get(message.runId) || [];
+        nodes.push(keyed(summary, `summary:${message.runId}`, `${message.runMs}|${tools.length}|${tools.filter((item) => item.ok).length}`));
+      }
     }
   });
   if (state.chat.activity) {
-    nodes.push(h('div', { class: 'chat-activity' },
+    nodes.push(keyed(h('div', { class: 'chat-activity' },
       h('span', { class: 'chat-activity-dot' }),
       h('span', { class: 'chat-activity-text' }, state.chat.activity),
-    ));
+    ), 'state:activity', state.chat.activity));
   }
   if (state.chat.streaming) {
-    nodes.push(h('div', { class: 'chat-msg assistant' },
+    nodes.push(keyed(h('div', { class: 'chat-msg assistant' },
       h('div', { class: 'chat-bubble streaming' }, state.chat.streaming),
-    ));
+    ), 'state:streaming', 'streaming'));
   }
   if (state.chat.pending && !state.chat.streaming && !state.chat.activity && !state.chat.approvals.length) {
-    nodes.push(h('div', { class: 'chat-msg assistant' },
+    nodes.push(keyed(h('div', { class: 'chat-msg assistant' },
       h('div', { class: 'chat-bubble typing', title: '正在回复' },
         h('span', { class: 'typing-dots' }, h('i'), h('i'), h('i')),
       ),
-    ));
+    ), 'state:typing', 'typing'));
   }
   return nodes;
+}
+
+function messageSignature(message) {
+  return JSON.stringify([
+    message.id,
+    message.role,
+    message.kind,
+    String(message.text || '').length,
+    message.runMs ?? null,
+    message.steps ?? null,
+    message.toolCount ?? null,
+    message.model || '',
+    message.compact ? 1 : 0,
+    (message.images || []).map((item) => (typeof item === 'string' ? item : item?.sha)).join(','),
+    (message.files || []).map((file) => file.name).join(','),
+    message.taskCard?.status || '',
+  ]);
 }
 
 function renderChatList(options = {}) {
@@ -1496,15 +1516,49 @@ function renderChatList(options = {}) {
   }
   layer.replaceChildren(...state.chat.approvals.map(approvalNode));
   layer.classList.toggle('hidden', !state.chat.approvals.length);
+
+  const desired = chatNodes();
+  const cache = state.chat.nodeCache || (state.chat.nodeCache = new Map());
+  const nextCache = new Map();
+  const desiredKeys = new Set(desired.map((node) => node.dataset.key));
+  for (const child of [...list.children]) {
+    if (!desiredKeys.has(child.dataset.key)) child.remove();
+  }
+
   const previousHeight = list.scrollHeight;
   const previousTop = list.scrollTop;
   const nearBottom = previousHeight - previousTop - list.clientHeight < 120;
-  list.replaceChildren(...chatNodes());
+
+  desired.forEach((candidate, index) => {
+    const key = candidate.dataset.key;
+    const signature = candidate.dataset.sig;
+    const cached = cache.get(key);
+    let node = candidate;
+    if (cached && cached.sig === signature) {
+      node = cached.node;
+    } else if (cached && key === 'state:streaming') {
+      node = cached.node;
+      const bubble = node.querySelector('.chat-bubble');
+      if (bubble) bubble.textContent = state.chat.streaming;
+    } else if (cached && key === 'state:activity') {
+      node = cached.node;
+      const text = node.querySelector('.chat-activity-text');
+      if (text) text.textContent = state.chat.activity;
+    } else {
+      if (cached) cached.node.remove();
+      if (!cache.has(key)) node.classList.add('enter');
+    }
+    nextCache.set(key, { node, sig: signature });
+    const current = list.children[index];
+    if (current !== node) list.insertBefore(node, current || null);
+  });
+
   if (options.keepPosition) {
     list.scrollTop = previousTop + (list.scrollHeight - previousHeight);
   } else if (nearBottom) {
     list.scrollTop = list.scrollHeight;
   }
+  state.chat.nodeCache = nextCache;
 }
 
 /**
@@ -1693,6 +1747,10 @@ function updateChatMeta() {
 }
 
 async function refreshChat(sid = state.chat.sessionId) {
+  if (state.chat.cacheSid !== sid) {
+    state.chat.nodeCache = new Map();
+    state.chat.cacheSid = sid;
+  }
   const data = await api(`/api/chat/messages?limit=60&sid=${encodeURIComponent(sid)}`);
   state.chat.messages = data.messages || [];
   state.chat.hasMore = Boolean(data.hasMore);
@@ -2333,188 +2391,91 @@ async function stopChat() {
 /* --------------------------------- 备份 --------------------------------- */
 
 function backupCard() {
-  return h('div', { class: 'card', style: 'display:grid;gap:10px' },
-    h('div', { class: 'muted small' }, '把身份、密钥、记忆、任务、附件导出到软件目录旁边的一个文件夹，可以直接拷走或存网盘。'),
-    h('div', { class: 'row' },
-      h('button', {
-        class: 'primary sm',
-        onclick: async (event) => {
-          const button = event.currentTarget;
-          button.disabled = true;
-          try {
-            const result = await api('/api/backup', { method: 'POST' });
-            state.lastBackup = result.path;
-            toast('备份完成');
-            render({ silent: true });
-            if (window.n0tsDesktop?.openPath) window.n0tsDesktop.openPath(result.path);
-          } catch (err) {
-            toast(err.message, true);
-          } finally {
-            button.disabled = false;
-          }
-        },
-      }, '导出备份'),
-      h('span', { class: 'spacer' }),
-      h('span', { class: 'muted small' }, '备份等同于密码，别放公开网盘'),
-    ),
-    state.lastBackup ? h('div', { class: 'mono small', style: 'word-break:break-all' }, `最近一次：${state.lastBackup}`) : null,
-  );
-}
-
-/* -------------------------------- 手机访问 -------------------------------- */
-
-/** 手机控制：生成配对码、看已连接手机、解除配对。 */
-function phoneControlCard() {
-  const body = h('div', { class: 'phone-card-body' }, h('div', { class: 'muted small' }, '读取中…'));
-  const codeBox = h('div', { class: 'phone-code hidden' });
-  let connect = null;
-
+  const body = h('div', { class: 'muted small' }, '读取中…');
   const refresh = async () => {
     try {
-      const [status, info] = await Promise.all([
-        api('/api/phone/status'),
-        api('/api/phone/connect').catch(() => null),
-      ]);
-      connect = info;
-      render(status);
+      const data = await api('/api/backup/settings');
+      render(data);
     } catch (err) {
       body.replaceChildren(h('div', { class: 'muted small' }, err.message));
     }
   };
 
-  function render(status) {
-    const phones = status.phones || [];
-    if (status.pairing) {
-      codeBox.classList.remove('hidden');
-      codeBox.replaceChildren(
-        h('div', { class: 'phone-code-label' }, '在手机 App 里输入这 6 位配对码'),
-        h('div', { class: 'phone-code-value' }, status.pairing.code),
-        h('div', { class: 'muted small' }, `10 分钟内有效 · ${fmtTime(status.pairing.expiresAt)} 过期`),
-      );
-    } else {
-      codeBox.classList.add('hidden');
-      codeBox.replaceChildren();
-    }
-
-    const address = connect?.address || state.bootstrap?.endpoint || '';
-    const modeLabel = connect?.mode === 'server' ? '服务器地址（手机在任何网络都能连）' : '局域网地址（手机和这台电脑同一网络）';
-    const addressBox = h('div', { class: 'phone-address' },
-      h('div', { class: 'phone-code-label' }, modeLabel),
-      h('div', { class: 'phone-address-row' },
-        h('code', { class: 'phone-address-value' }, address || '未知'),
-        h('button', {
-          class: 'ghost sm',
-          onclick: async () => {
-            const ok = await copy(address);
-            toast(ok ? '地址已复制，粘贴到手机 App 里即可' : '复制失败', !ok);
-          },
-        }, '复制'),
-      ),
-      h('div', { class: 'muted small' }, '手机 App 里粘贴这个地址，再扫上面的二维码（或手填 6 位码）就能连上。'),
+  function render(data) {
+    const settings = data.settings || {};
+    const backups = data.backups || [];
+    const enabled = h('input', {
+      type: 'checkbox',
+      checked: settings.enabled !== false,
+      onchange: () => save({ enabled: enabled.checked }),
+    });
+    const interval = h('select', {},
+      [[6, '每 6 小时'], [12, '每 12 小时'], [24, '每天'], [72, '每 3 天'], [168, '每周']]
+        .map(([hours, label]) => h('option', { value: String(hours), selected: Number(settings.intervalHours) === hours }, label)),
     );
-
-    const list = phones.length
-      ? h('div', { class: 'phone-list' }, ...phones.map((phone) => h('div', { class: 'phone-item' },
-        h('span', { class: `dot ${phone.online ? 'on' : 'off'}` }),
-        h('div', { class: 'phone-item-main' },
-          h('div', { class: 'phone-item-name' }, phone.name || '手机'),
-          h('div', { class: 'muted small' }, `${phone.model || '安卓'} · ${phone.online ? '在线' : `最后在线 ${fmtTime(phone.lastSeen)}`}`),
-        ),
-        h('button', {
-          class: 'ghost sm danger',
-          onclick: async () => {
-            const ok = await confirmDialog({ title: '解除手机', message: `解除「${phone.name}」的配对？`, detail: '手机上需要重新配对才能继续使用。', confirmText: '解除', danger: true });
-            if (!ok) return;
-            try {
-              await api(`/api/phone/${encodeURIComponent(phone.id)}`, { method: 'DELETE' });
-              toast('已解除');
-              await refresh();
-            } catch (err) {
-              toast(err.message, true);
-            }
+    const max = h('input', { type: 'number', min: '1', max: '50', value: String(settings.maxBackups || 5) });
+    const dir = h('input', { value: settings.dir || '', placeholder: '默认保存在数据目录旁边' });
+    const save = async (patch = {}) => {
+      try {
+        const next = await api('/api/backup/settings', {
+          method: 'PUT',
+          body: {
+            enabled: enabled.checked,
+            intervalHours: Number(interval.value),
+            maxBackups: Number(max.value),
+            dir: dir.value,
+            ...patch,
           },
-        }, '解除'),
-      )))
-      : h('div', { class: 'muted small' }, '还没有配对手机。');
-
+        });
+        toast('备份设置已保存');
+        render(next);
+      } catch (err) {
+        toast(err.message, true);
+      }
+    };
     body.replaceChildren(
-      h('div', { class: 'row' },
+      h('div', { class: 'row', style: 'gap:10px;flex-wrap:wrap' },
+        h('label', { class: 'row small', style: 'gap:8px' }, enabled, h('span', {}, '自动备份')),
+        h('span', { class: 'muted small' }, '频率'), interval,
+        h('span', { class: 'muted small' }, '最多保留'), max,
+        h('span', { class: 'muted small' }, '份'),
+        h('span', { class: 'spacer' }),
         h('button', {
           class: 'primary sm',
           onclick: async (event) => {
             event.currentTarget.disabled = true;
             try {
-              await api('/api/phone/pair/start', { method: 'POST' });
+              const result = await api('/api/backup', { method: 'POST', body: {} });
+              state.lastBackup = result.path;
+              toast('备份完成');
               await refresh();
+              if (window.n0tsDesktop?.openPath && result.path) window.n0tsDesktop.openPath(result.path);
             } catch (err) {
               toast(err.message, true);
             } finally {
               event.currentTarget.disabled = false;
             }
           },
-        }, status.pairing ? '重新生成配对码' : '生成配对码'),
-        h('span', { class: 'muted small' }, '手机端需要安装 NutBot 安卓版；配对后助理就能读屏、点击、输入。'),
+        }, '立即备份'),
       ),
-      h('label', { class: 'row small phone-policy' },
-        h('input', {
-          type: 'checkbox',
-          checked: Boolean(status.policy?.autoApprove),
-          onchange: async (event) => {
-            try {
-              await api('/api/phone/policy', { method: 'POST', body: { autoApprove: event.target.checked } });
-              toast(event.target.checked ? '已允许助理直接操作手机' : '改回每次都要确认');
-            } catch (err) {
-              toast(err.message, true);
-              event.target.checked = !event.target.checked;
-            }
-          },
-        }),
-        h('span', {}, '允许助理直接操作手机（不再每次弹确认）'),
+      h('div', { class: 'field' }, h('span', {}, '备份目录'), dir),
+      h('div', { class: 'row', style: 'gap:8px' },
+        h('button', { class: 'sm', onclick: () => save() }, '保存设置'),
+        h('span', { class: 'muted small' }, settings.lastBackupAt ? `上次：${fmtTime(settings.lastBackupAt)}` : '还没有自动备份'),
       ),
-      h('div', { class: 'phone-app-filter' },
-        h('div', { class: 'phone-code-label' }, 'App 白名单 / 黑名单（包名，逗号分隔；留空表示不限制）'),
-        (() => {
-          const allowInput = h('input', { placeholder: '白名单：com.tencent.mm, com.sankuai.meituan' });
-          const denyInput = h('input', { placeholder: '黑名单：com.eg.android.AlipayGphone, com.tencent.mm' });
-          allowInput.value = (status.policy?.allow || []).join(', ');
-          denyInput.value = (status.policy?.deny || []).join(', ');
-          const save = async (button) => {
-            button.disabled = true;
-            try {
-              const split = (value) => value.split(',').map((item) => item.trim()).filter(Boolean);
-              await api('/api/phone/policy', {
-                method: 'POST',
-                body: {
-                  autoApprove: Boolean(status.policy?.autoApprove),
-                  allow: split(allowInput.value),
-                  deny: split(denyInput.value),
-                },
-              });
-              toast('已保存；黑名单里的 App 一律拒绝操作');
-              await refresh();
-            } catch (err) {
-              toast(err.message, true);
-            } finally {
-              button.disabled = false;
-            }
-          };
-          return h('div', { class: 'phone-app-filter-body' },
-            allowInput,
-            denyInput,
-            h('button', { class: 'ghost sm', onclick: (event) => save(event.currentTarget) }, '保存名单'),
-            h('div', { class: 'muted small' }, '黑名单优先；白名单非空时只能操作名单内的 App。支付/下单界面无论名单如何都会拦下。'),
-          );
-        })(),
-      ),
-      addressBox,
-      codeBox,
-      list,
+      backups.length
+        ? h('div', { class: 'muted small', style: 'display:grid;gap:4px' },
+            ...backups.slice(0, 10).map((item) => h('div', { class: 'mono small', style: 'word-break:break-all' },
+              `${fmtTime(item.at)} · ${item.name}`,
+            )),
+          )
+        : h('div', { class: 'muted small' }, '还没有备份。'),
+      h('div', { class: 'hint-box' }, '备份包含身份密钥、记忆、任务、审计和附件，等同于密码，别放公开网盘。自动备份只在服务器或 peer 集群里一台指定设备上执行。'),
     );
   }
 
-  const el = h('div', { class: 'card phone-card' }, body);
   void refresh();
-  return el;
+  return h('div', { class: 'card', style: 'display:grid;gap:10px' }, body);
 }
 
 /** 浏览器访问：地址和模式是否支持远端，都在这里说清楚，别等用户打开网页才看到 403。 */
@@ -3153,58 +3114,6 @@ const views = {
         return;
       }
 
-      // 手机渠道：扫码绑定，消息仍然在电脑上执行。
-      if (item.phone) {
-        const scanBox = h('div', { class: 'channel-scan' }, h('div', { class: 'muted small' }, '正在生成二维码…'));
-        const boundBox = h('div', { class: 'phone-list' });
-        const loadPhones = async () => {
-          const status = await api('/api/phone/status').catch(() => ({ phones: [] }));
-          const phones = status.phones || [];
-          boundBox.replaceChildren(...(phones.length
-            ? phones.map((phone) => h('div', { class: 'phone-item' },
-              h('span', { class: `dot ${phone.online ? 'on' : 'off'}` }),
-              h('div', { class: 'phone-item-main' },
-                h('div', { class: 'phone-item-name' }, phone.name || '手机'),
-                h('div', { class: 'muted small' }, `${phone.model || '安卓'} · ${phone.online ? '在线' : '离线'}`),
-              ),
-              h('button', {
-                class: 'ghost sm danger',
-                onclick: async () => {
-                  const ok = await confirmDialog({ title: '解除手机', message: `解除「${phone.name}」？`, detail: '手机上需要重新扫码绑定。', confirmText: '解除', danger: true });
-                  if (!ok) return;
-                  await api(`/api/phone/${encodeURIComponent(phone.id)}`, { method: 'DELETE' });
-                  toast('已解除');
-                  await loadPhones();
-                },
-              }, '解除'),
-            ))
-            : [h('div', { class: 'muted small' }, '还没有绑定手机。')]));
-        };
-        const start = async () => {
-          try {
-            const data = await api('/api/phone/pair/start', { method: 'POST' });
-            scanBox.replaceChildren(
-              data.qr ? h('img', { class: 'channel-scan-qr', src: data.qr, alt: '手机配对二维码' }) : h('div', { class: 'hint-box' }, '二维码生成失败'),
-              h('div', { class: 'muted small' }, `配对码 ${data.code} · 或用手机 App 扫上面的码`),
-              h('div', { class: 'muted small' }, data.url || ''),
-            );
-          } catch (err) {
-            scanBox.replaceChildren(h('div', { class: 'muted small' }, err.message));
-          }
-        };
-        void start();
-        void loadPhones();
-        panelBox.replaceChildren(
-          head,
-          scanBox,
-          h('div', { class: 'row' }, h('button', { class: 'ghost sm', onclick: () => { void start(); void loadPhones(); } }, '刷新二维码')),
-          h('div', { class: 'section-title', style: 'padding:4px 0' }, h('h3', {}, '已绑定手机')),
-          boundBox,
-          h('div', { class: 'hint-box' }, '手机 App 只做「读屏 + 手势 + 聊天界面」，回复仍由这台电脑生成；本地测试直接用 127.0.0.1（adb reverse）即可，正式使用需要一台局域网或公网可达的 Harness。'),
-        );
-        return;
-      }
-
       const inputs = {};
       const rows = [];
       if (item.id === 'qq') {
@@ -3448,11 +3357,11 @@ const views = {
       h(
         'div',
         { class: 'grid cards' },
-        state.devices.map((device) =>
+        state.devices.filter((device) => device.role !== 'server').map((device) =>
           h(
             'div',
             { class: 'card' },
-            h('div', { class: 'row' }, h('span', { class: `dot ${device.self ? 'self' : device.online ? 'on' : 'off'}` }), h('strong', {}, device.name), device.self ? h('span', { class: 'chip' }, '本机') : null, device.role === 'server' ? h('span', { class: 'chip' }, '服务器') : null),
+            h('div', { class: 'row' }, h('span', { class: `dot ${device.self ? 'self' : device.online ? 'on' : 'off'}` }), h('strong', {}, device.name), device.self ? h('span', { class: 'chip' }, '本机') : null),
             h(
               'div',
               { class: 'muted small', style: 'margin-top:8px;display:grid;gap:2px' },
@@ -3462,11 +3371,13 @@ const views = {
               device.lastError ? h('span', { style: 'color:var(--red)' }, truncate(device.lastError, 48)) : null,
             ),
             device.self
-              ? null
+              ? h('div', { class: 'row', style: 'margin-top:12px' },
+                  h('button', { class: 'sm', onclick: () => editDevice(device) }, '重命名'),
+                )
               : h(
                   'div',
                   { class: 'row', style: 'margin-top:12px' },
-                  h('button', { class: 'sm', onclick: () => editDevice(device) }, '编辑地址'),
+                  h('button', { class: 'sm', onclick: () => editDevice(device) }, '编辑名称/地址'),
                   h('button', {
                     class: 'sm danger',
                     onclick: async () => {
@@ -3493,10 +3404,6 @@ const views = {
         ),
       ),
       h('div', { class: 'hint-box', style: 'margin-top:14px' }, `本机 ID：${self?.id || ''} · 地址：${state.bootstrap?.endpoint || ''}。如果设备换了 IP，点「编辑地址」改成新的局域网地址。`),
-
-      h('div', { class: 'section-title' }, h('h2', {}, '手机')),
-      h('p', { class: 'muted small', style: 'margin:-4px 0 10px' }, '手机端只负责「看屏幕、点按、聊天」；执行仍在这台设备上。'),
-      phoneControlCard(),
 
       h('div', { class: 'section-title' }, h('h2', {}, '浏览器访问')),
       mobileCard(),
@@ -4151,14 +4058,40 @@ const views = {
       const current = desktop.getUpdateStatus ? await desktop.getUpdateStatus().catch(() => null) : null;
       if (current && state.update.status === 'idle') state.update = current;
     }
-    const autoLaunch = h('input', { type: 'checkbox' });
+    const autoLaunch = h('input', {
+      type: 'checkbox',
+      onchange: () => desktop?.setAutoLaunch?.(autoLaunch.checked).catch?.(() => {}),
+    });
     if (desktop) {
-      desktop.getAutoLaunch().then((enabled) => { autoLaunch.checked = Boolean(enabled); }).catch(() => {});
+      const initialized = localStorage.getItem('n0ts.autoLaunchInitialized') === '1';
+      desktop.getAutoLaunch().then((enabled) => {
+        if (!initialized) {
+          autoLaunch.checked = true;
+          desktop.setAutoLaunch?.(true);
+          localStorage.setItem('n0ts.autoLaunchInitialized', '1');
+        } else {
+          autoLaunch.checked = Boolean(enabled);
+        }
+      }).catch(() => {});
     }
 
     return h(
       'div',
       {},
+      desktop
+        ? h('div', { class: 'section-title' }, h('h2', {}, '启动'))
+        : null,
+      desktop
+        ? h('div', { class: 'card', style: 'display:grid;gap:10px' },
+            h('label', { class: 'row', style: 'gap:10px' },
+              autoLaunch,
+              h('div', {},
+                h('div', {}, '开机自动启动'),
+                h('div', { class: 'muted small' }, '登录系统后在托盘运行，同步与定时任务不用手动打开应用。'),
+              ),
+            ),
+          )
+        : null,
       h('div', { class: 'section-title' }, h('h2', {}, '你的助理')),
       h(
         'div',
@@ -4348,7 +4281,6 @@ const views = {
           h('dt', {}, '版本'), h('dd', {}, `v${state.bootstrap.version}`),
         ),
         h('div', { class: 'row', style: 'margin-top:14px' },
-          desktop ? h('label', { class: 'row small' }, autoLaunch, '开机自动启动') : null,
           h('button', { class: 'sm ghost', onclick: () => desktop?.openPath(config.local.home) }, '打开数据目录'),
           config.local.mode !== 'client'
             ? h('button', { class: 'sm ghost', onclick: () => openJoinPassword() }, '设置加入密码')
@@ -4890,25 +4822,33 @@ const PERSONA_PRESETS = {
 };
 
 function editDevice(device) {
+  const isSelf = Boolean(device.self);
   const endpoint = h('input', { value: device.endpoint || '', placeholder: 'http://192.168.1.20:17890' });
   const name = h('input', { value: device.name });
   const submit = async () => {
     try {
-      await api(`/api/devices/${device.id}`, { method: 'PATCH', body: { name: name.value, endpoint: endpoint.value } });
+      await api(`/api/devices/${device.id}`, {
+        method: 'PATCH',
+        body: isSelf ? { name: name.value } : { name: name.value, endpoint: endpoint.value },
+      });
+      if (isSelf && state.bootstrap?.device) state.bootstrap.device.name = name.value;
       toast('已保存');
       closeModal();
       await refreshDevices();
+      renderChrome();
       render({ silent: true });
     } catch (err) {
       toast(err.message, true);
     }
   };
   openModal(h('div', {},
-    h('div', { class: 'modal-head' }, h('h3', {}, '编辑设备')),
+    h('div', { class: 'modal-head' }, h('h3', {}, isSelf ? '给这台设备命名' : '编辑设备')),
     h('div', { class: 'modal-body' },
       h('div', { class: 'field' }, h('span', {}, '名称'), name),
-      h('div', { class: 'field' }, h('span', {}, '地址'), endpoint),
-      h('div', { class: 'hint-box' }, '设备换了 IP 或端口时改这里。地址必须是对方能访问到的局域网/Tailscale 地址。'),
+      isSelf ? null : h('div', { class: 'field' }, h('span', {}, '地址'), endpoint),
+      h('div', { class: 'hint-box' }, isSelf
+        ? '这个名字会同步到所有设备，你可以直接对助理说「在 这个名字 上做…」。'
+        : '名称会同步到所有设备；地址只在设备换 IP 或端口时修改。'),
     ),
     h('div', { class: 'modal-foot' }, h('button', { class: 'ghost', onclick: closeModal }, '取消'), h('button', { class: 'primary', onclick: submit }, '保存')),
   ));

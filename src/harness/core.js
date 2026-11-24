@@ -37,6 +37,7 @@ import { generateServerCredentials, joinWithPassword, deriveJoinKey } from './jo
 import { buildRekey, pushRekeyPackages, recoverKeyFrom, applyRekeyPackage, isRekeyError } from './rekey.js';
 import { ChatOutbox } from './outbox.js';
 import { JoinService } from './join-service.js';
+import { BackupService } from './backup-service.js';
 import { BlobStore } from '../memory/blobs.js';
 import { MemoryService } from '../memory/service.js';
 import {
@@ -563,6 +564,8 @@ export class HarnessCore {  /**
     this.channels = new ChannelService({ core: this, logger: this.logger.child('channel') });
     this.channels.start();
     this.proactive = new ProactiveService({ core: this });
+    this.backups = new BackupService({ core: this, logger: this.logger.child('backup') });
+    this.backups.start();
     this.voice = new VoiceService({ core: this });
     this.browser = new KimiBrowser();
     if (this.state.voice().enabled) this.voice.start();

@@ -13,7 +13,7 @@ function repoInfo() {
   if (process.env.N0TS_UPDATE_REPO) return process.env.N0TS_UPDATE_REPO;
   const url = String(pkg.repository?.url || '');
   const match = url.match(/github\.com[/:]([^/]+)\/([^/.]+)(?:\.git)?/i);
-  return match ? `${match[1]}/${match[2]}` : 'N0tsLabs/N0tsBot';
+  return match ? `${match[1]}/${match[2]}` : 'N0tsLabs/NutBot';
 }
 
 function cleanVersion(value) {
