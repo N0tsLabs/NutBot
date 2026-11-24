@@ -38,6 +38,27 @@ test('局域网密码加入：peer 设备用地址 + 密码加入同一个 Harne
   assert.equal(wrong.ok, false);
   assert.equal(b.core.initialized, false);
 
+  // 引导页点“下一步”只验证密码：错了给明确错误，对了返回目标名，但不登记设备。
+  const wrongCheck = await fetch(`${base(b.port)}/api/join/check`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ serverUrl: base(a.port), password: 'wrong-password' }),
+  }).then((response) => response.json());
+  assert.equal(wrongCheck.ok, false);
+  assert.equal(wrongCheck.error?.code, 'join_bad_password');
+  assert.equal(b.core.initialized, false);
+
+  const check = await fetch(`${base(b.port)}/api/join/check`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ serverUrl: base(a.port), password: 'lan-password-123' }),
+  }).then((response) => response.json());
+  assert.equal(check.ok, true, JSON.stringify(check));
+  assert.equal(check.verified, true);
+  assert.equal(check.name, '坚果');
+  assert.equal(b.core.initialized, false);
+  assert.equal(a.core.state.device(b.core.deviceId), null, '只验证密码不应该登记设备');
+
   const joined = await fetch(`${base(b.port)}/api/join`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },

@@ -99,6 +99,16 @@ export function completeJoin(options) {
     throw unauthorized('密码不正确', 'join_bad_password');
   }
 
+  // 只验证密码：不生成凭据、不登记设备，避免「下一步」检查时在对方名册里留下幽灵设备。
+  if (body?.verifyOnly) {
+    return {
+      ok: true,
+      verified: true,
+      name: state.profile().name,
+      mode: settings.mode || 'server',
+    };
+  }
+
   const clientPublic = importPublicKey(body?.publicKey);
   const ephemeral = generateKeyPairSync('x25519');
   const shared = diffieHellman({ privateKey: ephemeral.privateKey, publicKey: clientPublic });
@@ -185,6 +195,44 @@ export async function joinWithPassword(options) {
   }
 
   return { ...payload, token: response.token, serverUrl: base, serverName: info.name, serverId: info.serverId, mode: payload.mode || info.mode || 'server' };
+}
+
+/**
+ * 只验证「地址 + 密码」是否正确，不加入、不登记设备。
+ * 引导页在密码那一步点“下一步”时调用，错了就停在当前页改。
+ */
+export async function verifyJoinPassword(options) {
+  const base = String(options.serverUrl || '').replace(/\/+$/, '');
+  if (!/^https?:\/\//i.test(base)) throw badRequest('服务器地址需要以 http:// 或 https:// 开头');
+  if (!options.password) throw badRequest('请填写密码');
+  const device = options.device;
+  if (!device?.id) throw badRequest('缺少设备信息');
+  const fetchImpl = options.fetchImpl || fetch;
+
+  const info = await fetchJson(`${base}/join/info`, fetchImpl);
+  if (!info?.ok || !info.salt) {
+    throw new N0tsError('对方没有开启密码加入（请先在对方设备设置加入密码）', { code: 'server_join_disabled' });
+  }
+  const challenge = await fetchJson(`${base}/join/challenge`, fetchImpl, {
+    method: 'POST',
+    body: { deviceId: device.id },
+  });
+  if (!challenge?.challengeId) throw new N0tsError('服务器没有返回挑战', { code: 'join_challenge_failed' });
+
+  const joinKey = deriveJoinKey(options.password, info.salt);
+  const proof = joinProof(joinKey, info.serverId, challenge.nonce, device.id);
+  const result = await fetchJson(`${base}/join/complete`, fetchImpl, {
+    method: 'POST',
+    body: { challengeId: challenge.challengeId, device, proof, verifyOnly: true },
+  });
+  return {
+    ok: true,
+    verified: Boolean(result?.verified),
+    name: result?.name || info.name || '',
+    mode: result?.mode || info.mode || 'server',
+    serverId: info.serverId || '',
+    serverUrl: base,
+  };
 }
 
 async function fetchJson(url, fetchImpl, options = {}) {

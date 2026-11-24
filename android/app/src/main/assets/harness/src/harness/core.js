@@ -33,7 +33,7 @@ import { createDeviceTools } from './device-tools.js';
 import { ProactiveService } from './proactive.js';
 import { VoiceService } from './voice.js';
 import { KimiBrowser } from './browser.js';
-import { generateServerCredentials, joinWithPassword, deriveJoinKey } from './join.js';
+import { generateServerCredentials, joinWithPassword, verifyJoinPassword, deriveJoinKey } from './join.js';
 import { buildRekey, pushRekeyPackages, recoverKeyFrom, applyRekeyPackage, isRekeyError } from './rekey.js';
 import { ChatOutbox } from './outbox.js';
 import { JoinService } from './join-service.js';
@@ -253,6 +253,21 @@ export class HarnessCore {  /**
     }
     this.kick();
     return this.snapshot();
+  }
+
+  /** 只验证加入密码，不落盘、不登记设备；引导页“下一步”用。 */
+  async checkJoinPassword(options = {}) {
+    const provisional = this.settings || createLocalSettings({ mode: 'client', port: this.port });
+    return verifyJoinPassword({
+      serverUrl: options.serverUrl,
+      password: options.password,
+      device: {
+        id: provisional.device.id,
+        name: options.deviceName || provisional.device.name,
+        platform: provisional.device.platform,
+        endpoint: localEndpoint(provisional, this.port),
+      },
+    });
   }
 
   /**

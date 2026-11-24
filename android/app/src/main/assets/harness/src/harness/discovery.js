@@ -165,9 +165,28 @@ export class DiscoveryService {
 
   peers() {
     const now = Date.now();
-    return [...this.items.values()]
-      .filter((item) => now - item.lastSeen <= TTL_MS)
-      .sort((a, b) => b.lastSeen - a.lastSeen);
+    const hostOf = (item) => {
+      try {
+        return new URL(String(item.endpoint || '')).hostname.toLowerCase();
+      } catch {
+        return String(item.address || '').toLowerCase();
+      }
+    };
+    const rank = (item) => (item.mode === 'server' ? 3 : item.mode === 'peer' ? 2 : 0) + (item.mode === 'client' ? -1 : 0);
+    const grouped = new Map();
+    for (const item of this.items.values()) {
+      if (now - item.lastSeen > TTL_MS) continue;
+      // 客户端模式设备把大脑放在服务器上，本身不能接受别人加入；同一个
+      // Harness 的设备也不需要再“加入”。只显示真正能收人的 server / peer。
+      if (!['server', 'peer'].includes(item.mode)) continue;
+      if (item.harnessId && item.harnessId === this.settings.harnessId) continue;
+      const key = hostOf(item) || item.deviceId;
+      const previous = grouped.get(key);
+      if (!previous || rank(item) > rank(previous) || (rank(item) === rank(previous) && item.lastSeen > previous.lastSeen)) {
+        grouped.set(key, item);
+      }
+    }
+    return [...grouped.values()].sort((a, b) => b.lastSeen - a.lastSeen);
   }
 }
 

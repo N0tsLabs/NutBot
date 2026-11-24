@@ -828,11 +828,15 @@ function endpointKey(device) {
 /** 同一台机器只保留一条；有本机/在线/服务器优先。 */
 function dedupeDevices(devices = []) {
   const selfHost = endpointHost(state.bootstrap?.endpoint);
+  const serverHost = endpointHost((devices || []).find((device) => device.role === 'server')?.endpoint);
+  const serverLoopback = ['127.0.0.1', 'localhost', '::1'].includes(serverHost);
   const grouped = new Map();
   for (const device of devices) {
     const host = endpointHost(device.endpoint);
     // 当前设备的地址上又出现一个“客户端”，是同一台机器的重复记录。
     if (host && selfHost && host === selfHost && !device.self && device.role !== 'server') continue;
+    // 服务器所在电脑上的客户端实例和服务器是同一台机器，只保留服务器。
+    if (!serverLoopback && serverHost && host === serverHost && device.role !== 'server') continue;
     const endpoint = endpointKey(device);
     const key = endpoint ? `host:${endpoint}:${device.platform || 'unknown'}` : `id:${device.id}`;
     const previous = grouped.get(key);
@@ -5330,8 +5334,7 @@ function modeStep() {
   const choice = (icon, title, desc, mode) =>
     h('button', { type: 'button', onclick: () => { wizard.mode = mode; wizard.step = 0; renderWizard(); } },
       h('span', { class: 'choice-icon' }, icon),
-      h('strong', {}, title),
-      h('span', {}, desc),
+      h('span', { class: 'choice-text' }, h('strong', {}, title), h('span', {}, desc)),
     );
 
   return h('div', { class: 'wizard-body' },
@@ -5386,25 +5389,25 @@ function wizardBody(id) {
   if (id === 'model') return modelStep();
 
   if (id === 'discover') {
-    const endpoint = h('input', { id: 'wizard-endpoint', value: wizard.data.join.endpoint, placeholder: 'http://192.168.1.5:17890', oninput: (event) => { wizard.data.join.endpoint = event.target.value; } });
+    const endpoint = h('input', { id: 'wizard-endpoint', value: wizard.data.join.endpoint, placeholder: 'http://192.168.1.5:17890', oninput: (event) => { wizard.data.join.endpoint = event.target.value; wizard.data.join.verified = false; } });
     return [
       h('div', { class: 'field' },
         h('span', {}, '附近的设备（自动发现）'),
         h('div', { id: 'wizard-nearby', class: 'nearby-list' }, h('div', { class: 'muted small' }, '正在搜索同一局域网的设备…')),
       ),
       h('div', { class: 'field' }, h('span', {}, '或者手动填写地址'), endpoint),
-      h('div', { class: 'hint-box' }, '选择或填写地址后，下一步输入对方设置的「加入密码」。服务器和局域网设备都用同一套流程。'),
+      h('div', { class: 'hint-box' }, '不需要服务器也能用：两台设备都在局域网时，加入对方的 peer 设备即可直接同步数据、互相控制；加入服务器则把大脑放到服务器上。两种都用「地址 + 加入密码」。'),
     ];
   }
 
   if (id === 'password') {
-    const input = h('input', { type: 'password', value: wizard.data.join.password, placeholder: '加入密码', oninput: (event) => { wizard.data.join.password = event.target.value; } });
+    const input = h('input', { type: 'password', value: wizard.data.join.password, placeholder: '加入密码', oninput: (event) => { wizard.data.join.password = event.target.value; wizard.data.join.verified = false; } });
     const device = h('input', { value: wizard.data.deviceName, placeholder: '这台电脑的名字（可选）', oninput: (event) => { wizard.data.deviceName = event.target.value; } });
     setTimeout(() => input.focus(), 30);
     return [
       h('div', { class: 'field' }, h('span', {}, `目标设备：${wizard.data.join.endpoint || '未选择'}`), input),
       h('div', { class: 'field' }, h('span', {}, '这台电脑的名字'), device),
-      h('div', { class: 'hint-box' }, '密码只用于加入握手，不会明文保存或传输；加入成功后共享密钥通过加密通道下发。'),
+      h('div', { class: 'hint-box' }, '点「下一步」会先校验密码；错了直接在这里改。密码只用于加入握手，不会明文保存或传输。'),
     ];
   }
 
@@ -5549,7 +5552,7 @@ function confirmStep() {
     rows.push(['模型', model.apiKey && model.model ? `${model.providerName || model.providerId} / ${model.model}` : '稍后配置']);
     rows.push(['加入密码', wizard.data.joinPassword ? '已设置' : '稍后设置']);
   } else {
-    rows.push(['设备', wizard.data.join.endpoint || '未选择'], ['加入密码', wizard.data.join.password ? '已填写' : '未填写']);
+    rows.push(['设备', wizard.data.join.endpoint || '未选择'], ['加入密码', wizard.data.join.verified ? '已验证' : wizard.data.join.password ? '已填写' : '未填写']);
   }
   return h('div', { class: 'wizard-summary' }, rows.map(([label, value]) => h('div', {}, h('span', {}, label), h('span', {}, value))));
 }
@@ -5571,12 +5574,13 @@ async function startDiscoverPolling() {
           h('div', { class: 'nearby-item' },
             h('div', { style: 'flex:1;min-width:0' },
               h('strong', {}, device.name),
-              h('div', { class: 'muted small' }, `${device.platform} · ${device.endpoint}${device.mode === 'server' ? ' · 服务器' : ''}`),
+              h('div', { class: 'muted small' }, `${device.platform} · ${device.endpoint} · ${device.mode === 'server' ? '服务器' : '局域网设备'}`),
             ),
             h('button', {
               class: 'sm primary',
               onclick: () => {
                 wizard.data.join.endpoint = device.endpoint;
+                wizard.data.join.verified = false;
                 wizard.step += 1;
                 renderWizard();
               },
@@ -5599,12 +5603,44 @@ function wizardNext(skip = false) {
   const error = skip ? '' : validateWizardStep(current);
   if (error) return toast(error, true);
 
+  // 密码这一步当场验证：错了就停在这里改，不用退回去重选设备。
+  if (!skip && wizard.mode === 'join' && current === 'password') {
+    void verifyWizardPassword();
+    return;
+  }
+
   if (wizard.step < steps.length - 1) {
     wizard.step += 1;
     renderWizard();
     return;
   }
   void finishWizard();
+}
+
+async function verifyWizardPassword() {
+  if (wizard.busy) return;
+  wizard.busy = true;
+  renderWizard();
+  try {
+    const result = await apiPublic('/api/join/check', {
+      method: 'POST',
+      body: {
+        serverUrl: wizard.data.join.endpoint.trim(),
+        password: wizard.data.join.password,
+        deviceName: wizard.data.deviceName.trim(),
+      },
+    });
+    wizard.data.join.verified = true;
+    wizard.data.join.serverName = result.name || '';
+    toast(`密码正确${result.name ? `，目标是「${result.name}」` : ''}`);
+    wizard.step += 1;
+  } catch (err) {
+    wizard.data.join.verified = false;
+    toast(err.message, true);
+  } finally {
+    wizard.busy = false;
+    renderWizard();
+  }
 }
 
 function validateWizardStep(id) {

@@ -60,6 +60,7 @@ export function createApi(core) {
     ['POST', '/api/harness/init', 'init', initHarness],
     ['POST', '/api/server/join', 'init', joinServerHandler],
     ['POST', '/api/join', 'init', joinServerHandler],
+    ['POST', '/api/join/check', 'init', checkJoinHandler],
     ['POST', '/api/server/merge', 'admin', mergeServerHandler],
     ['GET', '/api/setup/catalog', 'public', setupCatalog],
     ['POST', '/api/setup/test', 'public', setupTest],
@@ -353,6 +354,18 @@ async function joinServerHandler({ core, body }) {
   if (!password) throw badRequest('请填写密码');
   const snapshot = await core.joinServer({ serverUrl, password, deviceName: body?.deviceName });
   return { ok: true, ...snapshot, uiToken: core.settings.uiToken };
+}
+
+/** 加入前只验证密码；不写配置、不登记设备。 */
+async function checkJoinHandler({ core, body }) {
+  const serverUrl = String(body?.serverUrl || body?.endpoint || '').trim();
+  const password = String(body?.password || '');
+  if (!serverUrl) throw badRequest('请填写服务器地址');
+  if (!password) throw badRequest('请填写密码');
+  return {
+    ok: true,
+    ...(await core.checkJoinPassword({ serverUrl, password, deviceName: body?.deviceName })),
+  };
 }
 
 /** 本机已有数据时加入服务器：先把本地状态推上去，再写 client 配置。 */
@@ -1139,7 +1152,11 @@ function phoneForget({ core, params }) {
 async function phoneExec({ core, body }) {
   assertInitialized(core);
   const action = String(body?.action || '');
-  const result = await core.phone.call(action, body?.args || {}, { timeoutMs: body?.timeoutMs });
+  const options = { timeoutMs: body?.timeoutMs };
+  // 指定 dev:<id> 时走集群里的手机 App，而不是本机 USB；prefer=adb 可强制 USB。
+  if (body?.phoneId) options.phoneId = String(body.phoneId);
+  if (body?.prefer) options.prefer = String(body.prefer);
+  const result = await core.phone.call(action, body?.args || {}, options);
   return { ok: true, ...result };
 }
 
@@ -1156,6 +1173,15 @@ async function phonePanel({ core, body }) {
   if (action === 'overview') {
     const models = core.state.models();
     const cluster = await core.cluster();
+    const hostOf = (endpoint) => {
+      try {
+        return new URL(String(endpoint || '')).hostname.toLowerCase();
+      } catch {
+        return '';
+      }
+    };
+    const serverHost = hostOf((cluster.devices || []).find((device) => device.role === 'server')?.endpoint);
+    const loopback = serverHost === '127.0.0.1' || serverHost === 'localhost' || serverHost === '::1';
     return {
       ok: true,
       harness: {
@@ -1167,14 +1193,17 @@ async function phonePanel({ core, body }) {
       phone: { id: phone.id, name: phone.name, model: phone.model },
       model: models.default || null,
       phones: core.phone.status().phones,
-      devices: (cluster.devices || []).map((device) => ({
-        id: device.id,
-        name: device.name,
-        platform: device.platform || 'unknown',
-        online: Boolean(device.online),
-        role: device.role,
-        self: device.id === core.deviceId,
-      })),
+      devices: (cluster.devices || [])
+        // 服务器所在电脑上的客户端实例和服务器是同一台机器，手机上只留服务器。
+        .filter((device) => device.role === 'server' || loopback || hostOf(device.endpoint) !== serverHost)
+        .map((device) => ({
+          id: device.id,
+          name: device.name,
+          platform: device.platform || 'unknown',
+          online: Boolean(device.online),
+          role: device.role,
+          self: device.id === core.deviceId,
+        })),
       policy: phonePolicy(core),
     };
   }

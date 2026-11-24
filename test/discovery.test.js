@@ -50,6 +50,22 @@ test('忽略自己的公告、坏包和错误版本', () => {
   assert.equal(discovery.peers().length, 0);
 });
 
+test('只显示可加入的 server / peer，客户端和同 Harness 设备不出现', () => {
+  const discovery = service();
+  discovery.receive(packet({ deviceId: 'dev_client', name: '客户端', mode: 'client' }), { address: '192.168.1.30' });
+  discovery.receive(packet({ deviceId: 'dev_same', name: '同一集群', harnessId: 'hs_self', mode: 'peer' }), { address: '192.168.1.31' });
+  assert.equal(discovery.peers().length, 0);
+});
+
+test('同一台电脑同时报 server 和客户端时只留 server', () => {
+  const discovery = service();
+  discovery.receive(packet({ deviceId: 'dev_srv', name: '服务器', mode: 'server', port: 17890 }), { address: '192.168.1.40' });
+  discovery.receive(packet({ deviceId: 'dev_cli', name: '服务器客户端', mode: 'client', port: 17891 }), { address: '192.168.1.40' });
+  const peers = discovery.peers();
+  assert.equal(peers.length, 1);
+  assert.equal(peers[0].name, '服务器');
+});
+
 test('没有 endpoint 时用来源地址拼出地址', () => {
   const discovery = service();
   discovery.receive(packet({ endpoint: '' }), { address: '10.0.0.8' });

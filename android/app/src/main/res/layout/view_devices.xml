@@ -40,7 +40,7 @@
         android:paddingStart="20dp"
         android:paddingEnd="20dp"
         android:paddingBottom="10dp"
-        android:text="和这台手机配对的电脑，以及绑定的其他手机。"
+        android:text="同一集群里的电脑和手机；用地址 + 加入密码接入。"
         android:textColor="#6e6e73"
         android:textSize="12sp" />
 

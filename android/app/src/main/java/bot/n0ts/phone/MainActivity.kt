@@ -1979,6 +1979,9 @@ class MainActivity : AppCompatActivity() {
     /* ------------------------------ 权限检查 ------------------------------ */
 
     private fun accessibilityEnabled(): Boolean {
+        // 服务已经连上时直接信实例：有些 ROM 的 secure 设置读出来会滞后，
+        // 但真正能不能读屏/点击，取决于无障碍服务有没有绑定成功。
+        if (PhoneAccessibilityService.instance != null) return true
         val raw = Settings.Secure.getString(contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES) ?: return false
         return raw.split(':').any { it.startsWith("$packageName/") }
     }
