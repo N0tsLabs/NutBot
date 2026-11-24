@@ -33,7 +33,7 @@
 ```text
 npm run typecheck         通过
 npm test                  305 / 305 通过
-npm run test:coverage     通过（all files: lines 87.23% / branches 74.10% / functions 83.02%）
+npm run test:coverage     通过（all files: lines 87.28% / branches 73.98% / functions 82.89%）
 npm run live:local        10 / 10 通过
 npm run live:lan          9 / 9 通过
 sync-android-assets --check  通过（84 个文件）
