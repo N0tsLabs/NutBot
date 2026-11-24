@@ -74,10 +74,31 @@ object LocalHarness {
         return putWithToken(context, "/api/models", body)
     }
 
-    /** 本地模式：把自己配给自己，phone_* 工具才能落到这台手机上。 */
+    /**
+     * 本地模式：把自己配给自己，phone_* 工具才能落到这台手机上。
+     *
+     * 注意：手机控制服务必须连本机内核（127.0.0.1），不是集群服务器。
+     * 已配对且内核里还有这台手机时直接复用，避免每次启动都重新配对、把服务打断。
+     */
     fun selfPair(context: Context): Boolean {
         val token = ensureToken(context)
         if (token.isEmpty()) return false
+        SecurePrefs.put(context, "server", "http://127.0.0.1:17890")
+        val existingId = SecurePrefs.get(context, "phoneId")
+        val existingToken = SecurePrefs.get(context, "token")
+        if (existingId.isNotEmpty() && existingToken.isNotEmpty()) {
+            val reuse = runCatching {
+                val status = JSONObject(getWithToken(context, "/api/phone/status"))
+                val phones = status.optJSONArray("phones") ?: org.json.JSONArray()
+                (0 until phones.length()).any { phones.optJSONObject(it)?.optString("id") == existingId }
+            }.getOrDefault(false)
+            if (reuse) {
+                context.getSharedPreferences("nutbot", Context.MODE_PRIVATE).edit()
+                    .putBoolean("useLocal", true)
+                    .apply()
+                return true
+            }
+        }
         return runCatching {
             val start = JSONObject(postWithToken(context, "/api/phone/pair/start", JSONObject()))
             val code = start.optString("code")
@@ -99,16 +120,11 @@ object LocalHarness {
             val phoneId = paired.optString("phoneId")
             val phoneToken = paired.optString("token")
             if (phoneId.isEmpty() || phoneToken.isEmpty()) return false
-            SecurePrefs.put(context, "server", "http://127.0.0.1:17890")
             SecurePrefs.put(context, "phoneId", phoneId)
             SecurePrefs.put(context, "token", phoneToken)
             context.getSharedPreferences("nutbot", Context.MODE_PRIVATE).edit()
                 .putBoolean("useLocal", true)
                 .apply()
-            // 旧的轮询服务还连着电脑，先停掉再用本地配置重启
-            runCatching {
-                context.stopService(android.content.Intent(context, PhoneConnectionService::class.java))
-            }
             true
         }.getOrDefault(false)
     }

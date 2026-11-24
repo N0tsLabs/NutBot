@@ -10,21 +10,11 @@
  */
 import { randomId } from '../core/ids.js';
 import { N0tsError } from '../core/errors.js';
-import { createRequire } from 'node:module';
-
-const require = createRequire(import.meta.url);
 
 const PHONE_PREFIX = 'phone/';
 const PAIR_TTL_MS = 10 * 60 * 1000;
 const DEFAULT_TIMEOUT_MS = 20_000;
 const MAX_WAIT_MS = 25_000;
-
-/** 二维码/深链：手机扫到直接打开 App 并带上服务器地址与配对码。 */
-export function pairDeepLink(code, server) {
-  const params = new URLSearchParams({ code: String(code) });
-  if (server) params.set('server', String(server));
-  return `nutbot://pair?${params.toString()}`;
-}
 
 export const PHONE_ACTIONS = [
   'tree', 'screenshot', 'click', 'longpress', 'swipe',
@@ -63,47 +53,15 @@ export class PhoneBridge {
     this.core.kick?.();
   }
 
-  /** 电脑端生成配对码，手机端拿它换长期令牌。 */
+  /** 本机内核给自己发一个内部配对码（用户不可见），换长期手机令牌。 */
   startPairing(options = {}) {
     const code = String(Math.floor(100000 + Math.random() * 900000));
     this.pairing = { code, expiresAt: Date.now() + PAIR_TTL_MS };
-    const server = String(options.server || '').replace(/\/+$/, '');
-    // 二维码用自定义 scheme：手机相机扫到会直接打开 NutBot，而不是浏览器。
-    const url = pairDeepLink(code, server);
     return {
       code,
       expiresAt: new Date(this.pairing.expiresAt).toISOString(),
-      url,
-      server,
-      webUrl: server ? `${server}/#pair=${code}` : '',
+      server: String(options.server || '').replace(/\/+$/, ''),
     };
-  }
-
-  /** 给某一次配对码生成二维码（data URL）。 */
-  async qrFor(code, server) {
-    const url = pairDeepLink(code, server);
-    try {
-      const QRCode = require('qrcode');
-      const qr = await Promise.resolve(QRCode.toDataURL(url, { margin: 1, width: 260 }));
-      return { url, qr };
-    } catch {
-      return { url, qr: '' };
-    }
-  }
-
-  /** 配对二维码（data URL），给设置页和渠道页显示。 */
-  async pairingQr(options = {}) {
-    const info = this.pairing && this.pairing.expiresAt > Date.now()
-      ? { code: this.pairing.code }
-      : this.startPairing(options);
-    const url = options.server ? `${String(options.server).replace(/\/+$/, '')}/#pair=${info.code}` : `nutbot://pair?code=${info.code}`;
-    try {
-      const QRCode = require('qrcode');
-      const qr = await Promise.resolve(QRCode.toDataURL(url, { margin: 1, width: 260 }));
-      return { ...info, url, qr };
-    } catch {
-      return { ...info, url, qr: '' };
-    }
   }
 
   /** @param {{ code?: string, name?: string, model?: string, capabilities?: string[], deviceKey?: string }} input */
@@ -201,6 +159,14 @@ export class PhoneBridge {
     if (!PHONE_ACTIONS.includes(action)) {
       throw new N0tsError(`手机不支持这个动作：${action}`, { code: 'phone_bad_action', status: 400 });
     }
+    if (options.phoneId === 'adb') options = { ...options, prefer: 'adb', phoneId: '' };
+    if (typeof options.phoneId === 'string' && options.phoneId.startsWith('dev:')) {
+      const deviceId = options.phoneId.slice(4);
+      if (this.core?.rpc) {
+        return this.core.rpc(deviceId, 'POST', '/api/phone/exec', { action, args }, { plain: true });
+      }
+      throw new N0tsError('这台手机没有可用的远程执行通道', { code: 'phone_offline', status: 409 });
+    }
     // 优先走 USB 直连（adb）：不需要装 APK，命令立刻执行。
     if (this.adb && (options.prefer === 'adb' || !this.phones.size)) {
       const info = await this.refreshAdb();
@@ -213,9 +179,14 @@ export class PhoneBridge {
         }
       }
       if (!this.phones.size) {
+        // 没有本地配对/USB 时，把命令转给集群里在线的安卓设备（手机 App 自己执行）。
+        const remote = await this.clusterPhone();
+        if (remote && this.core?.rpc) {
+          return this.core.rpc(remote.id, 'POST', '/api/phone/exec', { action, args }, { plain: true });
+        }
         const reason = info?.state === 'unauthorized'
-          ? '手机还没授权 USB 调试：在手机上点「允许」'
-          : '没有检测到手机（USB 调试或配对都没有）';
+          ? '手机还没授权 USB 调试：在手机上点「允许」，或让手机 App 连上同一集群'
+          : '没有检测到手机（手机 App 没连上，也没有可用的 USB 调试）';
         throw new N0tsError(reason, { code: 'phone_offline', status: 409 });
       }
     }
@@ -288,6 +259,19 @@ export class PhoneBridge {
         online: now - Date.parse(phone.lastSeen || 0) < 30_000,
       })),
     };
+  }
+
+  /** 集群里另一台在线的安卓设备（手机 App 自己就是一台设备）。 */
+  async clusterPhone() {
+    try {
+      const cluster = await this.core?.cluster?.();
+      return (cluster?.devices || []).find((device) =>
+        device.online !== false
+        && device.id !== this.core?.deviceId
+        && String(device.platform || '').toLowerCase() === 'android') || null;
+    } catch {
+      return null;
+    }
   }
 
   /** 刷新 adb 直连状态（USB 调试），给状态接口和工具用。 */

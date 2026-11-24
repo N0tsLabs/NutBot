@@ -12,7 +12,7 @@ const STATUS_LABEL = {
 };
 const TERMINAL = ['succeeded', 'failed', 'canceled', 'timeout', 'rejected'];
 const ROUTES = [
-  ['assistant', '助手'],
+  ['assistant', '对话'],
   ['channels', '渠道'],
   ['devices', '设备'],
   ['tasks', '执行记录'],
@@ -23,9 +23,9 @@ const ROUTES = [
 ];
 
 const PAGE_META = {
-  assistant: ['助手', '和它说一句话，它自己决定做什么'],
+  assistant: ['对话', '和它说一句话，它自己决定做什么'],
   channels: ['渠道', '把助手接进 QQ、飞书、企业微信、Telegram'],
-  devices: ['设备', '配对后，这些电脑共用同一个助手'],
+  devices: ['设备', '同一台电脑只显示一次；地址 + 密码加入后共用同一个助手'],
   tasks: ['执行记录', '对话里产生的工具调用与任务'],
   memory: ['记忆', '它记住的关于你的事，所有设备同步'],
   models: ['模型', '选择供应商、填入 Key，或完全自定义'],
@@ -378,6 +378,11 @@ function h(tag, attrs = {}, ...children) {
   }
   append(node, children);
   return node;
+}
+
+/** 设置里的开关统一用滑块，避免原生复选框在暗色界面里显得突兀。 */
+function switchInput(attrs = {}) {
+  return h('input', { ...attrs, type: 'checkbox', class: `switch ${attrs.class || ''}`.trim() });
 }
 
 function append(node, children) {
@@ -802,10 +807,49 @@ async function refreshOutbox() {
   }
 }
 
+function endpointHost(endpoint) {
+  try {
+    return new URL(String(endpoint || '')).hostname.toLowerCase();
+  } catch {
+    return '';
+  }
+}
+
+/** IP + 端口 + 平台相同，基本就是同一台机器（重装/重新加入留下的重复记录）。 */
+function endpointKey(device) {
+  try {
+    const url = new URL(String(device?.endpoint || ''));
+    return `${url.hostname.toLowerCase()}:${url.port || 'default'}`;
+  } catch {
+    return '';
+  }
+}
+
+/** 同一台机器只保留一条；有本机/在线/服务器优先。 */
+function dedupeDevices(devices = []) {
+  const selfHost = endpointHost(state.bootstrap?.endpoint);
+  const grouped = new Map();
+  for (const device of devices) {
+    const host = endpointHost(device.endpoint);
+    // 当前设备的地址上又出现一个“客户端”，是同一台机器的重复记录。
+    if (host && selfHost && host === selfHost && !device.self && device.role !== 'server') continue;
+    const endpoint = endpointKey(device);
+    const key = endpoint ? `host:${endpoint}:${device.platform || 'unknown'}` : `id:${device.id}`;
+    const previous = grouped.get(key);
+    if (!previous) {
+      grouped.set(key, device);
+      continue;
+    }
+    const rank = (item) => (item.self ? 4 : 0) + (item.online ? 2 : 0) + (item.role === 'server' ? 1 : 0);
+    if (rank(device) > rank(previous)) grouped.set(key, device);
+  }
+  return [...grouped.values()];
+}
+
 async function refreshDevices() {
   try {
     const { devices } = await api('/api/devices');
-    state.devices = devices;
+    state.devices = dedupeDevices(devices);
   } catch (err) {
     /* 离线时保留旧数据 */
   }
@@ -817,7 +861,7 @@ async function refreshTasks() {
   try {
     const data = await api(`/api/tasks?limit=40${state.taskStatusFilter ? `&status=${state.taskStatusFilter}` : ''}`);
     state.tasks = data.tasks;
-    if (data.devices) state.devices = data.devices;
+    if (data.devices) state.devices = dedupeDevices(data.devices);
   } catch {
     /* ignore */
   } finally {
@@ -849,7 +893,7 @@ function renderOnlineDevices() {
       kind: 'peer',
       name: device.name,
       online: Boolean(device.online),
-      meta: '电脑',
+      meta: String(device.platform || '').toLowerCase() === 'android' ? '手机' : '电脑',
     })),
   ].filter(Boolean);
 
@@ -864,7 +908,7 @@ function renderOnlineDevices() {
 async function refreshOnlineDevices() {
   try {
     const devices = await api('/api/devices').catch(() => ({ devices: [] }));
-    state.devices = devices.devices || state.devices;
+    state.devices = dedupeDevices(devices.devices || state.devices);
   } catch {
     /* 离线时保留上一次结果 */
   }
@@ -926,6 +970,15 @@ function connectEvents() {
       scheduleSessionRefresh();
     }
     if (sid !== current) return;
+    if (payload.type === 'run.start') {
+      // 别的设备发起的一轮对话也要在本机显示「正在回复」，否则只有发起设备能看到动画。
+      state.chat.pending = true;
+      state.chat.runId = payload.runId || state.chat.runId;
+      if (!state.chat.activity) state.chat.activity = '正在思考…';
+      updateChatChrome();
+      renderChatList();
+      return;
+    }
     if (payload.type === 'delta') {
       state.chat.streaming += payload.text || '';
       state.chat.pending = true;
@@ -2404,8 +2457,7 @@ function backupCard() {
   function render(data) {
     const settings = data.settings || {};
     const backups = data.backups || [];
-    const enabled = h('input', {
-      type: 'checkbox',
+    const enabled = switchInput({
       checked: settings.enabled !== false,
       onchange: () => save({ enabled: enabled.checked }),
     });
@@ -3146,7 +3198,7 @@ const views = {
         options: [{ value: '', label: '跟随大脑（默认）' }, ...devices.map((d) => ({ value: d.id, label: `${d.name}${d.self ? '（本机）' : ''}` }))],
       });
 
-      const primaryEl = h('input', { type: 'checkbox', checked: config?.primary === true });
+      const primaryEl = switchInput({ checked: config?.primary === true });
       const targetEl = h('input', {
         value: config?.target || '',
         placeholder: '群号/频道 ID；webhook 可填主动推送 URL',
@@ -3316,7 +3368,7 @@ const views = {
               const ok = await confirmDialog({
                 title: '轮换共享密钥',
                 message: '所有设备会切换到新的共享密钥。',
-                detail: '旧密钥立即失效；还没有设备公钥的旧版本设备需要重新配对。',
+                detail: '旧密钥立即失效；还没有设备公钥的旧版本设备需要重新用地址和密码加入。',
                 confirmText: '轮换',
                 danger: true,
               });
@@ -3384,7 +3436,7 @@ const views = {
                       const ok = await confirmDialog({
                         title: '移除设备',
                         message: `要从这个 Harness 里移除「${device.name}」吗？`,
-                        detail: '它需要重新配对才能接入。',
+                        detail: '它需要重新输入地址和加入密码才能接入。',
                         confirmText: '移除',
                         danger: true,
                       });
@@ -3779,14 +3831,12 @@ const views = {
     const [harness, config] = await Promise.all([api('/api/harness'), api('/api/config')]);
     const persona = harness.harness.persona;
     const identity = harness.identity || {};
-    const proactive = harness.proactive || {};
     const name = h('input', { id: 'set-name', value: harness.harness.profile.name });
     const personaName = h('input', { id: 'set-persona-name', value: persona.name });
     const userName = h('input', { id: 'set-user-name', value: identity.userName || '', placeholder: '它该怎么称呼你' });
-    const proactiveEnabled = h('input', { type: 'checkbox', checked: proactive.enabled !== false });
     const voiceStatus = await api('/api/voice/status').catch(() => ({ supported: false, enabled: false, wakeWord: '坚果', autoSpeak: true }));
     const browser = await api('/api/browser/status').catch(() => ({ connected: false, installed: false, running: false }));
-    const voiceEnabled = h('input', { type: 'checkbox', checked: voiceStatus.enabled });
+    const voiceEnabled = switchInput({ checked: voiceStatus.enabled });
     const voiceWake = h('input', { value: voiceStatus.wakeWord || '坚果', placeholder: '唤醒词，例如 坚果、贾维斯' });
     const voiceLang = menuSelect({
       value: voiceStatus.culture || 'zh-CN',
@@ -3795,7 +3845,7 @@ const views = {
         { value: 'en-US', label: 'English（en-US）' },
       ],
     });
-    const voiceSpeak = h('input', { type: 'checkbox', checked: voiceStatus.autoSpeak !== false });
+    const voiceSpeak = switchInput({ checked: voiceStatus.autoSpeak !== false });
     const voiceHotkey = h('input', { value: voiceStatus.hotkey || 'Ctrl+Shift+Space', placeholder: '例如 Ctrl+Shift+Space' });
     const voiceStt = h('input', { value: voiceStatus.sttCommand || '', placeholder: '可选：外部识别命令（按行输出）' });
     const voiceTts = h('input', { value: voiceStatus.ttsCommand || '', placeholder: '可选：外部朗读命令（文本从 stdin 进）' });
@@ -3844,7 +3894,7 @@ const views = {
         })),
       ],
     });
-    const channelOpen = h('input', { type: 'checkbox' });
+    const channelOpen = switchInput({});
 
     // 飞书官方「扫码创建应用」：拿到链接/二维码，用户确认后自动拿到 App ID / Secret。
     const scanButton = h('button', {
@@ -3987,7 +4037,6 @@ const views = {
             name: name.value,
             persona: { name: personaName.value, tone: tone.value, boundaries: boundaries.value, systemPrompt: systemPrompt.value },
             identity: { userName: userName.value },
-            proactive: { enabled: proactiveEnabled.checked },
           },
         });
         toast('已保存，正在同步到其它设备');
@@ -4058,8 +4107,7 @@ const views = {
       const current = desktop.getUpdateStatus ? await desktop.getUpdateStatus().catch(() => null) : null;
       if (current && state.update.status === 'idle') state.update = current;
     }
-    const autoLaunch = h('input', {
-      type: 'checkbox',
+    const autoLaunch = switchInput({
       onchange: () => desktop?.setAutoLaunch?.(autoLaunch.checked).catch?.(() => {}),
     });
     if (desktop) {
@@ -4104,15 +4152,9 @@ const views = {
         h('div', { class: 'field' }, h('span', {}, '边界（什么不做）'), boundaries),
         h('div', { class: 'field' }, h('span', {}, '额外要求（一直生效）'), systemPrompt),
         h('details', { class: 'harness-advanced' },
-          h('summary', {}, '高级：内部标识与主动交互'),
+          h('summary', {}, '高级：内部标识'),
           h('div', { class: 'grid', style: 'grid-template-columns:1fr 1fr', 'margin-top': '10px' },
             h('div', { class: 'field' }, h('span', {}, 'Harness 名称（内部用）'), name),
-            h('div', { class: 'field' }, h('span', {}, '主动找你'),
-              h('label', { class: 'row small', style: 'height:38px;gap:8px' },
-                proactiveEnabled,
-                h('span', {}, proactiveEnabled.checked ? '开启（可随时关闭）' : '已关闭'),
-              ),
-            ),
           ),
         ),
         h('div', { class: 'field' }, h('span', {}, '注入给 agent 的样子'), preview),
@@ -4919,12 +4961,111 @@ function openMemoryForm(prefillKey = '', current = '') {
 
 function openScheduleForm() {
   const name = h('input', { placeholder: '每日构建检查' });
-  const cron = h('input', { value: '0 9 * * *' });
+  const executor = h('select', {},
+    h('option', { value: 'shell' }, '执行命令'),
+    h('option', { value: 'agent' }, '让助手执行一段提示'),
+    h('option', { value: 'proactive' }, '主动聊天'),
+  );
   const command = h('textarea', { rows: '3', placeholder: 'git pull && npm run build' });
-  const device = h('select', {}, h('option', { value: state.bootstrap?.device?.id }, `${state.bootstrap?.device?.name || '本机'}（本机）`), state.devices.filter((d) => !d.self).map((d) => h('option', { value: d.id }, d.name)));
+  const prompt = h('textarea', { rows: '3', placeholder: '检查今天的日程并总结…' });
+  const trigger = h('select', {},
+    h('option', { value: 'daily' }, '每天'),
+    h('option', { value: 'weekly' }, '每周'),
+    h('option', { value: 'every' }, '每隔一段时间'),
+    h('option', { value: 'once' }, '只执行一次'),
+    h('option', { value: 'custom' }, '自定义 cron（高级）'),
+  );
+  const time = h('input', { type: 'time', value: '09:00' });
+  const date = h('input', { type: 'date' });
+  const weekday = h('select', {}, ['周日', '周一', '周二', '周三', '周四', '周五', '周六'].map((label, index) => h('option', { value: String(index), selected: index === 1 }, label)));
+  const interval = h('input', { type: 'number', min: '1', value: '2' });
+  const unit = h('select', {}, h('option', { value: 'hours' }, '小时'), h('option', { value: 'minutes' }, '分钟'));
+  const cron = h('input', { value: '0 9 * * *', placeholder: '分 时 日 月 周' });
+  const randomEnabled = switchInput({});
+  const randomMin = h('input', { type: 'number', min: '0', max: '1440', value: '10' });
+  const randomMax = h('input', { type: 'number', min: '0', max: '1440', value: '30' });
+  const device = h('select', {}, h('option', { value: state.bootstrap?.device?.id }, `${state.bootstrap?.device?.name || '本机'}（本机）`), state.devices.filter((d) => !d.self && d.role !== 'server').map((d) => h('option', { value: d.id }, d.name)));
+
+  const triggerFields = h('div', { style: 'display:grid;gap:10px' });
+  const executorFields = h('div', { style: 'display:grid;gap:10px' });
+  const randomFields = h('div', { class: 'row hidden', style: 'gap:8px;align-items:center' },
+    h('span', { class: 'muted small' }, '延迟'),
+    randomMin,
+    h('span', { class: 'muted small' }, '到'),
+    randomMax,
+    h('span', { class: 'muted small' }, '分钟'),
+  );
+
+  const renderFields = () => {
+    const kind = trigger.value;
+    const parts = [];
+    if (kind === 'daily' || kind === 'weekly' || kind === 'once') {
+      if (kind === 'once') parts.push(h('div', { class: 'field' }, h('span', {}, '日期'), date));
+      parts.push(h('div', { class: 'field' }, h('span', {}, '时间'), time));
+    }
+    if (kind === 'weekly') parts.push(h('div', { class: 'field' }, h('span', {}, '星期'), weekday));
+    if (kind === 'every') {
+      parts.push(h('div', { class: 'row', style: 'gap:8px;align-items:end' },
+        h('div', { class: 'field', style: 'flex:1' }, h('span', {}, '间隔'), interval),
+        h('div', { class: 'field', style: 'width:100px' }, h('span', {}, '单位'), unit),
+      ));
+    }
+    if (kind === 'custom') parts.push(h('div', { class: 'field' }, h('span', {}, 'Cron（分 时 日 月 周）'), cron));
+    triggerFields.replaceChildren(...parts);
+
+    const mode = executor.value;
+    executorFields.replaceChildren(
+      mode === 'proactive'
+        ? h('div', { class: 'hint-box' }, '到点让助手主动说一句话；是否开口仍由模型判断，不会硬发。')
+        : mode === 'agent'
+          ? h('div', { class: 'field' }, h('span', {}, '提示内容'), prompt)
+          : h('div', { class: 'field' }, h('span', {}, '命令'), command),
+    );
+    randomFields.classList.toggle('hidden', !randomEnabled.checked);
+  };
+
+  trigger.addEventListener('change', renderFields);
+  executor.addEventListener('change', renderFields);
+  randomEnabled.addEventListener('change', renderFields);
+
   const submit = async () => {
     try {
-      await api('/api/schedules', { method: 'POST', body: { name: name.value, cron: cron.value, executor: 'shell', command: command.value, deviceId: device.value } });
+      const kind = trigger.value;
+      const once = kind === 'once';
+      let cronExpr = '';
+      let runAt = '';
+      if (once) {
+        if (!date.value) return toast('选一个日期', true);
+        runAt = new Date(`${date.value}T${time.value || '09:00'}:00`).toISOString();
+      } else if (kind === 'daily' || kind === 'weekly') {
+        const [hour, minute] = String(time.value || '09:00').split(':').map(Number);
+        cronExpr = `${minute || 0} ${hour || 0} * * ${kind === 'weekly' ? weekday.value : '*'}`;
+      } else if (kind === 'every') {
+        const n = Math.max(1, Number(interval.value) || 1);
+        cronExpr = unit.value === 'hours' ? (n === 1 ? '0 * * * *' : `0 */${n} * * *`) : `*/${n} * * * *`;
+      } else {
+        if (!cron.value.trim()) return toast('填写 cron 表达式', true);
+        cronExpr = cron.value.trim();
+      }
+      const minimum = Math.max(0, Number(randomMin.value) || 0);
+      const maximum = Math.max(minimum, Number(randomMax.value) || minimum);
+      const mode = executor.value;
+      await api('/api/schedules', {
+        method: 'POST',
+        body: {
+          name: name.value,
+          executor: mode,
+          command: mode === 'shell' ? command.value : '',
+          prompt: mode === 'agent' ? prompt.value : '',
+          cron: once ? '' : cronExpr,
+          once,
+          runAt,
+          deviceId: device.value,
+          randomEnabled: randomEnabled.checked,
+          randomMinMin: minimum,
+          randomMaxMin: maximum,
+        },
+      });
       closeModal();
       toast('已创建');
       render({ silent: true });
@@ -4932,14 +5073,22 @@ function openScheduleForm() {
       toast(err.message, true);
     }
   };
+
+  renderFields();
   openModal(h('div', {},
     h('div', { class: 'modal-head' }, h('h3', {}, '新建定时任务')),
     h('div', { class: 'modal-body' },
       h('div', { class: 'field' }, h('span', {}, '名称'), name),
-      h('div', { class: 'field' }, h('span', {}, 'Cron（分 时 日 月 周）'), cron),
-      h('div', { class: 'field' }, h('span', {}, '命令'), command),
+      h('div', { class: 'field' }, h('span', {}, '做什么'), executor),
+      executorFields,
+      h('div', { class: 'field' }, h('span', {}, '什么时候'), trigger),
+      triggerFields,
+      h('div', { class: 'field' }, h('span', {}, '随机时间'),
+        h('label', { class: 'row small', style: 'gap:8px' }, randomEnabled, h('span', {}, '在计划时间之后随机延迟')),
+      ),
+      randomFields,
       h('div', { class: 'field' }, h('span', {}, '在哪台设备执行'), device),
-      h('div', { class: 'hint-box' }, '只会在选中的设备上执行一次。设备离线时不会自动改到别的机器上跑。'),
+      h('div', { class: 'hint-box' }, '只会在选中的设备上执行；随机延迟只在循环任务上生效。设备离线时不会自动换机器。'),
     ),
     h('div', { class: 'modal-foot' }, h('button', { class: 'ghost', onclick: closeModal }, '取消'), h('button', { class: 'primary', onclick: submit }, '创建')),
   ));
@@ -5102,7 +5251,6 @@ const wizard = {
     name: '坚果',
     userName: '',
     persona: 'concise',
-    proactive: true,
     deviceName: '',
     model: { providerId: '', providerName: '', apiKey: '', model: '', baseURL: '', kind: 'openai', custom: false },
     join: { endpoint: '', password: '' },
@@ -5116,7 +5264,6 @@ const WIZARD_STEPS = {
     ['nickname', '它该怎么称呼你？', '这个昵称会随 Harness 同步到所有设备。'],
     ['join-password', '设置集群密码', '其他电脑在同一局域网会自动发现，输入地址 + 这个密码就能加入。'],
     ['persona', '你希望它是什么性格？', '之后可以随时在设置里修改。'],
-    ['proactive', '要不要让它主动找你？', '默认开启，会遵守静默时段和每日上限。'],
     ['model', '接入一个模型', '选供应商、填 API Key；也可以先跳过。'],
     ['confirm', '准备就绪', '确认一下，马上开始。'],
   ],
@@ -5234,15 +5381,6 @@ function wizardBody(id) {
       }, h('strong', {}, value.label), h('span', {}, value.tone)),
     );
     return [h('div', { class: 'radio-cards' }, cards)];
-  }
-
-  if (id === 'proactive') {
-    const checked = wizard.data.proactive !== false;
-    const toggle = h('input', { type: 'checkbox', checked, onchange: (event) => { wizard.data.proactive = event.target.checked; } });
-    return [
-      h('label', { class: 'row', style: 'gap:10px;font-size:15px' }, toggle, h('span', {}, '允许它主动找我（默认开启）')),
-      h('div', { class: 'hint-box' }, '主动消息会遵守静默时段（23:00–08:00）与每日上限；随时可以在设置里关闭。'),
-    ];
   }
 
   if (id === 'model') return modelStep();
@@ -5407,7 +5545,7 @@ function confirmStep() {
   const model = wizard.data.model;
   const rows = [['方式', wizard.mode === 'create' ? '创建新 Harness' : '加入已有集群']];
   if (wizard.mode === 'create') {
-    rows.push(['助手', wizard.data.name || '坚果'], ['称呼', wizard.data.userName || '未填写'], ['性格', preset.label], ['主动交互', wizard.data.proactive === false ? '关闭' : '开启']);
+    rows.push(['助手', wizard.data.name || '坚果'], ['称呼', wizard.data.userName || '未填写'], ['性格', preset.label]);
     rows.push(['模型', model.apiKey && model.model ? `${model.providerName || model.providerId} / ${model.model}` : '稍后配置']);
     rows.push(['加入密码', wizard.data.joinPassword ? '已设置' : '稍后设置']);
   } else {
@@ -5493,7 +5631,6 @@ async function finishWizard() {
           userName: wizard.data.userName.trim(),
           deviceName: wizard.data.deviceName.trim(),
           persona: { tone: preset.tone, boundaries: preset.boundaries },
-          proactive: { enabled: wizard.data.proactive !== false },
           joinPassword: wizard.data.joinPassword || undefined,
           model: model.apiKey && model.model
             ? {

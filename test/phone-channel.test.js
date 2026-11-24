@@ -1,5 +1,5 @@
 /**
- * 手机渠道：配对二维码 + 消息走同一条 dispatch。
+ * 手机渠道：本机自配对 + 消息走同一条 dispatch。
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -32,15 +32,14 @@ function stubCore() {
   };
 }
 
-test('配对二维码：带地址和配对码，能被 App 解析', async () => {
+test('内部配对：只发 6 位码，不再生成二维码/深链', () => {
   const core = stubCore();
   const phone = new PhoneBridge({ core, logger: silent });
   const info = phone.startPairing({ server: 'http://192.168.1.5:17890' });
-  assert.match(info.url, /^nutbot:\/\/pair\?code=\d{6}/);
-  assert.match(info.url, /server=http%3A%2F%2F192\.168\.1\.5%3A17890/);
-  const qr = await phone.qrFor(info.code, 'http://192.168.1.5:17890');
-  assert.equal(qr.url, info.url);
-  assert.ok(qr.qr.startsWith('data:image/png;base64,'));
+  assert.match(info.code, /^\d{6}$/);
+  assert.equal(info.server, 'http://192.168.1.5:17890');
+  assert.equal(info.url, undefined);
+  assert.equal(info.qr, undefined);
 });
 
 test('手机渠道：配对后能用 inbound 走 dispatch，回复原样返回', async () => {

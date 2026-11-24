@@ -1,8 +1,8 @@
 /**
  * 密码加入服务（局域网 peer 模式）。
  *
- * 服务器模式由 LinkServer 处理 /join/*；局域网 peer 也需要同一套「地址 + 密码」加入，
- * 否则只能回到一次性配对码。这个服务复用 join.js 的 scrypt 挑战/应答，不保存明文密码。
+ * 服务器模式由 LinkServer 处理 /join/*；局域网 peer 也使用同一套「地址 + 密码」加入。
+ * 这个服务复用 join.js 的 scrypt 挑战/应答，不保存明文密码。
  */
 import { RateLimiter } from '../core/rate-limit.js';
 import { N0tsError } from '../core/errors.js';

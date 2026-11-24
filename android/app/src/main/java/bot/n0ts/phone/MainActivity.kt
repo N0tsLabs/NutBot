@@ -104,8 +104,15 @@ class MainActivity : AppCompatActivity() {
         WindowCompat.setDecorFitsSystemWindows(window, false)
         loadSession()
         if (token.isNotEmpty() || LocalHarness.ensureToken(this).isNotEmpty()) {
-            PhoneConnectionService.start(this)
             showShell()
+            // 先把自己配给本机内核，再启动控制服务；顺序反了服务会拿到旧配置。
+            Thread {
+                if (NodeRuntime.running) LocalHarness.selfPair(this)
+                runOnUiThread {
+                    loadSession()
+                    PhoneConnectionService.start(this)
+                }
+            }.start()
         } else {
             showConnect()
         }
@@ -165,7 +172,7 @@ class MainActivity : AppCompatActivity() {
             val paired = LocalHarness.selfPair(this)
             runOnUiThread {
                 if (!paired) {
-                    toast("本机配对失败，检查内核是否在运行")
+                    toast("本机控制初始化失败，检查内核是否在运行")
                     return@runOnUiThread
                 }
                 loadSession()
@@ -225,10 +232,11 @@ class MainActivity : AppCompatActivity() {
                 Thread.sleep(2500)
             }
             LocalHarness.ensureToken(this)
+            runCatching { LocalHarness.selfPair(this) }
             getSharedPreferences("nutbot", MODE_PRIVATE).edit().putBoolean("useLocal", true).apply()
             val mode = result.optString("mode").ifEmpty { "client" }
             runOnUiThread {
-                SecurePrefs.put(this, "server", typedServer)
+                // 手机控制始终连本机内核；集群地址由内核的 client 配置负责。
                 loadSession()
                 PhoneConnectionService.start(this)
                 showShell()
@@ -1150,29 +1158,22 @@ class MainActivity : AppCompatActivity() {
             runOnUiThread {
                 overview = data
                 val devices = data.optJSONArray("devices") ?: JSONArray()
-                val phones = data.optJSONArray("phones") ?: JSONArray()
-                if (devices.length() == 0 && phones.length() == 0) {
-                    list.addView(row("还没有设备", "在电脑上配对后这里会出现", ""))
+                val visible = (0 until devices.length())
+                    .mapNotNull { devices.optJSONObject(it) }
+                    .filter { it.optString("role") != "server" }
+                if (visible.isEmpty()) {
+                    list.addView(row("还没有设备", "同一网络的设备连上后会出现在这里", ""))
                     return@runOnUiThread
                 }
-                for (index in 0 until devices.length()) {
-                    val device = devices.optJSONObject(index) ?: continue
+                for (device in visible) {
                     val self = device.optBoolean("self")
+                    val android = device.optString("platform").equals("android", ignoreCase = true)
+                    val kind = if (android) "手机" else "电脑"
                     list.addView(
                         row(
                             device.optString("name"),
-                            if (self) "这台电脑 · 运行中" else "电脑 · ${if (device.optBoolean("online")) "在线" else "离线"}",
+                            if (self) "这台设备 · 运行中" else "$kind · ${if (device.optBoolean("online")) "在线" else "离线"}",
                             if (device.optBoolean("online")) "在线" else "离线",
-                        )
-                    )
-                }
-                for (index in 0 until phones.length()) {
-                    val phone = phones.optJSONObject(index) ?: continue
-                    list.addView(
-                        row(
-                            phone.optString("name"),
-                            "手机 · ${phone.optString("model")}",
-                            if (phone.optBoolean("online")) "在线" else "离线",
                         )
                     )
                 }
@@ -1412,9 +1413,11 @@ class MainActivity : AppCompatActivity() {
 
     private fun showSettings(fromRefresh: Boolean = false) {
         stopApprovalPolling()
+        val previousScroll = findViewById<android.widget.ScrollView>(R.id.settings_scroll)?.scrollY ?: 0
         val view = inflate(R.layout.view_settings)
         container().removeAllViews()
         container().addView(view)
+        if (previousScroll > 0) view.post { view.scrollTo(0, previousScroll) }
         view.findViewById<ImageButton>(R.id.back_button).setOnClickListener { showPage("chat") }
         val permissionList = view.findViewById<LinearLayout>(R.id.permission_list)
         val connectionList = view.findViewById<LinearLayout>(R.id.connection_list)
@@ -1486,9 +1489,12 @@ class MainActivity : AppCompatActivity() {
             refreshOverview(rerender = true)
             toast("正在重新检测…")
         }
-        addSetting(connectionList, "允许助理直接操作手机", "关闭后每次操作都要确认", if (overview?.optJSONObject("policy")?.optBoolean("autoApprove") == true) "已允许" else "需确认", if (overview?.optJSONObject("policy")?.optBoolean("autoApprove") == true) "ok" else "muted") {
-            toggleAutoApprove()
-        }
+        addSwitchSetting(
+            connectionList,
+            "允许助理直接操作手机",
+            "关闭后每次操作都要你确认",
+            overview?.optJSONObject("policy")?.optBoolean("autoApprove") == true,
+        ) { setAutoApprove(it) }
         val policy = overview?.optJSONObject("policy")
         val allowList = jsonArrayToStrings(policy?.optJSONArray("allow"))
         val denyList = jsonArrayToStrings(policy?.optJSONArray("deny"))
@@ -1589,36 +1595,25 @@ class MainActivity : AppCompatActivity() {
             promptLocalModel(LocalHarness.get("/api/health"))
         }
         val lanAccess = getSharedPreferences("nutbot", MODE_PRIVATE).getBoolean("lanAccess", false)
-        addSetting(
+        addSwitchSetting(
             assistantList,
             "局域网访问（实验）",
-            if (lanAccess) "内核对同一 Wi-Fi 开放：http://${lanAddress()}:17890" else "只允许手机本机访问内核",
-            if (lanAccess) "已开启" else "已关闭",
-            if (lanAccess) "bad" else "muted",
-        ) {
-            MaterialAlertDialogBuilder(this)
-                .setTitle(if (lanAccess) "关闭局域网访问" else "开启局域网访问")
-                .setMessage(
-                    "开启后，同一 Wi-Fi 下的设备可以用手机令牌访问手机内核（17890）。" +
-                        "只在可信网络使用；重启内核约 2 秒，期间对话会短暂中断。",
-                )
-                .setPositiveButton(if (lanAccess) "关闭" else "开启") { _, _ ->
-                    getSharedPreferences("nutbot", MODE_PRIVATE)
-                        .edit()
-                        .putBoolean("lanAccess", !lanAccess)
-                        .apply()
-                    toast("正在重启内核…")
-                    Thread {
-                        val ok = NodeRuntime.restartHarness(this)
-                        if (ok) Thread.sleep(1500)
-                        runOnUiThread {
-                            toast(if (ok) "内核已重启" else "重启失败，请重试")
-                            showSettings()
-                        }
-                    }.start()
+            if (lanAccess) "已对同一 Wi-Fi 开放：http://${lanAddress()}:17890" else "只允许手机本机访问内核",
+            lanAccess,
+        ) { enabled ->
+            getSharedPreferences("nutbot", MODE_PRIVATE)
+                .edit()
+                .putBoolean("lanAccess", enabled)
+                .apply()
+            toast(if (enabled) "正在开放局域网访问…" else "正在关闭局域网访问…")
+            Thread {
+                val ok = NodeRuntime.restartHarness(this)
+                if (ok) Thread.sleep(1500)
+                runOnUiThread {
+                    toast(if (ok) "内核已重启" else "重启失败，请重试")
+                    showSettings()
                 }
-                .setNegativeButton("取消", null)
-                .show()
+            }.start()
         }
         addSetting(
             assistantList,
@@ -1628,37 +1623,25 @@ class MainActivity : AppCompatActivity() {
             "muted",
         ) { showMergeServerDialog() }
         val wakeOn = wakeEnabled()
-        addSetting(
+        addSwitchSetting(
             assistantList,
             "语音唤醒（前台）",
             if (wakeOn) "说「坚果 / 小豆 / 贾维斯」唤醒；只在 App 前台监听" else "关闭（省电）",
-            if (wakeOn) "已开启" else "已关闭",
-            if (wakeOn) "bad" else "muted",
-        ) {
-            MaterialAlertDialogBuilder(this)
-                .setTitle(if (wakeOn) "关闭语音唤醒" else "开启语音唤醒")
-                .setMessage(
-                    if (wakeOn) "关闭后不再后台听唤醒词。"
-                    else "只在 App 前台、聊天页时循环监听唤醒词；会持续使用麦克风并增加耗电。唤醒后自动开始一次按住说话。",
-                )
-                .setPositiveButton(if (wakeOn) "关闭" else "开启") { _, _ ->
-                    if (wakeOn) {
-                        getSharedPreferences("nutbot", MODE_PRIVATE).edit().putBoolean("wakeWord", false).apply()
-                        stopWakeLoop()
-                        toast("语音唤醒已关闭")
-                    } else {
-                        getSharedPreferences("nutbot", MODE_PRIVATE).edit().putBoolean("wakeWord", true).apply()
-                        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
-                            toast("语音唤醒已开启，说「坚果」试试")
-                            startWakeLoop()
-                        } else {
-                            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 3)
-                        }
-                    }
-                    showSettings()
+            wakeOn,
+        ) { enabled ->
+            getSharedPreferences("nutbot", MODE_PRIVATE).edit().putBoolean("wakeWord", enabled).apply()
+            if (enabled) {
+                if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                    toast("语音唤醒已开启，说「坚果」试试")
+                    startWakeLoop()
+                } else {
+                    requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 3)
                 }
-                .setNegativeButton("取消", null)
-                .show()
+            } else {
+                stopWakeLoop()
+                toast("语音唤醒已关闭")
+            }
+            showSettings()
         }
         val speechOk = voiceIO?.available() == true
         val ttsOk = voiceIO?.ttsAvailable() == true
@@ -1675,33 +1658,11 @@ class MainActivity : AppCompatActivity() {
         if (lanAccess) {
             addSetting(
                 assistantList,
-                "把手机加为电脑",
-                "在电脑「设备 → 配对」输入配对码，加入同一 Harness 并同步数据",
-                "生成",
+                "本机设备地址",
+                "其它设备用「地址 + 加入密码」接入；不需要配对码",
+                "复制",
                 "muted",
-            ) {                Thread {
-                    val result = runCatching {
-                        JSONObject(LocalHarness.postWithToken(this, "/api/pair/start", JSONObject()))
-                    }.getOrDefault(JSONObject())
-                    val code = result.optString("code")
-                    runOnUiThread {
-                        if (code.isEmpty()) {
-                            toast("生成失败，先确认本地内核在运行")
-                        } else {
-                            MaterialAlertDialogBuilder(this)
-                                .setTitle("配对码  $code")
-                                .setMessage(
-                                    "电脑地址：http://${lanAddress()}:17890\n\n" +
-                                        "电脑上打开「设备 → 配对一台新电脑」，输入这个配对码。\n" +
-                                        "10 分钟内有效；配对后两台设备的记忆、会话会双向同步。",
-                                )
-                                .setPositiveButton("复制地址") { _, _ -> copyToClipboard("http://${lanAddress()}:17890") }
-                                .setNegativeButton("关闭", null)
-                                .show()
-                        }
-                    }
-                }.start()
-            }
+            ) { copyToClipboard("http://${lanAddress()}:17890") }
         }
         addSetting(
             assistantList,
@@ -1747,7 +1708,28 @@ class MainActivity : AppCompatActivity() {
         row.findViewById<TextView>(R.id.setting_title).text = title
         row.findViewById<TextView>(R.id.setting_sub).text = sub
         styleStatus(row.findViewById(R.id.setting_status), status, tone)
+        row.findViewById<View>(R.id.setting_switch).visibility = View.GONE
         row.setOnClickListener { action() }
+        parent.addView(row)
+    }
+
+    /** 开关类设置：整行可点，右侧是 Material 滑块。 */
+    private fun addSwitchSetting(
+        parent: LinearLayout,
+        title: String,
+        sub: String,
+        checked: Boolean,
+        onChange: (Boolean) -> Unit,
+    ) {
+        val row = LayoutInflater.from(this).inflate(R.layout.item_setting, parent, false)
+        row.findViewById<TextView>(R.id.setting_title).text = title
+        row.findViewById<TextView>(R.id.setting_sub).text = sub
+        row.findViewById<View>(R.id.setting_status).visibility = View.GONE
+        val toggle = row.findViewById<com.google.android.material.switchmaterial.SwitchMaterial>(R.id.setting_switch)
+        toggle.visibility = View.VISIBLE
+        toggle.isChecked = checked
+        toggle.setOnCheckedChangeListener { _, value -> onChange(value) }
+        row.setOnClickListener { toggle.isChecked = !toggle.isChecked }
         parent.addView(row)
     }
 
@@ -1821,8 +1803,7 @@ class MainActivity : AppCompatActivity() {
         }, 250)
     }
 
-    private fun toggleAutoApprove() {
-        val next = !(overview?.optJSONObject("policy")?.optBoolean("autoApprove") ?: false)
+    private fun setAutoApprove(next: Boolean) {
         Thread {
             val extra = JSONObject().put("autoApprove", next)
             PhoneApi.panel(server, phoneId, token, "set-policy", extra)
@@ -2084,7 +2065,7 @@ class MainActivity : AppCompatActivity() {
                             toast("本机模式已就绪")
                         } else {
                             MaterialAlertDialogBuilder(this)
-                                .setTitle(if (ready) "本机配对失败" else "初始化失败")
+                                .setTitle(if (ready) "本机控制初始化失败" else "初始化失败")
                                 .setMessage("初始化：${response.take(200)}\n模型写入：${saved.take(300)}\n\n健康检查：\n$check")
                                 .setPositiveButton("好", null)
                                 .show()

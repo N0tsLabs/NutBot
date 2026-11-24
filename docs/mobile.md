@@ -29,16 +29,16 @@
 
 - 同一局域网会显示附近设备；
 - 服务器和局域网 peer 用同一套 `/join/*` 密码握手；
-- 加入后手机内嵌内核按 client 或 peer 模式同步，不再需要配对码；
-- 旧的“手机作为电脑远程执行端”6 位码通道仍保留在高级设置里，但主流程不再使用。
+- 加入后手机内嵌内核按 client 或 peer 模式同步；不需要配对码，也没有二维码/深链。
 
-## 手机远程执行协议（旧版兼容）
+## 手机执行协议（本机内核自配对）
 
-手机作为电脑的远程执行端时，仍然只有 HTTP 长轮询，没有 WebSocket：
+手机加入集群后，电脑上的助理通过集群 RPC 调手机的 `/api/phone/exec`；
+手机本地内核再通过 `127.0.0.1` 的前台服务执行动作。两者之间仍然只有 HTTP 长轮询：
 
 | 接口 | 用途 |
 |---|---|
-| `POST /api/phone/pair` | 用 6 位配对码换 `phoneId + token` |
+| `POST /api/phone/pair/start` + `/api/phone/pair` | 手机本地内核给自己发一个内部令牌（用户不可见） |
 | `GET /api/phone/poll` | 长轮询领命令（最多挂 20 秒） |
 | `POST /api/phone/result` | 回传执行结果 |
 
@@ -58,7 +58,7 @@
 ## 已实测（真机 OnePlus 5T / Android 15）
 
 - APK 已编译并安装：`android/app/build/outputs/apk/debug/app-debug.apk`（SDK 34 + Gradle 8.7）
-- **扫码/深链绑定**：二维码内容是 `nutbot://pair?code=…&server=…`，扫到直接打开 App 并自动配对（`adb shell am start -a VIEW -d "nutbot://…"` 等价验证通过）
+- **地址 + 密码加入**：手机填集群地址和加入密码直接进入聊天；旧二维码/深链已删除
 - 读屏：`phone_tree` 读出配对页 / 设置页 / 酷安 的真实控件与文字
 - 多步操作（系统）：设置 → 「网络和互联网」→ 读到 Wi-Fi 页（`N0tsWIFI_5G`）→ 返回两次 → 桌面
 - 多步操作（真实 App）：打开酷安 → 识别「温馨提示」弹窗 → 点「不再提醒」→ 读信息流 → 上滑读到「【酷周报•2646】英伟达 CEO 黄仁勋辞职…」摘要
@@ -79,9 +79,9 @@
 
 服务端（本仓库，已测试）：
 
-- `src/harness/phone.js`：配对码、令牌、命令队列、长轮询、超时（`test/phone.test.js`）
-- 工具：`phone_status` / `phone_tree` / `phone_screenshot` / `phone_tap` / `phone_type` / `phone_swipe` / `phone_key` / `phone_open_app` / `phone_current`
-- 设置页「手机控制」：生成配对码、看在线手机、解除配对
+- `src/harness/phone.js`：本机自配对、集群手机发现、命令队列、长轮询、超时（`test/phone.test.js`）
+- 工具：`phone_status`（会列出集群里在线的安卓设备）/ `phone_tree` / `phone_screenshot` / `phone_tap` / `phone_type` / `phone_swipe` / `phone_key` / `phone_open_app` / `phone_current`
+- 设备页：手机和电脑一样显示、可重命名；服务器节点不显示
 - 审批：写操作（点击/输入/滑动/按键/启动 App）默认要你批准，可「本次都允许」
 
 安卓端（`android/` 目录，已在真机编译运行）：

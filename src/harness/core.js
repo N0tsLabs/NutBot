@@ -2,7 +2,7 @@
  * Harness 内核：把身份、共享状态、任务、同步、定时装在一起。
  *
  * 三种形态共用同一套状态模型：
- *   peer    —— 局域网内设备直连（配对码）
+ *   peer    —— 局域网内设备直连（地址 + 加入密码）
  *   server  —— 中心服务器，设备用「地址 + 密码」加入，服务器负责中继
  *   client  —— 连接到服务器，只做出站连接
  *
@@ -644,6 +644,7 @@ export class HarnessCore {  /**
       logger: this.logger,
       audit: this.audit,
       events: this.events,
+      runProactive: () => this.proactive.tick({ force: true, ignoreIdle: true }),
     });
 
     // 自己的地址写进名册：服务器用 publicUrl，客户端用局域网地址。
@@ -681,7 +682,7 @@ export class HarnessCore {  /**
     // 所以客户端设备也必须启动，否则「在有笔记本上跑的定时任务」永远不会触发。
     this.scheduler.start();
     if (mode === 'client') this.serverLink.start();
-    if (mode !== 'client') this.proactive.start();
+    if (mode !== 'client') this.ensureProactiveSchedule();
 
     // 局域网自动发现：两台设备打开后能互相看到，加入时不用手输 IP。
     this.discovery?.stop();
@@ -948,10 +949,11 @@ export class HarnessCore {  /**
 
 
   /** 跨设备调用：服务器直接路由，客户端经服务器转发。内容默认端到端加密。 */
-  async rpc(target, method = 'GET', path = '/api/health', body) {
+  async rpc(target, method = 'GET', path = '/api/health', body, options = {}) {
     // 自己与服务器本身都是「参与方」，不需要绕道加密；只有 A→B 这种中继才加密。
+    // 手机控制允许 plain：目标设备还没同步到服务器公钥时也能操作，链路由设备令牌保护。
     const selfIds = new Set([this.deviceId, this.settings?.serverId || ''].filter(Boolean));
-    const relayed = Boolean(target) && !selfIds.has(target);
+    const relayed = Boolean(target) && !selfIds.has(target) && !options.plain;
     const sealed = relayed ? this.sealFor(target, { method, path, body }) : null;
 
     if (this.mode === 'server' && this.linkServer) {
@@ -1221,6 +1223,27 @@ export class HarnessCore {  /**
    * 每天最多整理一次记忆：把重复/过期的 fact 归档（不删除）。
    * 延后执行，避免拖慢启动；失败只记日志，不影响其它功能。
    */
+  /** 把旧的主动交互开关迁移成一条可编辑的定时任务。 */
+  ensureProactiveSchedule() {
+    if (!this.scheduler || this.mode === 'client') return;
+    if (this.state.get('config/proactiveScheduleInitialized', false)) return;
+    const existing = this.state.schedules().find((schedule) => schedule.executor === 'proactive');
+    if (!existing) {
+      this.scheduler.create({
+        id: 'sch_proactive',
+        name: '主动聊天',
+        executor: 'proactive',
+        cron: '0 */2 * * *',
+        deviceId: this.deviceId,
+        enabled: true,
+        randomEnabled: true,
+        randomMinMin: 20,
+        randomMaxMin: 90,
+      }, 'system');
+    }
+    this.state.set('config/proactiveScheduleInitialized', true);
+  }
+
   scheduleTidy() {
     if (!this.memory) return;
     const last = this.memory.lastTidyAt?.() || 0;

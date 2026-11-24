@@ -48,7 +48,21 @@ async function shareImage(core, sessionId, filePath, caption = '') {
 
 async function deviceList(core) {
   const data = await core.cluster();
-  return (data.devices || []).map((device) => ({
+  const seen = new Set();
+  return (data.devices || []).filter((device) => {
+    let host = '';
+    try {
+      const url = new URL(device.endpoint || '');
+      host = `${url.hostname.toLowerCase()}:${url.port || 'default'}`;
+    } catch {
+      host = '';
+    }
+    if (!host) return true;
+    const key = `${host}:${device.platform || 'unknown'}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  }).map((device) => ({
     id: device.id,
     name: device.name || device.id,
     platform: device.platform || 'unknown',
@@ -563,7 +577,7 @@ export function createAssistantTools({ core, sessionId = 'main' }) {
           id: { type: 'string', description: 'update/remove/run 需要' },
           name: { type: 'string' },
           cron: { type: 'string', description: '例如 0 9 * * *（每天 9 点）' },
-          executor: { type: 'string', enum: ['shell', 'agent'] },
+          executor: { type: 'string', enum: ['shell', 'agent', 'proactive'] },
           command: { type: 'string', description: 'shell 执行器的命令' },
           prompt: { type: 'string', description: 'agent 执行器的提示词' },
           deviceName: { type: 'string', description: '在哪台设备上跑；默认本机' },
@@ -581,6 +595,7 @@ export function createAssistantTools({ core, sessionId = 'main' }) {
               id: item.id,
               name: item.name,
               cron: item.cron,
+              executor: item.executor,
               human: item.human,
               deviceId: item.deviceId,
               enabled: item.enabled,
@@ -1073,21 +1088,42 @@ export function createAssistantTools({ core, sessionId = 'main' }) {
     /* ------------------------------ 手机 ------------------------------ */
 
     phone_status: {
-      description: '查看有没有已配对的安卓手机、是否在线、支持哪些动作。操作手机前先看一眼。',
+      description: '查看当前有没有可操作的安卓手机（集群设备或 USB），以及是否在线。操作手机前先看一眼；online 为 true 就已经连上，不需要配对。',
       approval: false,
       parameters: { type: 'object', properties: {}, additionalProperties: false },
       async run() {
         const status = core.phone?.status?.() || { phones: [] };
+        const adb = await core.phone?.refreshAdb?.().catch(() => null);
+        const cluster = await core.cluster?.().catch(() => null);
+        const androidDevices = (cluster?.devices || [])
+          .filter((device) => String(device.platform || '').toLowerCase() === 'android')
+          .map((device) => ({ id: device.id, name: device.name, online: device.online !== false, role: device.role || 'device' }));
+        const phones = status.phones.map((phone) => ({
+          id: phone.id,
+          name: phone.name,
+          model: phone.model,
+          online: phone.online,
+          lastSeen: phone.lastSeen,
+          capabilities: phone.capabilities,
+        }));
+        // 集群里的安卓设备也是可操作的手机；统一放进 phones，模型不用再猜。
+        for (const device of androidDevices) {
+          if (phones.some((phone) => phone.id === device.id || phone.id === `dev:${device.id}`)) continue;
+          phones.push({
+            id: `dev:${device.id}`,
+            deviceId: device.id,
+            name: device.name,
+            model: 'Android',
+            online: device.online,
+            remote: true,
+            capabilities: [],
+          });
+        }
         return {
-          phones: status.phones.map((phone) => ({
-            id: phone.id,
-            name: phone.name,
-            model: phone.model,
-            online: phone.online,
-            lastSeen: phone.lastSeen,
-            capabilities: phone.capabilities,
-          })),
-          online: status.phones.some((phone) => phone.online),
+          phones,
+          adb: adb ? { connected: Boolean(adb.connected), state: adb.state || '', model: adb.model || '', serial: adb.serial || '' } : null,
+          devices: androidDevices,
+          online: phones.some((phone) => phone.online) || Boolean(adb?.connected),
         };
       },
     },
@@ -1103,7 +1139,7 @@ export function createAssistantTools({ core, sessionId = 'main' }) {
         additionalProperties: false,
       },
       async run(args = {}) {
-        const phone = requirePhone(core);
+        const phone = await requirePhone(core);
         const result = await core.phone.call('tree', { maxNodes: Number(args.maxNodes) || 80 }, { phoneId: phone.id });
         const nodes = result?.result?.nodes || [];
         // 自家界面不可能出现「挡住你的登录/授权弹窗」，别误判。
@@ -1134,7 +1170,7 @@ export function createAssistantTools({ core, sessionId = 'main' }) {
       approval: false,
       parameters: { type: 'object', properties: {}, additionalProperties: false },
       async run() {
-        const phone = requirePhone(core);
+        const phone = await requirePhone(core);
         // 先亮屏：灭屏时截出来是纯黑，之前踩过好几次。
         if (core.phone.adb) {
           const info = await core.phone.refreshAdb().catch(() => null);
@@ -1230,7 +1266,7 @@ export function createAssistantTools({ core, sessionId = 'main' }) {
         additionalProperties: false,
       },
       async run(args = {}) {
-        const phone = requirePhone(core);
+        const phone = await requirePhone(core);
         await assertPhoneSafe(core, phone);
         return core.phone.call('click', { x: Number(args.x) || 0, y: Number(args.y) || 0, text: args.text }, { phoneId: phone.id });
       },
@@ -1249,7 +1285,7 @@ export function createAssistantTools({ core, sessionId = 'main' }) {
         additionalProperties: false,
       },
       async run(args = {}) {
-        const phone = requirePhone(core);
+        const phone = await requirePhone(core);
         await assertPhoneSafe(core, phone);
         return core.phone.call('text', { text: String(args.text || ''), submit: Boolean(args.submit) }, { phoneId: phone.id });
       },
@@ -1271,7 +1307,7 @@ export function createAssistantTools({ core, sessionId = 'main' }) {
         additionalProperties: false,
       },
       async run(args = {}) {
-        const phone = requirePhone(core);
+        const phone = await requirePhone(core);
         await assertPhoneSafe(core, phone);
         return core.phone.call('swipe', {
           fromX: Number(args.fromX) || 0,
@@ -1293,7 +1329,7 @@ export function createAssistantTools({ core, sessionId = 'main' }) {
         additionalProperties: false,
       },
       async run(args = {}) {
-        const phone = requirePhone(core);
+        const phone = await requirePhone(core);
         const key = String(args.key || 'back');
         await assertPhoneSafe(core, phone);
         // 亮屏 / 电源键无障碍做不了，走 USB 直连
@@ -1319,7 +1355,7 @@ export function createAssistantTools({ core, sessionId = 'main' }) {
         additionalProperties: false,
       },
       async run(args = {}) {
-        const phone = requirePhone(core);
+        const phone = await requirePhone(core);
         await assertPhoneSafe(core, phone);
         return core.phone.call('launch', { app: String(args.app || '') }, { phoneId: phone.id });
       },
@@ -1330,7 +1366,7 @@ export function createAssistantTools({ core, sessionId = 'main' }) {
       approval: false,
       parameters: { type: 'object', properties: {}, additionalProperties: false },
       async run() {
-        const phone = requirePhone(core);
+        const phone = await requirePhone(core);
         return core.phone.call('current', {}, { phoneId: phone.id });
       },
     },
@@ -1353,17 +1389,35 @@ function phoneAutoApprove(core) {
   return Boolean(config && config.autoApprove);
 }
 
-/** 拿一台在线手机；没有就给出明确提示。 */
-function requirePhone(core) {
+/** 拿一台在线手机；优先已连接 App，其次 USB/adb。 */
+async function requirePhone(core) {
   const status = core.phone?.status?.() || { phones: [] };
   const phone = status.phones.find((item) => item.online);
-  if (!phone) {
-    throw new N0tsError('没有在线的手机。在电脑上打开「设置 → 手机控制」生成配对码，在手机 App 里输入。', {
-      code: 'phone_offline',
-      status: 409,
-    });
+  if (phone) return phone;
+  const adb = await core.phone?.refreshAdb?.().catch(() => null);
+  if (adb?.connected) {
+    return { id: 'adb', name: 'USB 手机', model: adb.model || '', online: true, adb: true, capabilities: [] };
   }
-  return phone;
+  const cluster = await core.cluster?.().catch(() => null);
+  const android = (cluster?.devices || []).find((device) =>
+    device.online !== false
+    && device.id !== core.deviceId
+    && String(device.platform || '').toLowerCase() === 'android');
+  if (android) {
+    return {
+      id: `dev:${android.id}`,
+      deviceId: android.id,
+      name: android.name || '安卓设备',
+      model: 'Android',
+      online: true,
+      remote: true,
+      capabilities: [],
+    };
+  }
+  throw new N0tsError('没有在线的手机。确认手机和电脑在同一局域网并已连接，或用 USB 打开调试。', {
+    code: 'phone_offline',
+    status: 409,
+  });
 }
 
 /**

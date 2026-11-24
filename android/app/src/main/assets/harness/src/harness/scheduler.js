@@ -10,7 +10,7 @@ import { badRequest, notFound } from '../core/errors.js';
 
 export class ScheduleRunner {
   /**
-   * @param {{ state: any, tasks: any, settings: any, logger?: any, audit?: any, events?: any }} options
+   * @param {{ state: any, tasks: any, settings: any, logger?: any, audit?: any, events?: any, runProactive?: Function | null }} options
    */
   constructor(options) {
     this.state = options.state;
@@ -19,6 +19,7 @@ export class ScheduleRunner {
     this.logger = options.logger;
     this.audit = options.audit;
     this.events = options.events;
+    this.runProactive = options.runProactive || null;
     this.timer = null;
   }
 
@@ -51,11 +52,19 @@ export class ScheduleRunner {
   }
 
   list() {
-    return this.state.schedules().map((schedule) => ({
-      ...schedule,
-      human: safeDescribe(schedule.cron),
-      owned: schedule.deviceId === this.deviceId,
-    }));
+    return this.state.schedules().map((schedule) => {
+      const base = schedule.once
+        ? `一次 · ${new Date(schedule.nextRunAt || schedule.runAt).toLocaleString('zh-CN')}`
+        : safeDescribe(schedule.cron);
+      const random = schedule.randomEnabled
+        ? `（随机 +${schedule.randomMinMin || 0}~${schedule.randomMaxMin || 0} 分钟）`
+        : '';
+      return {
+        ...schedule,
+        human: `${base}${random}`,
+        owned: schedule.deviceId === this.deviceId,
+      };
+    });
   }
 
   get(id) {
@@ -65,16 +74,26 @@ export class ScheduleRunner {
   }
 
   create(input, actor = 'local') {
-    const cron = String(input.cron || '').trim();
-    if (!cron) throw badRequest('需要 cron 表达式');
-    const parsed = parseCron(cron);
     const executor = String(input.executor || 'shell');
-    if (!['shell', 'agent'].includes(executor)) throw badRequest(`定时任务不支持执行器：${executor}`);
+    if (!['shell', 'agent', 'proactive'].includes(executor)) throw badRequest(`定时任务不支持执行器：${executor}`);
     if (executor === 'shell' && !String(input.command || '').trim()) throw badRequest('shell 定时任务需要 command');
+    const once = Boolean(input.once);
+    const cron = String(input.cron || '').trim();
+    let parsed = null;
+    if (once) {
+      const at = Date.parse(String(input.runAt || ''));
+      if (!Number.isFinite(at)) throw badRequest('一次性任务需要有效的执行时间');
+    } else {
+      if (!cron) throw badRequest('需要触发时间');
+      parsed = parseCron(cron);
+    }
+    const randomEnabled = Boolean(input.randomEnabled);
+    const randomMinMin = clampMinutes(input.randomMinMin, 0);
+    const randomMaxMin = Math.max(randomMinMin, clampMinutes(input.randomMaxMin, randomMinMin));
 
     const schedule = {
       id: input.id || `sch_${Math.random().toString(36).slice(2, 10)}`,
-      name: String(input.name || input.command || input.prompt || cron).slice(0, 80),
+      name: String(input.name || input.command || input.prompt || cron || '主动聊天').slice(0, 80),
       cron,
       executor,
       command: String(input.command || ''),
@@ -84,6 +103,11 @@ export class ScheduleRunner {
       timeoutSec: Number(input.timeoutSec) || 0,
       skill: String(input.skill || ''),
       enabled: input.enabled !== false,
+      once,
+      runAt: once ? new Date(String(input.runAt)).toISOString() : '',
+      randomEnabled,
+      randomMinMin,
+      randomMaxMin,
       createdAt: new Date().toISOString(),
       createdBy: actor,
       lastRunAt: null,
@@ -91,11 +115,13 @@ export class ScheduleRunner {
       lastStatus: null,
       runs: 0,
       failures: 0,
-      nextRunAt: nextRun(parsed, new Date(), this.timeZone).toISOString(),
+      nextRunAt: once
+        ? new Date(String(input.runAt)).toISOString()
+        : this.computeNext({ cron, randomEnabled, randomMinMin, randomMaxMin }, new Date()).toISOString(),
     };
 
     this.state.upsertSchedule(schedule);
-    this.audit?.append({ actor, action: 'schedule.create', target: schedule.id, detail: { cron, executor } });
+    this.audit?.append({ actor, action: 'schedule.create', target: schedule.id, detail: { cron, executor, once, randomEnabled } });
     this.emit();
     return schedule;
   }
@@ -105,24 +131,48 @@ export class ScheduleRunner {
     const next = { ...current };
     if (patch.cron !== undefined) {
       next.cron = String(patch.cron).trim();
-      next.nextRunAt = nextRun(parseCron(next.cron), new Date(), this.timeZone).toISOString();
+      if (!next.once) next.nextRunAt = this.computeNext(next, new Date()).toISOString();
     }
     for (const key of ['name', 'command', 'prompt', 'cwd', 'skill', 'deviceId']) {
       if (patch[key] !== undefined) next[key] = String(patch[key]);
     }
     if (patch.executor !== undefined) {
-      if (!['shell', 'agent'].includes(patch.executor)) throw badRequest(`不支持的执行器：${patch.executor}`);
+      if (!['shell', 'agent', 'proactive'].includes(patch.executor)) throw badRequest(`不支持的执行器：${patch.executor}`);
       next.executor = patch.executor;
     }
+    if (patch.once !== undefined) next.once = Boolean(patch.once);
+    if (patch.runAt !== undefined) {
+      const at = Date.parse(String(patch.runAt || ''));
+      if (!Number.isFinite(at)) throw badRequest('执行时间无效');
+      next.runAt = new Date(at).toISOString();
+      next.nextRunAt = next.runAt;
+    }
+    if (patch.randomEnabled !== undefined) next.randomEnabled = Boolean(patch.randomEnabled);
+    if (patch.randomMinMin !== undefined) next.randomMinMin = clampMinutes(patch.randomMinMin, 0);
+    if (patch.randomMaxMin !== undefined) next.randomMaxMin = clampMinutes(patch.randomMaxMin, next.randomMinMin || 0);
+    if ((next.randomMinMin || 0) > (next.randomMaxMin || 0)) next.randomMaxMin = next.randomMinMin;
     if (patch.timeoutSec !== undefined) next.timeoutSec = Number(patch.timeoutSec) || 0;
     if (patch.enabled !== undefined) {
       next.enabled = Boolean(patch.enabled);
-      if (next.enabled) next.nextRunAt = nextRun(parseCron(next.cron), new Date(), this.timeZone).toISOString();
+      if (next.enabled) {
+        if (next.once && next.runAt) next.nextRunAt = next.runAt;
+        else next.nextRunAt = this.computeNext(next, new Date()).toISOString();
+      }
     }
     this.state.upsertSchedule(next);
     this.audit?.append({ actor, action: 'schedule.update', target: id, detail: patch });
     this.emit();
     return next;
+  }
+
+  computeNext(schedule, now) {
+    const parsed = parseCron(schedule.cron);
+    const base = nextRun(parsed, now, this.timeZone);
+    if (!schedule.randomEnabled) return base;
+    const min = clampMinutes(schedule.randomMinMin, 0);
+    const max = Math.max(min, clampMinutes(schedule.randomMaxMin, min));
+    const offset = min + Math.floor(Math.random() * (max - min + 1));
+    return new Date(base.getTime() + offset * 60_000);
   }
 
   remove(id, actor = 'local') {
@@ -138,6 +188,23 @@ export class ScheduleRunner {
   }
 
   trigger(schedule, actor = 'schedule') {
+    if (schedule.executor === 'proactive') {
+      const next = { ...schedule };
+      next.lastRunAt = new Date().toISOString();
+      next.lastTaskId = null;
+      next.lastStatus = 'ran';
+      next.runs = (next.runs || 0) + 1;
+      if (next.once) next.enabled = false;
+      this.state.upsertSchedule(next);
+      this.emit();
+      try {
+        this.runProactive?.().catch?.((err) => this.logger?.warn?.('主动聊天失败', { error: err.message }));
+      } catch (err) {
+        this.logger?.warn?.('主动聊天失败', { error: err.message });
+      }
+      return { proactive: true };
+    }
+
     const task = this.tasks.create(
       {
         title: schedule.name,
@@ -158,6 +225,7 @@ export class ScheduleRunner {
     next.lastTaskId = task.id;
     next.lastStatus = task.status;
     next.runs = (next.runs || 0) + 1;
+    if (next.once) next.enabled = false;
     if (['failed', 'rejected', 'timeout'].includes(task.status)) next.failures = (next.failures || 0) + 1;
     this.state.upsertSchedule(next);
     this.emit();
@@ -169,18 +237,22 @@ export class ScheduleRunner {
       if (!schedule.enabled) continue;
       if (schedule.deviceId !== this.deviceId) continue;
       if (!schedule.nextRunAt) {
-        this.state.upsertSchedule({ ...schedule, nextRunAt: nextRun(parseCron(schedule.cron), now, this.timeZone).toISOString() });
+        if (!schedule.once && schedule.cron) {
+          this.state.upsertSchedule({ ...schedule, nextRunAt: this.computeNext(schedule, now).toISOString() });
+        }
         continue;
       }
       if (Date.parse(schedule.nextRunAt) > now.getTime()) continue;
 
-      let next;
-      try {
-        next = nextRun(parseCron(schedule.cron), now, this.timeZone);
-      } catch (err) {
-        this.logger?.error?.('定时表达式失效，已停用', { id: schedule.id, error: err.message });
-        this.state.upsertSchedule({ ...schedule, enabled: false, lastStatus: 'failed' });
-        continue;
+      let next = null;
+      if (!schedule.once) {
+        try {
+          next = this.computeNext(schedule, now);
+        } catch (err) {
+          this.logger?.error?.('定时表达式失效，已停用', { id: schedule.id, error: err.message });
+          this.state.upsertSchedule({ ...schedule, enabled: false, lastStatus: 'failed' });
+          continue;
+        }
       }
 
       try {
@@ -190,7 +262,11 @@ export class ScheduleRunner {
       }
       const latest = this.state.schedule(schedule.id);
       if (latest) {
-        this.state.upsertSchedule({ ...latest, nextRunAt: next ? next.toISOString() : null });
+        this.state.upsertSchedule({
+          ...latest,
+          enabled: latest.once ? false : latest.enabled,
+          nextRunAt: latest.once ? latest.nextRunAt : (next ? next.toISOString() : null),
+        });
       }
     }
   }
@@ -206,4 +282,10 @@ function safeDescribe(expression) {
   } catch {
     return expression;
   }
+}
+
+function clampMinutes(value, fallback) {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(24 * 60, Math.max(0, Math.floor(n)));
 }

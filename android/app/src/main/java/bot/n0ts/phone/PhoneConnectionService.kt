@@ -57,14 +57,30 @@ class PhoneConnectionService : Service() {
 
     private fun loop() {
         val prefs = getSharedPreferences("nutbot", MODE_PRIVATE)
+        // 本机模式：控制服务必须连本机内核（127.0.0.1）。
+        // 内核如果刚被系统杀掉，这里先拉起来、等它就绪、再把自己配回去。
+        if (prefs.getBoolean("useLocal", false)) {
+            if (!NodeRuntime.running) Thread { NodeRuntime.startHarness(this) }.start()
+            for (attempt in 0 until 30) {
+                if (!running.get()) return
+                if (LocalHarness.get("/api/health").contains("\"ok\":true")) break
+                try {
+                    Thread.sleep(500)
+                } catch (err: InterruptedException) {
+                    return
+                }
+            }
+            if (!LocalHarness.selfPair(this)) {
+                retryLater()
+                return
+            }
+        }
         val server = SecurePrefs.get(this, "server")
         val phoneId = SecurePrefs.get(this, "phoneId")
         val token = SecurePrefs.get(this, "token")
-        if (server.isEmpty() || phoneId.isEmpty() || token.isEmpty()) return
-
-        // 本机模式：前台服务顺手把内嵌内核拉起来，App 退到后台也不会断
-        if (prefs.getBoolean("useLocal", false) && !NodeRuntime.running) {
-            Thread { NodeRuntime.startHarness(this) }.start()
+        if (server.isEmpty() || phoneId.isEmpty() || token.isEmpty()) {
+            retryLater()
+            return
         }
 
         var lastMessageCheck = 0L
@@ -121,6 +137,16 @@ class PhoneConnectionService : Service() {
                 AgentOverlay.hideSoon(600)
             }
         }
+    }
+
+    /** 配置还没准备好（内核启动中/刚重新配对）：等一会儿再开一条轮询线程。 */
+    private fun retryLater() {
+        try {
+            Thread.sleep(5000)
+        } catch (err: InterruptedException) {
+            return
+        }
+        if (running.get()) Thread { loop() }.apply { isDaemon = true; start() }
     }
 
     /** 把动作翻译成一句人话，显示在悬浮提示里。 */

@@ -92,8 +92,10 @@ test('自我管理：技能 / 定时任务 / MCP 都能由工具直接创建', {
   assert.equal(created.ok, true);
   assert.equal(created.schedule.deviceName, '测试机');
   const schedules = await tools.manage_schedule.run({ action: 'list' });
-  assert.equal(schedules.schedules.length, 1);
-  assert.equal(schedules.schedules[0].cron, '0 9 * * *');
+  // 新 Harness 会自动带一条「主动聊天」定时任务，这里只断言用户新建的那条。
+  const userSchedules = schedules.schedules.filter((schedule) => schedule.executor !== 'proactive');
+  assert.equal(userSchedules.length, 1);
+  assert.equal(userSchedules[0].cron, '0 9 * * *');
 
   const ran = await tools.manage_schedule.run({ action: 'run', id: created.schedule.id });
   assert.ok(ran.taskId);
@@ -105,7 +107,7 @@ test('自我管理：技能 / 定时任务 / MCP 都能由工具直接创建', {
   );
 
   await tools.manage_schedule.run({ action: 'remove', id: created.schedule.id });
-  assert.equal(core.state.schedules().length, 0);
+  assert.equal(core.state.schedules().filter((schedule) => schedule.executor !== 'proactive').length, 0);
 
   /* ------------------------------ MCP ------------------------------ */
   const added = await tools.manage_mcp.run({

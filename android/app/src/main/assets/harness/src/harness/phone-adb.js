@@ -118,10 +118,19 @@ export class AdbPhone {
       this.cache = { at: Date.now(), info };
       return info;
     }
-    const lines = out.split('\n').filter((line) => line && !line.startsWith('List of devices'));
+    // 有些 adb 版本会先输出 "adb server is out of date. killing..." / "* daemon ..."，
+    // 这些不是设备行；按状态列过滤，避免把 "adb server" 当成序列号 + 状态。
+    const lines = out
+      .split('\n')
+      .map((line) => line.trim())
+      .filter((line) => line
+        && !line.startsWith('List of devices')
+        && !line.startsWith('*')
+        && !/^adb server/i.test(line))
+      .filter((line) => /^\S+\s+(device|offline|unauthorized|no permissions|recovery|sideload|bootloader)\b/.test(line));
     const target = this.serial
       ? lines.find((line) => line.startsWith(this.serial))
-      : lines.find((line) => /(^|\s)device(\s|$)/.test(line)) || lines[0];
+      : lines[0];
     if (!target) {
       const info = { connected: false, state: 'none' };
       this.cache = { at: Date.now(), info };

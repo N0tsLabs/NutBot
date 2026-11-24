@@ -1103,13 +1103,11 @@ function phonePolicyUpdate({ core, body }) {
   return { ok: true, policy: phonePolicy(core) };
 }
 
-async function phonePairStart({ core }) {
+function phonePairStart({ core }) {
   assertInitialized(core);
   const server = String(core.endpoint?.() || '').replace(/\/+$/, '');
-  const info = core.phone.startPairing({ server });
-  // 没有 qrcode 依赖的环境（手机内嵌内核）也要能配对，二维码可选
-  const link = await core.phone.qrFor(info.code, server).catch(() => ({}));
-  return { ok: true, ...info, ...link };
+  // 只给手机本地内核自配对用；界面上没有二维码/配对码入口。
+  return { ok: true, ...core.phone.startPairing({ server }) };
 }
 
 /**
@@ -1172,6 +1170,7 @@ async function phonePanel({ core, body }) {
       devices: (cluster.devices || []).map((device) => ({
         id: device.id,
         name: device.name,
+        platform: device.platform || 'unknown',
         online: Boolean(device.online),
         role: device.role,
         self: device.id === core.deviceId,

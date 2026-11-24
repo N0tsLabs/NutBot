@@ -384,7 +384,25 @@ export class LinkServer {
       };
     });
     devices.sort((a, b) => Number(b.role === 'server') - Number(a.role === 'server') || Number(b.online) - Number(a.online));
-    return { ok: true, devices };
+    // 同一台电脑可能因为重装/重新加入留下多条记录；按「地址 + 平台」去重。
+    // 如果服务器自己就在这台电脑上，同地址的客户端实例也一并隐藏（它就是服务器本机）。
+    const keyOf = (device) => {
+      try {
+        const url = new URL(String(device.endpoint || ''));
+        return `${url.hostname.toLowerCase()}:${url.port || 'default'}`;
+      } catch {
+        return '';
+      }
+    };
+    const rank = (device) => (device.role === 'server' ? 4 : 0) + (device.online ? 2 : 0) + (device.id === this.serverId ? 1 : 0);
+    const grouped = new Map();
+    for (const device of devices) {
+      const endpoint = keyOf(device);
+      const key = endpoint ? `${endpoint}:${device.platform || 'unknown'}` : `id:${device.id}`;
+      const previous = grouped.get(key);
+      if (!previous || rank(device) > rank(previous)) grouped.set(key, device);
+    }
+    return { ok: true, devices: [...grouped.values()] };
   }
 
   close() {

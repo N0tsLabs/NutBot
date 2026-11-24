@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
     android:id="@+id/setting_row"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
@@ -44,4 +45,13 @@
         android:paddingBottom="4dp"
         android:textColor="#a1a1a6"
         android:textSize="11sp" />
+
+    <com.google.android.material.switchmaterial.SwitchMaterial
+        android:id="@+id/setting_switch"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:visibility="gone"
+        app:useMaterialThemeColors="false"
+        app:thumbTint="#ffffff"
+        app:trackTint="@color/switch_track" />
 </LinearLayout>

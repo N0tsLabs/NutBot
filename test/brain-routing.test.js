@@ -115,7 +115,18 @@ test('大脑路由：客户端把对话转发给服务器，本机不跑回合',
     default: { provider: 'fake', model: 'fake-model' },
     providers: { fake: { kind: 'openai', baseURL: 'http://127.0.0.1:1/v1', apiKey: 'sk-fake', models: [] } },
   });
-  server.core.chat.chatFn = async () => ({ text: '来自服务器的大脑' });
+  let step = 0;
+  server.core.chat.chatFn = async () => {
+    step += 1;
+    // 第一轮先调一个只读工具，验证工具调用也会同步到其它设备。
+    if (step === 1) {
+      return {
+        text: '',
+        toolCalls: [{ id: 'call_1', name: 'list_devices', arguments: '{}' }],
+      };
+    }
+    return { text: '来自服务器的大脑' };
+  };
   client.core.chat.send = () => {
     throw new Error('客户端不应该自己跑对话回合');
   };
@@ -136,8 +147,11 @@ test('大脑路由：客户端把对话转发给服务器，本机不跑回合',
   assert.equal(read.status, 200);
   assert.ok(read.data.messages.some((message) => message.text === '来自服务器的大脑'));
 
-  // 事件也推过来了（界面才不用轮询）
-  await waitFor(() => events.some((event) => event.type === 'run.end' || event.type === 'message'));
+  // 事件也推过来了（界面才不用轮询）：开始、工具调用、消息、结束都要有。
+  await waitFor(() => events.some((event) => event.type === 'run.end'));
+  assert.ok(events.some((event) => event.type === 'run.start'), '其它设备要收到 run.start 才能显示回复动画');
+  assert.ok(events.some((event) => event.type === 'tool.start' && event.name === 'list_devices'), '工具调用要同步');
+  assert.ok(events.some((event) => event.type === 'message' && event.message?.kind === 'tool'), '工具结果气泡要同步');
 
   // 审批走同一个大脑：未知 id 由服务器返回 approval_expired
   const approved = await call(clientBase, '/api/chat/approve', { method: 'POST', token: clientToken, body: { id: 'not-exist' } });
