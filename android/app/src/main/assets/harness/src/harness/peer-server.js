@@ -9,7 +9,7 @@
 import { createLogger } from '../core/logger.js';
 import { N0tsError, badRequest, notFound } from '../core/errors.js';
 import { VERSION, currentEpoch, keyForEpoch } from '../core/config.js';
-import { acceptPair, normalizeDevice, verifySignature } from './pairing.js';
+import { acceptPair, verifySignature } from './pairing.js';
 import { sendJson } from './http.js';
 import { REKEY_PATH, applyPushedPackage } from './rekey.js';
 
@@ -18,7 +18,7 @@ const PAIR_MAX_ATTEMPTS = 20;
 
 export class PeerServer {
   /**
-   * @param {{ settings: any, state: any, memory: any, tasks: any, blobs?: any, codeStore: any, nonces: any, logger?: any, linkServer?: any, localFetch?: Function, onRekeyApplied?: (applied: any) => void, joinRequests?: any, onJoinRequest?: (request: any) => void }} options
+   * @param {{ settings: any, state: any, memory: any, tasks: any, blobs?: any, codeStore: any, nonces: any, logger?: any, linkServer?: any, localFetch?: Function, onRekeyApplied?: (applied: any) => void }} options
    */
   constructor(options) {
     this.settings = options.settings;
@@ -31,13 +31,9 @@ export class PeerServer {
     this.linkServer = options.linkServer || null;
     this.localFetch = options.localFetch || null;
     this.onRekeyApplied = options.onRekeyApplied || null;
-    this.joinRequests = options.joinRequests || null;
-    this.onJoinRequest = options.onJoinRequest || null;
     this.logger = options.logger || createLogger('peer');
     /** @type {Map<string, { count: number, resetAt: number }>} */
     this.pairAttempts = new Map();
-    /** @type {Map<string, { count: number, resetAt: number }>} */
-    this.joinRequestAttempts = new Map();
   }
 
   /**
@@ -76,39 +72,7 @@ export class PeerServer {
     }
 
     if (path === '/peer/join-request' && req.method === 'POST') {
-      this.guardJoinRequestRate(req);
-      if (!this.joinRequests) throw notFound('加入请求未启用');
-      if (this.settings.mode === 'server') {
-        throw new N0tsError('这是服务器，请返回上一步选择「连接服务器」，用地址+密码加入', {
-          code: 'server_join_requires_password',
-          status: 400,
-        });
-      }
-      if (this.settings.mode === 'client') throw badRequest('客户端不能接收加入请求，请在服务器或局域网主设备上操作');
-      const body = parseJson(rawBody);
-      const device = normalizeDevice(body?.device);
-      if (!device?.publicKey) throw badRequest('请求缺少设备公钥，请升级另一台设备');
-      if (!device.endpoint) throw badRequest('请求缺少设备地址');
-      const request = this.joinRequests.create({ device, ip: requestIp(req) });
-      this.onJoinRequest?.(request);
-      sendJson(res, 200, {
-        ok: true,
-        requestId: request.id,
-        expiresAt: request.expiresAt,
-        server: {
-          id: this.settings.device.id,
-          name: this.settings.device.name,
-          publicKey: this.settings.deviceKey?.publicKey || '',
-        },
-      });
-      return true;
-    }
-
-    const joinMatch = /^\/peer\/join-request\/([A-Za-z0-9_-]{10,64})$/.exec(path);
-    if (joinMatch && req.method === 'GET') {
-      if (!this.joinRequests) throw notFound('加入请求未启用');
-      sendJson(res, 200, this.joinRequests.poll(joinMatch[1], url.searchParams.get('deviceId')));
-      return true;
+      throw new N0tsError('已改为地址 + 密码加入，请升级对方设备', { code: 'join_requires_password', status: 410 });
     }
 
     if (!path.startsWith('/peer/')) return false;
@@ -300,21 +264,6 @@ export class PeerServer {
     return true;
   }
 
-  guardJoinRequestRate(req) {
-    const ip = req.socket?.remoteAddress || 'unknown';
-    const now = Date.now();
-    const record = this.joinRequestAttempts.get(ip) || { count: 0, resetAt: now + PAIR_WINDOW_MS };
-    if (record.resetAt < now) {
-      record.count = 0;
-      record.resetAt = now + PAIR_WINDOW_MS;
-    }
-    record.count += 1;
-    this.joinRequestAttempts.set(ip, record);
-    if (record.count > PAIR_MAX_ATTEMPTS) {
-      throw Object.assign(new Error('加入请求过于频繁，请稍后再试'), { status: 429, code: 'rate_limited' });
-    }
-  }
-
   guardPairRate(req) {    const ip = req.socket?.remoteAddress || 'unknown';
     const now = Date.now();
     const record = this.pairAttempts.get(ip) || { count: 0, resetAt: now + PAIR_WINDOW_MS };
@@ -353,8 +302,4 @@ function parseJson(raw) {
   } catch {
     throw badRequest('请求体不是合法 JSON');
   }
-}
-
-function requestIp(req) {
-  return String(req?.socket?.remoteAddress || 'unknown').replace(/^::ffff:/, '');
 }

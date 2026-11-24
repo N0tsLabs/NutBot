@@ -141,12 +141,13 @@ async function handleRequest(req, res, url, core, api) {
   const raw = hasBody ? await readBody(req, isPeer || isLink ? PEER_BODY_LIMIT : API_BODY_LIMIT) : Buffer.alloc(0);
 
   if (isJoin || isLink) {
-    if (!core.activated || !core.linkServer) {
-      sendJson(res, 404, { ok: false, error: { code: 'not_found', message: '这台设备不是服务器' } });
+    const joinServer = core.linkServer || core.joinService;
+    if (!core.activated || !joinServer) {
+      sendJson(res, 404, { ok: false, error: { code: 'not_found', message: '这台设备没有开启密码加入' } });
       return true;
     }
     try {
-      if (isJoin) return core.linkServer.handleJoin(req, res, url, raw);
+      if (isJoin) return joinServer.handleJoin(req, res, url, raw);
       const token = extractBearer(req);
       return core.linkServer.handleLink(req, res, url, raw, token);
     } catch (err) {

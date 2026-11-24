@@ -10,7 +10,7 @@ import { join } from 'node:path';
 
 const GROUPS = [
   { feature: '初始化 / 配置', files: ['config.test.js', 'state.test.js'] },
-  { feature: '配对（局域网）', files: ['pairing.test.js', 'join-request.test.js', 'discovery.test.js'] },
+  { feature: '配对 / 密码加入（局域网）', files: ['pairing.test.js', 'join-password.test.js', 'discovery.test.js'] },
   { feature: '服务器加入 / 中继', files: ['server.test.js', 'server-hardening.test.js', 'server-merge.test.js', 'brain-routing.test.js', 'rate-limit.test.js'] },
   { feature: '状态同步 / HLC', files: ['sync.test.js', 'sync-conflicts.test.js', 'hlc.test.js'] },
   { feature: '多设备 / 设备执行', files: ['multi-device.test.js', 'peer-device.test.js', 'persona-multidevice.test.js'] },

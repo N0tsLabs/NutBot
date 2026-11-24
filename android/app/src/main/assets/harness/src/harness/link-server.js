@@ -71,6 +71,7 @@ export class LinkServer {
   joinInfo() {
     return {
       ok: true,
+      mode: this.settings.mode || 'server',
       serverId: this.serverId,
       name: this.state.profile().name,
       salt: this.settings.joinSalt,

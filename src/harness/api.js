@@ -60,6 +60,7 @@ export function createApi(core) {
     ['POST', '/api/harness/init', 'init', initHarness],
     ['POST', '/api/pair/join', 'init', joinHarnessHandler],
     ['POST', '/api/server/join', 'init', joinServerHandler],
+    ['POST', '/api/join', 'init', joinServerHandler],
     ['POST', '/api/server/merge', 'admin', mergeServerHandler],
     ['GET', '/api/setup/catalog', 'public', setupCatalog],
     ['POST', '/api/setup/test', 'public', setupTest],
@@ -67,6 +68,7 @@ export function createApi(core) {
     ['GET', '/api/harness', 'admin', getHarness],
     ['PUT', '/api/harness', 'admin', updateHarness],
     ['POST', '/api/security/rotate', 'admin', rotateHarnessKey],
+    ['POST', '/api/security/join-password', 'admin', setJoinPasswordHandler],
 
     ['GET', '/api/config', 'admin', getConfig],
     ['PUT', '/api/config', 'admin', updateConfig],
@@ -76,10 +78,6 @@ export function createApi(core) {
     ['PATCH', '/api/devices/:id', 'admin', updateDevice],
     ['DELETE', '/api/devices/:id', 'admin', removeDevice],
     ['POST', '/api/pair/start', 'admin', startPair],
-    ['POST', '/api/pair/nearby', 'init', nearbyJoin],
-    ['GET', '/api/join-requests', 'admin', listJoinRequests],
-    ['POST', '/api/join-requests/:id/approve', 'admin', approveJoinRequest],
-    ['POST', '/api/join-requests/:id/reject', 'admin', rejectJoinRequest],
 
     ['GET', '/api/tasks', 'admin', listTasks],
     ['POST', '/api/tasks', 'admin', createTask],
@@ -271,6 +269,7 @@ async function initHarness({ core, body }) {
     persona: body?.persona,
     proactive: body?.proactive,
     model: body?.model,
+    joinPassword: body?.joinPassword,
   });
   return { ok: true, ...snapshot, uiToken: core.settings.uiToken };
 }
@@ -357,7 +356,7 @@ async function joinHarnessHandler({ core, body }) {
 }
 
 async function joinServerHandler({ core, body }) {
-  const serverUrl = String(body?.serverUrl || '').trim();
+  const serverUrl = String(body?.serverUrl || body?.endpoint || '').trim();
   const password = String(body?.password || '');
   if (!serverUrl) throw badRequest('请填写服务器地址');
   if (!password) throw badRequest('请填写密码');
@@ -388,6 +387,7 @@ function getHarness({ core }) {
       persona: core.state.persona(),
       endpoint: core.endpoint(),
       keyEpoch: Number(core.settings.keyEpoch) || 1,
+      joinEnabled: Boolean(core.settings.joinSalt && core.settings.joinKey),
     },
     identity: core.state.identity(),
     proactive: core.state.proactive(),
@@ -400,6 +400,16 @@ async function rotateHarnessKey({ core, body }) {
   assertInitialized(core);
   const result = await core.rotateKey({ skipPush: Boolean(body?.skipPush) });
   return { ok: true, ...result };
+}
+
+/** 设置/重置集群加入密码（用于局域网自动发现后加入，也兼容服务器模式）。 */
+function setJoinPasswordHandler({ core, body }) {
+  assertInitialized(core);
+  if (core.mode === 'client') throw badRequest('客户端模式由服务器管理加入密码');
+  const password = String(body?.password || '');
+  const result = core.setJoinPassword(password, { reset: Boolean(body?.reset) });
+  core.audit?.append?.({ actor: 'local', action: 'security.join-password', target: 'join', ok: true });
+  return { ok: true, ...result, joinEnabled: true };
 }
 
 async function updateHarness({ core, body }) {
@@ -553,35 +563,6 @@ function startPair({ core }) {
     link,
     payload: Buffer.from(JSON.stringify({ endpoint, code: pair.code }), 'utf8').toString('base64url'),
   };
-}
-
-/** 附近设备请求加入：发出请求并等待对方允许（最多 90 秒）。 */
-async function nearbyJoin({ core, body }) {
-  const endpoint = String(body?.endpoint || '').trim();
-  if (!endpoint) throw badRequest('请选择附近的设备或填写地址');
-  const snapshot = await core.requestNearbyJoin({
-    endpoint,
-    deviceName: body?.deviceName,
-    timeoutMs: body?.timeoutMs,
-  });
-  return { ok: true, ...snapshot, uiToken: core.settings.uiToken };
-}
-
-function listJoinRequests({ core }) {
-  assertInitialized(core);
-  return { ok: true, requests: core.listJoinRequests() };
-}
-
-function approveJoinRequest({ core, params }) {
-  assertInitialized(core);
-  const request = core.approveJoinRequest(params.id);
-  return { ok: true, request };
-}
-
-function rejectJoinRequest({ core, params }) {
-  assertInitialized(core);
-  const request = core.rejectJoinRequest(params.id);
-  return { ok: true, request };
 }
 
 /* ------------------------------- 任务 ------------------------------- */
@@ -2135,7 +2116,6 @@ function events({ core, req, res }) {
     ['chat.event', forward('chat.event')],
     ['state.updated', forward('state.updated')],
     ['schedule.updated', forward('schedule.updated')],
-    ['join.request', forward('join.request')],
   ];
   for (const [event, handler] of subscriptions) core.events.on(event, handler);
 

@@ -36,7 +36,7 @@ import { KimiBrowser } from './browser.js';
 import { generateServerCredentials, joinWithPassword, deriveJoinKey } from './join.js';
 import { buildRekey, pushRekeyPackages, recoverKeyFrom, applyRekeyPackage, isRekeyError } from './rekey.js';
 import { ChatOutbox } from './outbox.js';
-import { JoinRequestStore } from './join-request.js';
+import { JoinService } from './join-service.js';
 import { BlobStore } from '../memory/blobs.js';
 import { MemoryService } from '../memory/service.js';
 import {
@@ -194,7 +194,7 @@ export class HarnessCore {  /**
 
   /**
    * 创建新 Harness。
-   * @param {{ name?: string, deviceName?: string, mode?: 'peer'|'server', password?: string, publicUrl?: string, userName?: string, persona?: any, proactive?: any, model?: any }} [options]
+   * @param {{ name?: string, deviceName?: string, mode?: 'peer'|'server', password?: string, joinPassword?: string, publicUrl?: string, userName?: string, persona?: any, proactive?: any, model?: any }} [options]
    */
   async initialize(options = {}) {
     if (this.initialized) throw conflict('这台设备已经属于一个 Harness');
@@ -211,6 +211,8 @@ export class HarnessCore {  /**
     if (mode === 'server') {
       Object.assign(settings, generateServerCredentials(options.password));
       settings.publicUrl = options.publicUrl || '';
+    } else if (options.joinPassword) {
+      Object.assign(settings, generateServerCredentials(options.joinPassword));
     }
     settings.workdir = this.paths.home;
     this.settings = settings;
@@ -285,108 +287,14 @@ export class HarnessCore {  /**
     return this.snapshot();
   }
 
-  /** 本机收到的「请求加入」列表（不含密钥）。 */
-  listJoinRequests() {
-    return this.joinRequests?.list?.() || [];
-  }
-
-  approveJoinRequest(id) {
-    if (!this.joinRequests) throw badRequest('加入请求未启用');
-    const request = this.joinRequests.approve(id, { settings: this.settings, state: this.state });
-    this.audit?.append?.({ actor: 'local', action: 'join.approve', target: request.device.id });
-    this.events.emit('join.request', request);
-    return request;
-  }
-
-  rejectJoinRequest(id) {
-    if (!this.joinRequests) throw badRequest('加入请求未启用');
-    const request = this.joinRequests.reject(id);
-    this.audit?.append?.({ actor: 'local', action: 'join.reject', target: request.device.id });
-    this.events.emit('join.request', request);
-    return request;
-  }
-
   /**
-   * 向附近设备请求加入：发出请求后轮询等待对方点「允许」。
-   * @param {{ endpoint?: string, deviceName?: string, timeoutMs?: number }} [options]
+   * 用「地址 + 密码」加入集群：目标可以是服务器（client 模式）或局域网主设备（peer 模式）。
    */
-  async requestNearbyJoin(options = {}) {
-    if (this.initialized) throw conflict('这台设备已经属于一个 Harness');
-    const endpoint = String(options.endpoint || '').trim().replace(/\/+$/, '');
-    if (!/^https?:\/\//i.test(endpoint)) throw badRequest('地址需要以 http:// 或 https:// 开头');
-    const provisional = createLocalSettings({ mode: 'peer', port: this.port, deviceName: options.deviceName });
-    provisional.workdir = this.paths.home;
-    provisional.endpoint = localEndpoint(provisional, this.port);
-    const device = {
-      id: provisional.device.id,
-      name: provisional.device.name,
-      platform: provisional.device.platform,
-      endpoint: provisional.endpoint,
-      publicKey: provisional.deviceKey.publicKey,
-    };
-
-    const response = await fetch(`${endpoint}/peer/join-request`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ device }),
-      signal: AbortSignal.timeout(15_000),
-    });
-    const created = await response.json().catch(() => ({}));
-    if (!response.ok) {
-      throw new N0tsError(created?.error?.message || `请求加入失败（HTTP ${response.status}）`, {
-        code: created?.error?.code || 'join_request_failed',
-        status: response.status,
-      });
-    }
-    if (!created?.requestId || !created?.server?.publicKey) {
-      throw new N0tsError('对端没有返回完整的加入响应（可能需要升级）', { code: 'join_request_bad_response' });
-    }
-
-    const deadline = Date.now() + Math.min(120_000, Math.max(10_000, Number(options.timeoutMs) || 90_000));
-    while (Date.now() < deadline) {
-      await new Promise((resolve) => setTimeout(resolve, 1200));
-      const poll = await fetch(
-        `${endpoint}/peer/join-request/${encodeURIComponent(created.requestId)}?deviceId=${encodeURIComponent(device.id)}`,
-        { signal: AbortSignal.timeout(10_000) },
-      ).then(async (res) => ({ ok: res.ok, status: res.status, data: await res.json().catch(() => ({})) }));
-      if (!poll.ok) {
-        throw new N0tsError(poll.data?.error?.message || `请求已失效（HTTP ${poll.status}）`, {
-          code: poll.data?.error?.code || 'join_request_failed',
-          status: poll.status,
-        });
-      }
-      if (poll.data.status === 'rejected') {
-        throw new N0tsError('对方拒绝了加入请求', { code: 'join_request_rejected', status: 403 });
-      }
-      if (poll.data.status !== 'approved') continue;
-
-      const payload = JoinRequestStore.openPayload({
-        payload: poll.data.payload,
-        privateKey: provisional.deviceKey.privateKey,
-        serverPublicKey: created.server.publicKey,
-        harnessName: created.server.name,
-      });
-      provisional.harnessId = payload.harnessId;
-      provisional.key = payload.key;
-      provisional.keyEpoch = Number(payload.keyEpoch) >= 1 ? Number(payload.keyEpoch) : 1;
-      provisional.createdAt = payload.createdAt || provisional.createdAt;
-      this.settings = provisional;
-      await this.activate({ bootstrapEndpoint: endpoint, save: true });
-      this.logger.info('已通过附近请求加入 Harness', { server: created.server.name, harnessId: payload.harnessId });
-      return this.snapshot();
-    }
-    throw new N0tsError('等了 90 秒还没有人允许；请在对方设备的「设备」页点允许，或改用配对码', {
-      code: 'join_request_timeout',
-      status: 408,
-    });
-  }
-
-  /** 加入服务器（地址 + 密码）。 */
   async joinServer(options) {
     if (this.initialized) throw conflict('这台设备已经属于一个 Harness');
     const serverUrl = String(options.serverUrl || '').trim().replace(/\/+$/, '');
-    if (!serverUrl) throw badRequest('请填写服务器地址');
-    if (!options.password) throw badRequest('请填写密码');
+    if (!serverUrl) throw badRequest('请填写集群地址');
+    if (!options.password) throw badRequest('请填写加入密码');
 
     const provisional = createLocalSettings({ mode: 'client', port: this.port, deviceName: options.deviceName });
     provisional.workdir = this.paths.home;
@@ -403,15 +311,28 @@ export class HarnessCore {  /**
       },
     });
 
+    const mode = payload.mode === 'peer' ? 'peer' : 'client';
+    provisional.mode = mode;
     provisional.harnessId = payload.harnessId;
     provisional.key = payload.harnessKey;
     provisional.keyEpoch = Number(payload.keyEpoch) >= 1 ? Number(payload.keyEpoch) : 1;
     provisional.createdAt = payload.createdAt || provisional.createdAt;
-    provisional.serverUrl = payload.serverUrl;
-    provisional.serverToken = payload.token;
-    provisional.serverName = payload.serverName || '';
-    provisional.serverId = payload.serverId || '';
     provisional.endpoint = localEndpoint(provisional, this.port);
+    if (mode === 'client') {
+      provisional.serverUrl = payload.serverUrl;
+      provisional.serverToken = payload.token;
+      provisional.serverName = payload.serverName || '';
+      provisional.serverId = payload.serverId || '';
+      provisional.joinSalt = '';
+      provisional.joinKey = '';
+    } else {
+      provisional.serverUrl = '';
+      provisional.serverToken = '';
+      provisional.serverName = '';
+      provisional.serverId = '';
+      provisional.joinSalt = payload.joinSalt || '';
+      provisional.joinKey = payload.joinKey || '';
+    }
     this.settings = provisional;
 
     // 拉取失败会抛错，此时还没有写 harness.json。
@@ -475,17 +396,20 @@ export class HarnessCore {  /**
       accepted += Number(response?.accepted) || 0;
     }
 
+    const mode = payload.mode === 'peer' ? 'peer' : 'client';
     const next = {
       ...this.settings,
-      mode: 'client',
+      mode,
       harnessId: payload.harnessId,
       key: payload.harnessKey,
       keyEpoch: Number(payload.keyEpoch) >= 1 ? Number(payload.keyEpoch) : 1,
       createdAt: payload.createdAt || this.settings.createdAt,
-      serverUrl: payload.serverUrl,
-      serverToken: payload.token,
-      serverName: payload.serverName || '',
-      serverId: payload.serverId || '',
+      serverUrl: mode === 'client' ? payload.serverUrl : '',
+      serverToken: mode === 'client' ? payload.token : '',
+      serverName: mode === 'client' ? payload.serverName || '' : '',
+      serverId: mode === 'client' ? payload.serverId || '' : '',
+      joinSalt: mode === 'peer' ? payload.joinSalt || '' : '',
+      joinKey: mode === 'peer' ? payload.joinKey || '' : '',
     };
     saveLocalSettings(next, { home: this.home });
     return {
@@ -493,17 +417,22 @@ export class HarnessCore {  /**
       mergedEntries: entries.length,
       pushedOps: ops.length,
       accepted,
-      server: { url: payload.serverUrl, name: payload.serverName || '', id: payload.serverId || '' },
+      mode,
+      server: mode === 'client'
+        ? { url: payload.serverUrl, name: payload.serverName || '', id: payload.serverId || '' }
+        : { url: serverUrl, name: payload.serverName || '', id: payload.serverId || '' },
       restartRequired: true,
     };
   }
 
-  /** 服务器模式：设置/重置加入密码（不落明文，只存 scrypt 结果）。 */
-  setServerPassword(password, options = {}) {    if (!this.settings) throw new N0tsError('还没有 Harness', { code: 'not_initialized' });
+  /** 设置/重置集群加入密码（不落明文，只存 scrypt 结果）。 */
+  setJoinPassword(password, options = {}) {
+    if (!this.settings) throw new N0tsError('还没有 Harness', { code: 'not_initialized' });
     if (!password) throw badRequest('密码不能为空');
     if (!this.settings.joinSalt) {
       Object.assign(this.settings, generateServerCredentials(password));
       saveLocalSettings(this.settings, { home: this.home });
+      this.publishJoinPassword();
       return { changed: true };
     }
     const derived = deriveJoinKey(password, this.settings.joinSalt);
@@ -511,14 +440,44 @@ export class HarnessCore {  /**
     const same = current.length === derived.length && derived.equals(current);
     if (same) return { changed: false };
     if (!options.reset) {
-      throw new N0tsError('服务器密码已设置；如果要换密码，请加 --reset-password', {
-        code: 'server_password_mismatch',
+      throw new N0tsError('加入密码已设置；如果要换密码，请明确选择重置', {
+        code: 'join_password_mismatch',
         status: 400,
       });
     }
     Object.assign(this.settings, generateServerCredentials(password));
     saveLocalSettings(this.settings, { home: this.home });
+    this.publishJoinPassword();
     return { changed: true };
+  }
+
+  /** 局域网 peer 的密码校验值也要同步，否则改密后其它设备仍认旧密码。 */
+  publishJoinPassword() {
+    if (this.mode !== 'peer' || !this.state) return;
+    if (!this.settings.joinSalt || !this.settings.joinKey) return;
+    this.state.set('config/joinPassword', {
+      salt: this.settings.joinSalt,
+      key: this.settings.joinKey,
+      updatedAt: new Date().toISOString(),
+    });
+    this.kick();
+  }
+
+  /** 从共享状态接收其它设备改过的加入密码。 */
+  syncJoinPasswordFromState() {
+    if (this.mode !== 'peer' || !this.state) return false;
+    const config = this.state.get('config/joinPassword', null);
+    if (!config?.salt || !config?.key) return false;
+    if (config.salt === this.settings.joinSalt && config.key === this.settings.joinKey) return false;
+    this.settings.joinSalt = String(config.salt);
+    this.settings.joinKey = String(config.key);
+    saveLocalSettings(this.settings, { home: this.home });
+    return true;
+  }
+
+  /** 兼容旧调用：服务器密码就是集群加入密码。 */
+  setServerPassword(password, options = {}) {
+    return this.setJoinPassword(password, options);
   }
 
   /**
@@ -555,8 +514,14 @@ export class HarnessCore {  /**
       this.state.updateProfile({ name: String(options.name).slice(0, 40), createdAt: settings.createdAt });
     }
     this.state.ensure();
-    // 附近设备「请求加入」：先挂起，等本机用户确认后再下发密钥。
-    this.joinRequests = new JoinRequestStore();
+    if (this.mode === 'peer') {
+      if (this.syncJoinPasswordFromState()) {
+        this.logger.info('已从集群同步加入密码');
+      } else if (this.settings.joinSalt && this.settings.joinKey) {
+        this.publishJoinPassword();
+      }
+      this.events.on('state.updated', () => this.syncJoinPasswordFromState());
+    }
 
     // 设备本地执行能力（读写文件、命令），供本机工具和 /api/device/exec 使用。
     this.deviceTools = createDeviceTools({ core: this });
@@ -633,8 +598,6 @@ export class HarnessCore {  /**
       blobs: this.blobs,
       codeStore: this.codeStore,
       nonces: this.nonces,
-      joinRequests: this.joinRequests,
-      onJoinRequest: (request) => this.events.emit('join.request', request),
       linkServer: this.linkServer,
       localFetch: (path, method, body) => this.localFetch(path, method, body),
       onRekeyApplied: (applied) => {
@@ -645,6 +608,13 @@ export class HarnessCore {  /**
     });
 
     const mode = settings.mode || 'peer';
+    if (mode !== 'server') {
+      this.joinService = new JoinService({
+        settings,
+        state: this.state,
+        logger: this.logger.child('join'),
+      });
+    }
     this.peers = new PeerManager({
       settings,
       state: this.state,
@@ -1258,6 +1228,7 @@ export class HarnessCore {  /**
         createdAt: profile.createdAt,
         persona: this.state.persona(),
         keyEpoch: Number(this.settings.keyEpoch) || 1,
+        joinEnabled: Boolean(this.settings.joinSalt && this.settings.joinKey),
       },
       identity: this.state.identity(),
       proactive: this.state.proactive(),

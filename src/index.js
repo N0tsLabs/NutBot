@@ -28,5 +28,4 @@ export {
   primaryAddress,
 } from './core/config.js';
 export { ChatOutbox } from './harness/outbox.js';
-export { JoinRequestStore } from './harness/join-request.js';
 export { buildRekey, applyRekeyPackage, recoverKeyFrom } from './harness/rekey.js';

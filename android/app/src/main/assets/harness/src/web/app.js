@@ -306,7 +306,6 @@ const state = {
   devices: [],
   tasks: [],
   skills: [],
-  joinRequests: [],
   tasksLoading: false,
   memoryQuery: '',
   modelQuery: '',
@@ -783,22 +782,12 @@ function showApp() {
 }
 
 async function refreshAll() {
-  await Promise.allSettled([refreshDevices(), refreshTasks(), refreshSkills(), refreshOnlineDevices(), refreshOutbox(), refreshJoinRequests()]);
+  await Promise.allSettled([refreshDevices(), refreshTasks(), refreshSkills(), refreshOnlineDevices(), refreshOutbox()]);
   renderChrome();
   clearInterval(state.onlineTimer);
   state.onlineTimer = setInterval(refreshOnlineDevices, 20_000);
   clearInterval(state.outboxTimer);
   state.outboxTimer = setInterval(refreshOutbox, 15_000);
-}
-
-/** 附近设备发来的「请求加入」，等本机用户允许。 */
-async function refreshJoinRequests() {
-  try {
-    const data = await api('/api/join-requests');
-    state.joinRequests = data.requests || [];
-  } catch {
-    /* 旧版本/客户端模式没有这个接口 */
-  }
 }
 
 /** 客户端模式下，服务器离线时排队的消息数。 */
@@ -935,12 +924,6 @@ function connectEvents() {
   });
   source.addEventListener('schedule.updated', () => {
     if (state.route === 'automation') render({ silent: true });
-  });
-  source.addEventListener('join.request', () => {
-    refreshJoinRequests().then(() => {
-      if (state.route === 'devices') render({ silent: true });
-      toast('有设备请求加入，去「设备」页确认');
-    }).catch(() => {});
   });
   source.addEventListener('chat.event', (event) => {
     const payload = JSON.parse(event.data);
@@ -3401,8 +3384,8 @@ const views = {
       h(
         'div',
         { class: 'toolbar' },
-        h('button', { class: 'primary', onclick: openPair }, '＋ 配对一台新电脑'),
-        h('span', { class: 'muted small' }, '配对后两台电脑共用同一个人格、配置和记忆。'),
+        h('button', { class: 'primary', onclick: openJoinPassword }, '＋ 设置加入密码'),
+        h('span', { class: 'muted small' }, '新电脑在同一局域网会自动发现这台设备，输入地址 + 密码即可加入。'),
       ),
       h(
         'div',
@@ -3441,55 +3424,27 @@ const views = {
           }, '轮换密钥'),
         ),
       ),
-      (state.joinRequests || []).some((request) => request.status === 'pending')
-        ? h(
+      h(
+        'div',
+        { class: 'card', style: 'margin-bottom:14px' },
+        h(
+          'div',
+          { class: 'row', style: 'justify-content:space-between;align-items:flex-start' },
+          h(
             'div',
-            { class: 'card', style: 'margin-bottom:14px' },
-            h('strong', {}, '请求加入的设备'),
-            h('div', { class: 'muted small', style: 'margin:4px 0 10px' }, '同一局域网的新设备想加入这个 Harness。确认设备名后再允许；允许后它会拿到全部共享状态。'),
-            ...(state.joinRequests || []).filter((request) => request.status === 'pending').map((request) =>
-              h(
-                'div',
-                { class: 'row', style: 'justify-content:space-between;gap:10px;margin-top:8px;align-items:center' },
-                h('div', {},
-                  h('strong', {}, request.device?.name || request.device?.id || '未知设备'),
-                  h('div', { class: 'muted small' }, `${request.device?.platform || 'unknown'} · ${request.ip || request.device?.endpoint || ''}`),
-                ),
-                h(
-                  'div',
-                  { class: 'row', style: 'gap:8px' },
-                  h('button', {
-                    class: 'sm primary',
-                    onclick: async () => {
-                      try {
-                        await api(`/api/join-requests/${encodeURIComponent(request.id)}/approve`, { method: 'POST', body: {} });
-                        toast(`已允许「${request.device?.name || '设备'}」加入`);
-                        await refreshJoinRequests();
-                        await refreshDevices();
-                        render();
-                      } catch (err) {
-                        toast(err.message, true);
-                      }
-                    },
-                  }, '允许'),
-                  h('button', {
-                    class: 'sm',
-                    onclick: async () => {
-                      try {
-                        await api(`/api/join-requests/${encodeURIComponent(request.id)}/reject`, { method: 'POST', body: {} });
-                        toast('已拒绝');
-                        await refreshJoinRequests();
-                        render();
-                      } catch (err) {
-                        toast(err.message, true);
-                      }
-                    },
-                  }, '拒绝'),
-                ),
-              ),
-            ),
-          )
-        : null,
+            {},
+            h('strong', {}, '集群加入密码'),
+            h('div', { class: 'muted small', style: 'margin-top:4px' },
+              state.bootstrap?.harness?.joinEnabled
+                ? '已开启。新电脑在同一局域网会自动发现这台设备，输入地址 + 加入密码即可加入。'
+                : '还没设置。设置后，局域网设备可以凭地址 + 密码加入，不再需要配对码。'),
+          ),
+          h('button', {
+            class: 'sm',
+            onclick: openJoinPassword,
+          }, state.bootstrap?.harness?.joinEnabled ? '修改密码' : '设置密码'),
+        ),
+      ),
       h(
         'div',
         { class: 'grid cards' },
@@ -4396,8 +4351,8 @@ const views = {
           desktop ? h('label', { class: 'row small' }, autoLaunch, '开机自动启动') : null,
           h('button', { class: 'sm ghost', onclick: () => desktop?.openPath(config.local.home) }, '打开数据目录'),
           config.local.mode !== 'client'
-            ? h('button', { class: 'sm ghost', onclick: () => openPair() }, '生成配对信息')
-            : h('span', { class: 'muted small' }, '客户端模式下由服务器统一配对/加入'),
+            ? h('button', { class: 'sm ghost', onclick: () => openJoinPassword() }, '设置加入密码')
+            : h('span', { class: 'muted small' }, '客户端模式下由服务器管理加入密码'),
         ),
       ),
       h('div', { class: 'hint-box' }, 'harness.json 里的共享密钥是这个 Harness 的钥匙，不要提交到 Git、不要发给别人。'),
@@ -4874,34 +4829,41 @@ function openCustomProvider() {
   name.focus();
 }
 
-function openPair() {
-  const codeBox = h('div', { class: 'mono', style: 'font-size:24px;letter-spacing:0.16em;padding:8px 0' }, '生成中…');
-  const payloadBox = h('div', { class: 'code-inline', style: 'display:block;padding:10px;word-break:break-all;white-space:pre-wrap' }, '…');
-  const endpointBox = h('div', { class: 'muted small mono' }, '…');
-
+function openJoinPassword() {
+  const enabled = Boolean(state.bootstrap?.harness?.joinEnabled);
+  const input = h('input', { type: 'password', placeholder: enabled ? '新的加入密码' : '设置加入密码', autocomplete: 'new-password' });
+  const submit = async () => {
+    const password = input.value;
+    if (!password) return toast('密码不能为空', true);
+    try {
+      await api('/api/security/join-password', { method: 'POST', body: { password, reset: enabled } });
+      if (state.bootstrap?.harness) state.bootstrap.harness.joinEnabled = true;
+      closeModal();
+      toast(enabled ? '加入密码已修改' : '加入密码已设置');
+      render({ silent: true });
+    } catch (err) {
+      toast(err.message, true);
+    }
+  };
+  input.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter') submit();
+  });
   openModal(h('div', {},
-    h('div', { class: 'modal-head' }, h('h3', {}, '配对一台新电脑')),
+    h('div', { class: 'modal-head' }, h('h3', {}, enabled ? '修改加入密码' : '设置加入密码')),
     h('div', { class: 'modal-body' },
-      h('p', { class: 'muted', style: 'margin:0' }, '在那台电脑上安装坚果助手，选择「加入已有 Harness」，粘贴下面的配对信息。10 分钟内有效，只能使用一次。'),
-      codeBox,
-      h('div', { class: 'field' }, h('span', {}, '配对信息（点按钮复制）'), payloadBox),
-      h('div', { class: 'field' }, h('span', {}, '局域网地址'), endpointBox),
-      h('div', { class: 'row' }, h('button', { class: 'primary', onclick: () => copy(payloadBox.textContent).then(() => toast('已复制')) }, '复制配对信息')),
-      h('div', { class: 'hint-box' }, '两台电脑需要在同一个局域网，或者通过 Tailscale 等组网互通。配对只交换加密后的 Harness 密钥，不经过任何第三方服务器。'),
+      h('p', { class: 'muted', style: 'margin:0' },
+        enabled
+          ? '修改后，之后加入的设备需要使用新密码；已经加入的设备不受影响。'
+          : '设置后，同一局域网的新设备会自动发现这台电脑；选择后输入这个密码即可加入同一个 Harness。'),
+      h('div', { class: 'field' }, h('span', {}, '加入密码'), input),
+      h('div', { class: 'hint-box' }, '密码只保存 scrypt 派生值，不保存明文。服务器模式也可以直接用 `--password` 设置。'),
     ),
-    h('div', { class: 'modal-foot' }, h('button', { class: 'ghost', onclick: closeModal }, '关闭')),
+    h('div', { class: 'modal-foot' },
+      h('button', { class: 'ghost', onclick: closeModal }, '取消'),
+      h('button', { class: 'primary', onclick: submit }, enabled ? '保存新密码' : '设置密码'),
+    ),
   ));
-
-  api('/api/pair/start', { method: 'POST' })
-    .then((data) => {
-      codeBox.textContent = data.code;
-      payloadBox.textContent = data.payload;
-      endpointBox.textContent = data.endpoint;
-    })
-    .catch((err) => {
-      codeBox.textContent = '生成失败';
-      payloadBox.textContent = err.message;
-    });
+  setTimeout(() => input.focus(), 30);
 }
 
 const PERSONA_PRESETS = {
@@ -5203,8 +5165,8 @@ const wizard = {
     proactive: true,
     deviceName: '',
     model: { providerId: '', providerName: '', apiKey: '', model: '', baseURL: '', kind: 'openai', custom: false },
-    join: { endpoint: '', code: '', pairing: '' },
-    server: { url: '', password: '' },
+    join: { endpoint: '', password: '' },
+    joinPassword: '',
   },
 };
 
@@ -5212,6 +5174,7 @@ const WIZARD_STEPS = {
   create: [
     ['name', '先给它起个名字', '以后它会用这个名字介绍自己。'],
     ['nickname', '它该怎么称呼你？', '这个昵称会随 Harness 同步到所有设备。'],
+    ['join-password', '设置集群密码', '其他电脑在同一局域网会自动发现，输入地址 + 这个密码就能加入。'],
     ['persona', '你希望它是什么性格？', '之后可以随时在设置里修改。'],
     ['proactive', '要不要让它主动找你？', '默认开启，会遵守静默时段和每日上限。'],
     ['model', '接入一个模型', '选供应商、填 API Key；也可以先跳过。'],
@@ -5219,13 +5182,8 @@ const WIZARD_STEPS = {
   ],
   join: [
     ['discover', '找到另一台电脑', '同一局域网会自动发现；也可以手动填地址。'],
-    ['code', '输入配对码', '在另一台电脑的「设备 → 配对一台新电脑」里生成。'],
+    ['password', '输入加入密码', '在另一台电脑的「设备」页设置；地址 + 密码就能加入。'],
     ['confirm', '准备加入', '确认后拉取人格、记忆与配置。'],
-  ],
-  server: [
-    ['address', '服务器地址', '例如 http://1.2.3.4:17890 或 https://bot.example.com'],
-    ['password', '服务器密码', '服务器第一次启动时设置的那个。'],
-    ['confirm', '准备连接', '确认后从服务器拉取整个 Harness。'],
   ],
 };
 
@@ -5299,8 +5257,7 @@ function modeStep() {
     ),
     h('div', { class: 'wizard-choice' },
       choice('✦', '创建新 Harness', '第一次使用，设置名字、性格和模型。', 'create'),
-      choice('⇄', '配对加入', '另一台电脑已在用，自动发现并配对。', 'join'),
-      choice('☁', '连接服务器', '填地址和密码，接入设备集群。', 'server'),
+      choice('⇄', '加入已有集群', '自动发现局域网设备，或填地址；输入加入密码即可。', 'join'),
     ),
     h('p', { class: 'muted small' }, '加入之后，人格、配置、记忆、技能、定时任务在每台电脑上都是同一份。'),
   );
@@ -5317,6 +5274,15 @@ function wizardBody(id) {
     const input = h('input', { value: wizard.data.userName, placeholder: '它该怎么称呼你', oninput: (event) => { wizard.data.userName = event.target.value; } });
     setTimeout(() => input.focus(), 30);
     return [h('div', { class: 'field' }, h('span', {}, '你的昵称'), input), h('div', { class: 'hint-box' }, '之后可以在设置里改；所有设备看到的是同一个称呼。')];
+  }
+
+  if (id === 'join-password') {
+    const input = h('input', { type: 'password', value: wizard.data.joinPassword, placeholder: '设置一个加入密码（可稍后设置）', oninput: (event) => { wizard.data.joinPassword = event.target.value; } });
+    setTimeout(() => input.focus(), 30);
+    return [
+      h('div', { class: 'field' }, h('span', {}, '集群加入密码'), input),
+      h('div', { class: 'hint-box' }, '其他电脑加入时只需地址 + 这个密码。留空也可以，之后在「设备」页设置。'),
+    ];
   }
 
   if (id === 'persona') {
@@ -5348,38 +5314,20 @@ function wizardBody(id) {
         h('span', {}, '附近的设备（自动发现）'),
         h('div', { id: 'wizard-nearby', class: 'nearby-list' }, h('div', { class: 'muted small' }, '正在搜索同一局域网的设备…')),
       ),
-      h('div', { class: 'field' },
-        h('span', {}, '或者手动填写地址'),
-        h('div', { class: 'row', style: 'gap:8px' }, endpoint,
-          h('button', { class: 'ghost', title: '仅局域网主设备支持；服务器请用「连接服务器」+密码', onclick: () => requestNearbyJoin(wizard.data.join.endpoint) }, '请求加入'),
-        ),
-      ),
-      h('div', { class: 'hint-box' }, '局域网主设备可以直接「请求加入」，对方会在「设备」页点允许；服务器没有交互界面，请返回上一步选「连接服务器」，用地址 + 密码加入。'),
+      h('div', { class: 'field' }, h('span', {}, '或者手动填写地址'), endpoint),
+      h('div', { class: 'hint-box' }, '选择或填写地址后，下一步输入对方设置的「加入密码」。服务器和局域网设备都用同一套流程。'),
     ];
-  }
-
-  if (id === 'code') {
-    const code = h('input', { value: wizard.data.join.code, placeholder: '例如 K7M2-9QXA', oninput: (event) => { wizard.data.join.code = event.target.value; } });
-    const device = h('input', { value: wizard.data.deviceName, placeholder: '这台电脑的名字（可选）', oninput: (event) => { wizard.data.deviceName = event.target.value; } });
-    const pairing = h('textarea', { rows: '2', placeholder: '（可选）粘贴完整配对信息，会自动覆盖地址和配对码', oninput: (event) => { wizard.data.join.pairing = event.target.value; } });
-    setTimeout(() => code.focus(), 30);
-    return [
-      h('div', { class: 'field' }, h('span', {}, `目标设备：${wizard.data.join.endpoint || '未选择'}`), code),
-      h('div', { class: 'field' }, h('span', {}, '这台电脑的名字'), device),
-      h('div', { class: 'field' }, h('span', {}, '或者粘贴配对信息'), pairing),
-    ];
-  }
-
-  if (id === 'address') {
-    const input = h('input', { value: wizard.data.server.url, placeholder: 'http://1.2.3.4:17890', oninput: (event) => { wizard.data.server.url = event.target.value; } });
-    setTimeout(() => input.focus(), 30);
-    return [h('div', { class: 'field' }, h('span', {}, '服务器地址'), input)];
   }
 
   if (id === 'password') {
-    const input = h('input', { type: 'password', value: wizard.data.server.password, placeholder: '服务器密码', oninput: (event) => { wizard.data.server.password = event.target.value; } });
+    const input = h('input', { type: 'password', value: wizard.data.join.password, placeholder: '加入密码', oninput: (event) => { wizard.data.join.password = event.target.value; } });
+    const device = h('input', { value: wizard.data.deviceName, placeholder: '这台电脑的名字（可选）', oninput: (event) => { wizard.data.deviceName = event.target.value; } });
     setTimeout(() => input.focus(), 30);
-    return [h('div', { class: 'field' }, h('span', {}, '密码'), input), h('div', { class: 'hint-box' }, '密码只用于加入握手，不会明文保存或传输。')];
+    return [
+      h('div', { class: 'field' }, h('span', {}, `目标设备：${wizard.data.join.endpoint || '未选择'}`), input),
+      h('div', { class: 'field' }, h('span', {}, '这台电脑的名字'), device),
+      h('div', { class: 'hint-box' }, '密码只用于加入握手，不会明文保存或传输；加入成功后共享密钥通过加密通道下发。'),
+    ];
   }
 
   return [confirmStep()];
@@ -5517,35 +5465,15 @@ function modelStep() {
 function confirmStep() {
   const preset = PERSONA_PRESETS[wizard.data.persona] || PERSONA_PRESETS.concise;
   const model = wizard.data.model;
-  const rows = [['方式', wizard.mode === 'create' ? '创建新 Harness' : wizard.mode === 'join' ? '配对加入' : '连接服务器']];
+  const rows = [['方式', wizard.mode === 'create' ? '创建新 Harness' : '加入已有集群']];
   if (wizard.mode === 'create') {
     rows.push(['助手', wizard.data.name || '坚果'], ['称呼', wizard.data.userName || '未填写'], ['性格', preset.label], ['主动交互', wizard.data.proactive === false ? '关闭' : '开启']);
     rows.push(['模型', model.apiKey && model.model ? `${model.providerName || model.providerId} / ${model.model}` : '稍后配置']);
-  } else if (wizard.mode === 'join') {
-    rows.push(['设备', wizard.data.join.endpoint || '未选择'], ['配对码', wizard.data.join.code ? '已填写' : '使用配对信息']);
+    rows.push(['加入密码', wizard.data.joinPassword ? '已设置' : '稍后设置']);
   } else {
-    rows.push(['服务器', wizard.data.server.url]);
+    rows.push(['设备', wizard.data.join.endpoint || '未选择'], ['加入密码', wizard.data.join.password ? '已填写' : '未填写']);
   }
   return h('div', { class: 'wizard-summary' }, rows.map(([label, value]) => h('div', {}, h('span', {}, label), h('span', {}, value))));
-}
-
-/** 附近设备免配对码加入：发出请求后等对方点允许。 */
-async function requestNearbyJoin(endpoint) {
-  const target = String(endpoint || '').trim();
-  if (!/^https?:\/\//i.test(target)) return toast('先选择附近的设备，或填写地址', true);
-  toast('已发出请求，请在另一台电脑的「设备」页点允许');
-  try {
-    const result = await apiPublic('/api/pair/nearby', {
-      method: 'POST',
-      body: { endpoint: target, deviceName: wizard.data.deviceName.trim() },
-    });
-    clearInterval(wizard.timer);
-    storeToken(result.uiToken);
-    toast('已加入');
-    await boot();
-  } catch (err) {
-    toast(err.message, true);
-  }
 }
 
 async function startDiscoverPolling() {
@@ -5557,44 +5485,26 @@ async function startDiscoverPolling() {
       const data = await apiPublic('/api/bootstrap');
       const list = (data.nearby || []).filter((device) => device.mode !== 'client');
       if (!list.length) {
-        target.replaceChildren(h('div', { class: 'muted small' }, '没有发现设备。确认另一台已打开、在同一局域网，并允许了防火墙。'));
+        target.replaceChildren(h('div', { class: 'muted small' }, '没有发现设备。确认另一台已打开、在同一局域网，并允许了防火墙；也可以手动填写地址。'));
         return;
       }
       target.replaceChildren(
-        ...list.map((device) => {
-          const isServer = device.mode === 'server';
-          const actions = isServer
-            ? [h('button', {
-                class: 'sm primary',
-                onclick: () => {
-                  wizard.mode = 'server';
-                  wizard.step = 0;
-                  wizard.data.server.url = device.endpoint;
-                  renderWizard();
-                },
-              }, '连接服务器')]
-            : [
-                h('button', {
-                  class: 'sm',
-                  onclick: () => {
-                    wizard.data.join.endpoint = device.endpoint;
-                    wizard.step += 1;
-                    renderWizard();
-                  },
-                }, '选择'),
-                h('button', {
-                  class: 'sm primary',
-                  onclick: () => requestNearbyJoin(device.endpoint),
-                }, '请求加入'),
-              ];
-          return h('div', { class: 'nearby-item' },
+        ...list.map((device) =>
+          h('div', { class: 'nearby-item' },
             h('div', { style: 'flex:1;min-width:0' },
               h('strong', {}, device.name),
-              h('div', { class: 'muted small' }, `${device.platform} · ${device.endpoint}${isServer ? ' · 服务器' : ''}`),
+              h('div', { class: 'muted small' }, `${device.platform} · ${device.endpoint}${device.mode === 'server' ? ' · 服务器' : ''}`),
             ),
-            ...actions,
-          );
-        }),
+            h('button', {
+              class: 'sm primary',
+              onclick: () => {
+                wizard.data.join.endpoint = device.endpoint;
+                wizard.step += 1;
+                renderWizard();
+              },
+            }, '加入'),
+          ),
+        ),
       );
     } catch {
       /* 忽略轮询错误 */
@@ -5621,10 +5531,8 @@ function wizardNext(skip = false) {
 
 function validateWizardStep(id) {
   if (id === 'name' && !wizard.data.name.trim()) return '给助手起个名字';
-  if (id === 'discover' && !wizard.data.join.endpoint.trim() && !wizard.data.join.pairing.trim()) return '选择附近的设备，或填写地址';
-  if (id === 'code' && !wizard.data.join.code.trim() && !wizard.data.join.pairing.trim()) return '填写配对码或配对信息';
-  if (id === 'address' && !/^https?:\/\//i.test(wizard.data.server.url.trim())) return '地址需要以 http:// 或 https:// 开头';
-  if (id === 'password' && !wizard.data.server.password) return '填写服务器密码';
+  if (id === 'discover' && !wizard.data.join.endpoint.trim()) return '选择附近的设备，或填写地址';
+  if (id === 'password' && !wizard.data.join.password) return '填写加入密码';
   if (id === 'model' && wizard.data.model.apiKey && !wizard.data.model.model) return '选择一个模型，或清空 Key 跳过';
   if (id === 'model' && !wizard.customMode && !wizard.selectedProvider) return '先选择一个供应商，或点「稍后配置」';
   return '';
@@ -5646,6 +5554,7 @@ async function finishWizard() {
           deviceName: wizard.data.deviceName.trim(),
           persona: { tone: preset.tone, boundaries: preset.boundaries },
           proactive: { enabled: wizard.data.proactive !== false },
+          joinPassword: wizard.data.joinPassword || undefined,
           model: model.apiKey && model.model
             ? {
                 providerId: model.providerId,
@@ -5660,20 +5569,14 @@ async function finishWizard() {
             : undefined,
         },
       });
-    } else if (wizard.mode === 'join') {
-      result = await apiPublic('/api/pair/join', {
+    } else {
+      result = await apiPublic('/api/join', {
         method: 'POST',
         body: {
-          pairing: wizard.data.join.pairing.trim(),
-          endpoint: wizard.data.join.endpoint.trim(),
-          code: wizard.data.join.code.trim(),
+          serverUrl: wizard.data.join.endpoint.trim(),
+          password: wizard.data.join.password,
           deviceName: wizard.data.deviceName.trim(),
         },
-      });
-    } else {
-      result = await apiPublic('/api/server/join', {
-        method: 'POST',
-        body: { serverUrl: wizard.data.server.url.trim(), password: wizard.data.server.password, deviceName: wizard.data.deviceName.trim() },
       });
     }
     clearInterval(wizard.timer);
@@ -5722,10 +5625,9 @@ window.n0tsDesktop?.onPairLink?.((link) => {
     const url = new URL(link);
     if (state.bootstrap?.initialized) return;
     wizard.data.join.endpoint = url.searchParams.get('endpoint') || '';
-    wizard.data.join.code = url.searchParams.get('code') || '';
-    wizard.data.join.pairing = '';
+    wizard.data.join.password = '';
     showWizard('join');
-    wizard.step = 1;
+    wizard.step = wizard.data.join.endpoint ? 1 : 0;
     renderWizard();
   } catch {
     /* ignore */

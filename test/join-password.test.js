@@ -1,0 +1,77 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { startHarness } from '../src/harness/server.js';
+import { createLogger } from '../src/core/logger.js';
+
+const silent = createLogger('test', { level: 'silent' });
+const base = (port) => `http://127.0.0.1:${port}`;
+
+test('局域网密码加入：peer 设备用地址 + 密码加入同一个 Harness', async (t) => {
+  const homes = {
+    a: mkdtempSync(join(tmpdir(), 'n0ts-pwjoin-a-')),
+    b: mkdtempSync(join(tmpdir(), 'n0ts-pwjoin-b-')),
+  };
+  const instances = [];
+  t.after(async () => {
+    for (const instance of instances) await instance.close().catch(() => {});
+    for (const home of Object.values(homes)) rmSync(home, { recursive: true, force: true });
+  });
+
+  const a = await startHarness({
+    home: homes.a,
+    port: 0,
+    host: '0.0.0.0',
+    logger: silent,
+    init: { name: '坚果', deviceName: '电脑A', joinPassword: 'lan-password-123' },
+  });
+  const b = await startHarness({ home: homes.b, port: 0, host: '0.0.0.0', logger: silent });
+  instances.push(a, b);
+
+  const wrong = await fetch(`${base(b.port)}/api/join`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ serverUrl: base(a.port), password: 'wrong-password', deviceName: '电脑B' }),
+  }).then((response) => response.json());
+  assert.equal(wrong.ok, false);
+  assert.equal(b.core.initialized, false);
+
+  const joined = await fetch(`${base(b.port)}/api/join`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ serverUrl: base(a.port), password: 'lan-password-123', deviceName: '电脑B' }),
+  }).then((response) => response.json());
+  assert.equal(joined.ok, true, JSON.stringify(joined));
+  assert.equal(joined.initialized, true);
+  assert.equal(b.core.mode, 'peer');
+  assert.equal(b.core.settings.harnessId, a.core.settings.harnessId);
+  assert.equal(b.core.settings.key, a.core.settings.key);
+  assert.equal(b.core.settings.keyEpoch, 1);
+  assert.equal(b.core.snapshot().harness.joinEnabled, true);
+
+  const device = a.core.state.device(b.core.deviceId);
+  assert.ok(device, 'A 的名册里应该有 B');
+  assert.equal(device.publicKey, b.core.settings.deviceKey.publicKey);
+});
+
+test('未设置加入密码时，局域网密码加入给出明确提示', async (t) => {
+  const homes = {
+    a: mkdtempSync(join(tmpdir(), 'n0ts-pwjoin-none-a-')),
+    b: mkdtempSync(join(tmpdir(), 'n0ts-pwjoin-none-b-')),
+  };
+  const instances = [];
+  t.after(async () => {
+    for (const instance of instances) await instance.close().catch(() => {});
+    for (const home of Object.values(homes)) rmSync(home, { recursive: true, force: true });
+  });
+  const a = await startHarness({ home: homes.a, port: 0, host: '0.0.0.0', logger: silent, init: { name: '坚果', deviceName: '电脑A' } });
+  const b = await startHarness({ home: homes.b, port: 0, host: '0.0.0.0', logger: silent });
+  instances.push(a, b);
+  await assert.rejects(
+    b.core.joinServer({ serverUrl: base(a.port), password: 'anything', deviceName: '电脑B' }),
+    (err) => err.code === 'server_join_disabled',
+  );
+  assert.equal(b.core.initialized, false);
+});

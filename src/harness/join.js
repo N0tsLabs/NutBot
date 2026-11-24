@@ -109,6 +109,10 @@ export function completeJoin(options) {
       harnessId: settings.harnessId,
       harnessKey: settings.key,
       keyEpoch: Number(settings.keyEpoch) >= 1 ? Number(settings.keyEpoch) : 1,
+      mode: settings.mode || 'server',
+      ...(settings.mode === 'peer'
+        ? { joinSalt: settings.joinSalt || '', joinKey: settings.joinKey || '' }
+        : {}),
       name: state.profile().name,
       createdAt: settings.createdAt,
     }),
@@ -139,7 +143,7 @@ export async function joinWithPassword(options) {
   const fetchImpl = options.fetchImpl || fetch;
 
   const info = await fetchJson(`${base}/join/info`, fetchImpl);
-  if (!info?.ok || !info.salt) throw new N0tsError('服务器未开启密码加入', { code: 'server_join_disabled' });
+  if (!info?.ok || !info.salt) throw new N0tsError('对方没有开启密码加入（请先在对方设备设置加入密码）', { code: 'server_join_disabled' });
 
   const challenge = await fetchJson(`${base}/join/challenge`, fetchImpl, {
     method: 'POST',
@@ -180,7 +184,7 @@ export async function joinWithPassword(options) {
     throw unauthorized('无法解密服务器返回的凭据', 'join_decrypt_failed');
   }
 
-  return { ...payload, token: response.token, serverUrl: base, serverName: info.name, serverId: info.serverId };
+  return { ...payload, token: response.token, serverUrl: base, serverName: info.name, serverId: info.serverId, mode: payload.mode || info.mode || 'server' };
 }
 
 async function fetchJson(url, fetchImpl, options = {}) {
