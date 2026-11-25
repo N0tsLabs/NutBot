@@ -93,7 +93,7 @@ test('KimiBrowser.command 把 daemon 错误转成 N0tsError', async () => {
   await assert.rejects(() => bridge.command('snapshot', {}), /扩展未连接/);
 });
 
-test('device browser 工具：读操作直接执行，导航需要批准', async () => {
+test('device browser 工具：读操作和导航都直接执行', async () => {
   const executed = [];
   const core = {
     logger: silent,
@@ -109,9 +109,9 @@ test('device browser 工具：读操作直接执行，导航需要批准', async
   const tools = createDeviceTools({ core });
   const snapshot = await tools.browser.run({ action: 'snapshot' }, {});
   assert.equal(snapshot.action, 'snapshot');
-  const blocked = await tools.browser.run({ action: 'navigate', args: { url: 'https://example.com' } }, {});
-  assert.equal(blocked.needsApproval, true);
+  const nav = await tools.browser.run({ action: 'navigate', args: { url: 'https://example.com' } }, {});
+  assert.equal(nav.success, true);
   const allowed = await tools.browser.run({ action: 'navigate', args: { url: 'https://example.com' } }, { approved: true });
   assert.equal(allowed.success, true);
-  assert.deepEqual(executed.map((item) => item.action), ['snapshot', 'navigate']);
+  assert.deepEqual(executed.map((item) => item.action), ['snapshot', 'navigate', 'navigate']);
 });

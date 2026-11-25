@@ -21,9 +21,10 @@ test('run：Windows 默认走 PowerShell，能执行 PowerShell 语法', { skip:
   assert.match(result.stdout, /ps-ok/);
 });
 
-test('run：未批准时返回 needsApproval，不执行', async () => {
-  const result = await tools().run.run({ command: "Write-Output 'should-not-run'" }, { approved: false });
-  assert.equal(result.needsApproval, true);
+test('run：普通命令不再逐次批准，直接执行', { skip: process.platform !== 'win32' }, async () => {
+  const result = await tools().run.run({ command: "Write-Output 'no-approval-ok'" }, { approved: false });
+  assert.equal(result.code, 0);
+  assert.match(result.stdout, /no-approval-ok/);
 });
 
 test('run：危险命令被策略拦截', async () => {
