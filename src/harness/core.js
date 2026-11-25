@@ -413,9 +413,14 @@ export class HarnessCore {  /**
    */
   async detachToPeer(options = {}) {
     if (!this.initialized) throw badRequest('这台设备还没有加入任何集群', 'not_initialized');
-    if (this.mode !== 'client') throw conflict('只有客户端模式可以切换为局域网匹配');
+    if (!['client', 'server'].includes(this.mode)) throw conflict('当前模式不能切换为局域网主机');
     const password = String(options.password || '');
-    const credentials = password ? generateServerCredentials(password) : { joinSalt: '', joinKey: '' };
+    const credentials = password
+      ? generateServerCredentials(password)
+      : {
+          joinSalt: this.settings.joinSalt || '',
+          joinKey: this.settings.joinKey || '',
+        };
     const next = {
       ...this.settings,
       mode: 'peer',

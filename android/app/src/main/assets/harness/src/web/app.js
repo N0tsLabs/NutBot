@@ -2664,31 +2664,15 @@ function backupCard() {
 /** 浏览器访问：地址和模式是否支持远端，都在这里说清楚，别等用户打开网页才看到 403。 */
 function mobileCard() {
   const mode = state.bootstrap?.mode || 'local';
-  const endpoint = (state.bootstrap?.endpoint || location.origin).replace(/\/+$/, '');
-
-  // 单机模式：远端网页是关的，直接说清楚 + 给出路，不要给一个点不开的链接。
-  if (mode !== 'server') {
-    return h('div', { class: 'card', style: 'display:grid;gap:10px' },
-      h('div', { class: 'row' },
-        h('span', { class: 'chip' }, mode === 'client' ? '客户端模式' : '单机模式'),
-        h('span', { class: 'muted small' }, '其他设备暂时打不开网页版'),
-      ),
-      h('div', { class: 'hint-box' },
-        mode === 'client'
-          ? '这台是客户端，网页版由服务器提供。请在另一台电脑上打开服务器的地址，或直接用手机 App。'
-          : '单机模式只允许本机窗口访问界面。要让手机或另一台电脑打开网页版，需要把其中一台切成「服务器模式」。',
-      ),
-      h('div', { class: 'row' },
-        h('button', { class: 'ghost sm', onclick: () => navigate('settings') }, '去设置看模式'),
-        h('span', { class: 'muted small' }, '手机用 NutBot App 不需要服务器，直连本机即可。'),
-      ),
-    );
-  }
-
-  const link = state.token ? `${endpoint}/#t=${state.token}` : endpoint;
+  const endpoint = (state.bootstrap?.server?.url || state.bootstrap?.endpoint || location.origin).replace(/\/+$/, '');
+  // 客户端用服务器地址；本机/服务器用当前地址 + 本机令牌，打开即登录。
+  const link = mode === 'client' ? endpoint : (state.token ? `${endpoint}/#t=${state.token}` : endpoint);
   return h('div', { class: 'card', style: 'display:grid;gap:10px' },
-    h('div', { class: 'muted small' }, '服务器模式：在手机或另一台电脑上打开这个地址，打开即登录：'),
-    h('div', { class: 'mono small', style: 'word-break:break-all;user-select:all' }, link),
+    h('div', { class: 'row' },
+      h('span', { class: 'chip' }, mode === 'server' ? '服务器模式' : mode === 'client' ? '已联机' : '局域网模式'),
+      h('span', { class: 'muted small' }, '网页版地址'),
+    ),
+    h('div', { class: 'mono small', style: 'word-break:break-all;user-select:all' }, endpoint),
     h('div', { class: 'row' },
       h('button', {
         class: 'primary sm',
@@ -2697,10 +2681,11 @@ function mobileCard() {
           toast(ok ? '已复制，发到手机打开即可' : '复制失败，请手动选中', !ok);
         },
       }, '复制链接'),
-      h('span', { class: 'spacer' }),
-      h('span', { class: 'muted small' }, '链接里含访问令牌，等于密码，别发群'),
+      h('a', { class: 'ghost sm', href: endpoint, target: '_blank', rel: 'noreferrer', style: 'text-decoration:none' }, '打开网页'),
     ),
-    h('div', { class: 'hint-box' }, 'Electron 装不到手机上；手机走的是浏览器（可「添加到主屏幕」当 App 用）。'),
+    h('div', { class: 'hint-box' }, mode === 'client'
+      ? '这是你加入的集群地址；网页版由它提供，同一网络或已部署的服务器都能打开。'
+      : '同一局域网里的手机/电脑可以直接打开这个地址；链接里含访问令牌，等于密码，别发群。'),
   );
 }
 
@@ -2960,8 +2945,16 @@ function browserCardView(browser, onRefresh, onStart) {
  * 渠道页内联扫码：默认路径。
  * 二维码过期会自动重新生成（最多 3 次），面板被切走就停止轮询。
  */
+function qrLoadingNode() {
+  return h('div', { class: 'qr-loading' },
+    h('div', { class: 'qr-skeleton' }),
+    h('div', { class: 'muted small' }, '正在生成二维码…'),
+  );
+}
+
 async function beginChannelScan(platform, box, attempt = 0) {
   const label = platform === 'qq' ? 'QQ 机器人' : '飞书应用';
+  if (box.isConnected) box.replaceChildren(qrLoadingNode());
   const showRetry = (message) => {
     box.replaceChildren(
       h('div', { class: 'muted small' }, message),
@@ -3304,7 +3297,6 @@ const views = {
       { id: 'feishu', name: '飞书', desc: '扫码自动创建应用，或手填凭据', scan: true },
       { id: 'wecom', name: '企业微信', desc: '自建应用：corpId / secret / agentId / token / aesKey' },
       { id: 'telegram', name: 'Telegram', desc: 'BotFather 的 token，出站长轮询' },
-      { id: 'wechat-kf', name: '微信客服', desc: '官方客服号接入：需要企业微信 + 公网回调（规划中）', planned: true },
       { id: 'webhook', name: '通用 webhook', desc: '给 LangBot / n8n 等网关用，HMAC 签名' },
     ];
     let selected = state.channelPlatform || 'qq';
@@ -3349,13 +3341,6 @@ const views = {
           },
         }, '删除') : null,
       );
-
-      if (item.planned) {
-        panelBox.replaceChildren(head, h('div', { class: 'hint-box' },
-          '微信客服走官方 API：企业微信后台创建客服账号 → 配置回调 URL / Token / EncodingAESKey → 客户扫客服二维码进入会话。',
-          h('div', { style: 'margin-top:8px' }, '需要一台公网可达的服务器；接入资格和回调配置完成后再启用。')));
-        return;
-      }
 
       const inputs = {};
       const rows = [];
@@ -3529,6 +3514,36 @@ const views = {
 
   async devices() {
     await refreshDevices();
+    if (state.bootstrap?.mode === 'server') {
+      return h('div', {},
+        h('div', { class: 'section-title' }, h('h2', {}, '当前模式'), h('span', { class: 'spacer' }),
+          h('button', {
+            class: 'sm',
+            onclick: async () => {
+              const ok = await confirmDialog({
+                title: '切换为局域网模式',
+                message: '这台设备将从服务器模式切换成局域网主机。',
+                detail: '现有客户端会断开，需要重新用地址 + 密码加入。切换后重启应用生效。',
+                confirmText: '切换',
+                danger: true,
+              });
+              if (!ok) return;
+              try {
+                await api('/api/server/detach', { method: 'POST', body: {} });
+                toast('已切换，重启应用后生效');
+              } catch (err) {
+                toast(err.message, true);
+              }
+            },
+          }, '切换为局域网模式'),
+        ),
+        h('div', { class: 'card', style: 'display:grid;gap:8px' },
+          h('strong', {}, '服务器模式'),
+          h('div', { class: 'muted small' }, '这台设备负责保存共享状态、网页版和跨设备任务。设备管理已从这台机器的界面收起。'),
+          h('div', { class: 'mono small' }, state.bootstrap?.endpoint || ''),
+        ),
+      );
+    }
     const self = state.bootstrap?.device;
     return h(
       'div',
@@ -3632,7 +3647,7 @@ const views = {
               : h(
                   'div',
                   { class: 'row', style: 'margin-top:12px' },
-                  h('button', { class: 'sm', onclick: () => editDevice(device) }, '编辑名称/地址'),
+                  h('button', { class: 'sm', onclick: () => editDevice(device) }, '重命名'),
                   h('button', {
                     class: 'sm danger',
                     onclick: async () => {
@@ -3658,8 +3673,6 @@ const views = {
           ),
         ),
       ),
-      h('div', { class: 'hint-box', style: 'margin-top:14px' }, `本机 ID：${self?.id || ''} · 地址：${state.bootstrap?.endpoint || ''}。如果设备换了 IP，点「编辑地址」改成新的局域网地址。`),
-
       h('div', { class: 'section-title' }, h('h2', {}, '浏览器访问')),
       mobileCard(),
     );
@@ -4153,6 +4166,12 @@ const views = {
         const platform = channelPlatform.value;
         if (!['feishu', 'qq'].includes(platform)) return toast('这个平台暂不支持扫码创建', true);
         const label = platform === 'qq' ? 'QQ 机器人' : '飞书应用';
+        const bodyBox = h('div', { class: 'modal-body', style: 'display:grid;gap:14px;justify-items:center' }, qrLoadingNode());
+        openModal(h('div', {},
+          h('div', { class: 'modal-head' }, h('div', {}, h('h3', {}, `扫码创建${label}`), h('div', { class: 'muted small' }, '扫码确认后自动写入凭据并接入'))),
+          bodyBox,
+          h('div', { class: 'modal-foot' }, h('button', { class: 'ghost', onclick: closeModal }, '取消')),
+        ));
         try {
           const started = await api(`/api/channels/${platform}/register`, { method: 'POST' });
           if (!started.ok || !started.url) throw new Error(started.error?.message || `${label}没有返回二维码`);
@@ -4161,15 +4180,11 @@ const views = {
             : null;
           const link = h('a', { href: started.url, target: '_blank', rel: 'noreferrer' }, `在${platform === 'qq' ? ' QQ' : '飞书'}里打开创建链接`);
           const statusText = h('div', { class: 'muted small' }, '等待扫码确认…');
-          openModal(h('div', {},
-            h('div', { class: 'modal-head' }, h('div', {}, h('h3', {}, `扫码创建${label}`), h('div', { class: 'muted small' }, '扫码确认后自动写入凭据并接入'))),
-            h('div', { class: 'modal-body', style: 'display:grid;gap:14px;justify-items:center' },
-              qr || h('div', { class: 'hint-box' }, '打开下面的链接完成创建'),
-              link,
-              statusText,
-            ),
-            h('div', { class: 'modal-foot' }, h('button', { class: 'ghost', onclick: closeModal }, '取消')),
-          ));
+          bodyBox.replaceChildren(
+            qr || h('div', { class: 'hint-box' }, '打开下面的链接完成创建'),
+            link,
+            statusText,
+          );
           const poll = setInterval(async () => {
             try {
               const result = await api(`/api/channels/${platform}/register/${started.id}`);
@@ -4190,6 +4205,7 @@ const views = {
             }
           }, 2000);
         } catch (err) {
+          bodyBox.replaceChildren(h('div', { class: 'hint-box' }, err.message));
           toast(err.message, true);
         }
       },
@@ -5148,13 +5164,12 @@ const PERSONA_PRESETS = {
 
 function editDevice(device) {
   const isSelf = Boolean(device.self);
-  const endpoint = h('input', { value: device.endpoint || '', placeholder: 'http://192.168.1.20:17890' });
   const name = h('input', { value: device.name });
   const submit = async () => {
     try {
       await api(`/api/devices/${device.id}`, {
         method: 'PATCH',
-        body: isSelf ? { name: name.value } : { name: name.value, endpoint: endpoint.value },
+        body: { name: name.value },
       });
       if (isSelf && state.bootstrap?.device) state.bootstrap.device.name = name.value;
       toast('已保存');
@@ -5167,13 +5182,10 @@ function editDevice(device) {
     }
   };
   openModal(h('div', {},
-    h('div', { class: 'modal-head' }, h('h3', {}, isSelf ? '给这台设备命名' : '编辑设备')),
+    h('div', { class: 'modal-head' }, h('h3', {}, '重命名设备')),
     h('div', { class: 'modal-body' },
       h('div', { class: 'field' }, h('span', {}, '名称'), name),
-      isSelf ? null : h('div', { class: 'field' }, h('span', {}, '地址'), endpoint),
-      h('div', { class: 'hint-box' }, isSelf
-        ? '这个名字会同步到所有设备，你可以直接对助理说「在 这个名字 上做…」。'
-        : '名称会同步到所有设备；地址只在设备换 IP 或端口时修改。'),
+      h('div', { class: 'hint-box' }, '名字会同步到所有设备；地址由设备自动上报，不需要手动改。'),
     ),
     h('div', { class: 'modal-foot' }, h('button', { class: 'ghost', onclick: closeModal }, '取消'), h('button', { class: 'primary', onclick: submit }, '保存')),
   ));
@@ -5545,7 +5557,7 @@ const WIZARD_STEPS = {
   create: [
     ['name', '先给它起个名字', '以后它会用这个名字介绍自己。'],
     ['nickname', '它该怎么称呼你？', '这个昵称会随 Harness 同步到所有设备。'],
-    ['join-password', '要不要设置密码？', '同一局域网可以直接匹配，不填也能加入；只有部署到公网/服务器时才需要密码。'],
+    ['join-password', '设置局域网加入密码', '作为主机必须设置密码；其它设备在同一局域网搜到后，输入这个密码加入。'],
     ['persona', '你希望它是什么性格？', '之后可以随时在设置里修改。'],
     ['model', '接入一个模型', '选供应商、填 API Key；也可以先跳过。'],
     ['confirm', '准备就绪', '确认一下，马上开始。'],
@@ -5625,8 +5637,8 @@ function modeStep() {
       ),
     ),
     h('div', { class: 'wizard-choice' },
-      choice('✦', '创建新 Harness', '第一次使用，设置名字、性格和模型。', 'create'),
-      choice('⇄', '加入已有集群', '自动发现局域网设备，或填地址；输入加入密码即可。', 'join'),
+      choice('✦', '本机作为主机', '这台电脑作为局域网主机，设置加入密码；其它设备用地址 + 密码加入。', 'create'),
+      choice('⇄', '加入已有集群', '加入别人的服务器或局域网主机，自动发现或填地址。', 'join'),
     ),
     h('p', { class: 'muted small' }, '加入之后，人格、配置、记忆、技能、定时任务在每台电脑上都是同一份。'),
   );
@@ -5646,10 +5658,10 @@ function wizardBody(id) {
   }
 
   if (id === 'join-password') {
-    const input = h('input', { type: 'password', value: wizard.data.joinPassword, placeholder: '可选：公网/服务器才需要', oninput: (event) => { wizard.data.joinPassword = event.target.value; } });
+    const input = h('input', { type: 'password', value: wizard.data.joinPassword, placeholder: '设置这台主机的加入密码', oninput: (event) => { wizard.data.joinPassword = event.target.value; } });
     return [
-      h('div', { class: 'field' }, h('span', {}, '集群加入密码（可选）'), input),
-      h('div', { class: 'hint-box' }, '留空时，同一局域网的设备可以直接匹配加入；填了密码则加入时必须输入。部署到公网或作为服务器时必须设置密码。'),
+      h('div', { class: 'field' }, h('span', {}, '局域网加入密码'), input),
+      h('div', { class: 'hint-box' }, '只有设置了密码的主机才会在同一局域网显示出来；其它设备输入这个密码加入。'),
     ];
   }
 
@@ -5951,6 +5963,7 @@ async function verifyWizardPassword() {
 
 function validateWizardStep(id) {
   if (id === 'name' && !wizard.data.name.trim()) return '给助手起个名字';
+  if (id === 'join-password' && !wizard.data.joinPassword.trim()) return '作为主机需要设置加入密码';
   if (id === 'discover' && !wizard.data.join.endpoint.trim()) return '选择附近的设备，或填写地址';
   if (id === 'password' && !wizard.data.join.passwordless && !wizard.data.join.password) return '填写加入密码';
   if (id === 'model' && wizard.data.model.apiKey && !wizard.data.model.model) return '选择一个模型，或清空 Key 跳过';

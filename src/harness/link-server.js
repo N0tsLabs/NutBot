@@ -139,7 +139,7 @@ export class LinkServer {
       return true;
     }
     if (url.pathname === '/link/heartbeat' && req.method === 'POST') {
-      sendJson(res, 200, this.heartbeat(deviceId));
+      sendJson(res, 200, this.heartbeat(deviceId, req));
       return true;
     }
     if (url.pathname === '/link/rpc-result' && req.method === 'POST') {
@@ -244,8 +244,23 @@ export class LinkServer {
     return true;
   }
 
-  heartbeat(deviceId) {
+  heartbeat(deviceId, req = null) {
     this.touch(deviceId);
+    // 设备换了 IP 时自动更新地址，不让用户手改。
+    const device = this.state.device(deviceId);
+    const ip = typeof requestIp === 'function' ? requestIp(req) : '';
+    if (device?.endpoint && ip && ip !== 'unknown') {
+      let port = '';
+      try {
+        port = new URL(device.endpoint).port;
+      } catch {
+        port = '';
+      }
+      const endpoint = `http://${ip}:${port || 17890}`;
+      if (device.endpoint !== endpoint) {
+        this.state.upsertDevice({ ...device, endpoint });
+      }
+    }
     return { ok: true, serverTime: new Date().toISOString() };
   }
 

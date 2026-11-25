@@ -50,7 +50,7 @@ test('忽略自己的公告、坏包和错误版本', () => {
   assert.equal(discovery.peers().length, 0);
 });
 
-test('客户端也能被发现：有服务器地址时可加入它背后的服务器，同 Harness 设备不出现', () => {
+test('客户端不作为可加入主机出现，同 Harness 设备也不出现', () => {
   const discovery = service();
   discovery.receive(packet({
     deviceId: 'dev_client',
@@ -60,14 +60,18 @@ test('客户端也能被发现：有服务器地址时可加入它背后的服�
     serverName: '主服务器',
   }), { address: '192.168.1.30' });
   discovery.receive(packet({ deviceId: 'dev_same', name: '同一集群', harnessId: 'hs_self', mode: 'peer' }), { address: '192.168.1.31' });
-  const peers = discovery.peers();
-  assert.equal(peers.length, 1);
-  assert.equal(peers[0].name, '客户端');
-  assert.equal(peers[0].joinTarget, 'http://192.168.1.40:17890');
-  assert.equal(peers[0].joinable, true);
+  assert.equal(discovery.peers().length, 0);
 });
 
-test('同一台电脑上的 server + client 都保留，不强行合并', () => {
+test('局域网主机必须设置密码才会出现在附近设备', () => {
+  const discovery = service();
+  assert.equal(discovery.announcement().discoverable, false);
+  discovery.settings.joinSalt = 'salt';
+  discovery.settings.joinKey = 'key';
+  assert.equal(discovery.announcement().discoverable, true);
+});
+
+test('同一台电脑上的 server + client 只显示 server', () => {
   const discovery = service();
   discovery.receive(packet({ deviceId: 'dev_srv', name: '服务器', mode: 'server', port: 17890 }), { address: '192.168.1.40' });
   discovery.receive(packet({
@@ -78,8 +82,8 @@ test('同一台电脑上的 server + client 都保留，不强行合并', () => 
     serverUrl: 'http://192.168.1.40:17890',
   }), { address: '192.168.1.40' });
   const peers = discovery.peers();
-  assert.equal(peers.length, 2);
-  assert.deepEqual(peers.map((item) => item.name).sort(), ['服务器', '服务器客户端'].sort());
+  assert.equal(peers.length, 1);
+  assert.equal(peers[0].name, '服务器');
 });
 
 test('没有 endpoint 时用来源地址拼出地址', () => {

@@ -105,6 +105,10 @@ export class DiscoveryService {
       serverName: this.settings.mode === 'client' ? String(this.settings.serverName || '') : '',
       serverId: this.settings.mode === 'client' ? String(this.settings.serverId || '') : '',
       lanOpen: (this.settings.mode || 'peer') === 'peer' && !this.settings.joinSalt,
+      // 只有服务器和已设置加入密码的局域网主机出现在“附近设备”里；
+      // 普通成员/客户端不再广播成可加入的主机。
+      discoverable: (this.settings.mode || 'peer') === 'server'
+        || ((this.settings.mode || 'peer') === 'peer' && Boolean(this.settings.joinSalt && this.settings.joinKey)),
       version: VERSION,
       ts: Date.now(),
     };
@@ -153,6 +157,7 @@ export class DiscoveryService {
       serverName: String(payload.serverName || ''),
       serverId: String(payload.serverId || ''),
       lanOpen: Boolean(payload.lanOpen),
+      discoverable: payload.discoverable !== false,
       version: String(payload.version || ''),
       lastSeen: Date.now(),
       seenAt: new Date().toISOString(),
@@ -179,6 +184,8 @@ export class DiscoveryService {
       if (now - item.lastSeen > TTL_MS) continue;
       // 已经在同一个 Harness 里，不需要再“加入”一次。
       if (item.harnessId && item.harnessId === this.settings.harnessId) continue;
+      if (!item.discoverable) continue;
+      if (item.mode === 'client') continue;
       // 按设备 ID 去重；同一台电脑上的 server + client 是两个真实实例，都保留。
       unique.set(item.deviceId, item);
     }
