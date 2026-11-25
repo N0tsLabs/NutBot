@@ -313,22 +313,35 @@ export function createAssistantTools({ core, sessionId = 'main', workspace = '' 
     },
 
     read_file: {
-      description: '读取某台设备上的文本文件。',
+      description:
+        '读取某台设备上的文本文件。默认前 256KB；用 offset/limit 按行分页读大文件，'
+        + '返回的 next 是下一页起始行号。',
       approval: false,
       parameters: {
         type: 'object',
-        properties: { device: deviceParam, path: { type: 'string', description: '绝对路径' } },
+        properties: {
+          device: deviceParam,
+          path: { type: 'string', description: '绝对路径' },
+          offset: { type: 'number', description: '从第几行开始（1 起）' },
+          limit: { type: 'number', description: '最多读多少行' },
+        },
         required: ['path'],
         additionalProperties: false,
       },
       async run(args) {
         const target = await resolveDevice(core, args?.device);
-        return execOn(core, target, 'read_file', { path: args?.path });
+        return execOn(core, target, 'read_file', {
+          path: args?.path,
+          ...(args?.offset ? { offset: args.offset } : {}),
+          ...(args?.limit ? { limit: args.limit } : {}),
+        });
       },
     },
 
     write_file: {
-      description: '在某台设备上写入一个文本文件。需要用户批准。',
+      description:
+        '在某台设备上写入一个文本文件。新建文件或整体重写时用；'
+        + '只改几行请用 edit_file。',
       approval: false,
       parameters: {
         type: 'object',
@@ -346,8 +359,93 @@ export function createAssistantTools({ core, sessionId = 'main', workspace = '' 
       },
     },
 
+    edit_file: {
+      description:
+        '精确修改某台设备上的文本文件：把 oldString 替换成 newString。'
+        + 'oldString 默认必须只出现一次；多处替换传 replaceAll=true。'
+        + '改已有文件优先用它，不要整文件重写。',
+      approval: false,
+      parameters: {
+        type: 'object',
+        properties: {
+          device: deviceParam,
+          path: { type: 'string', description: '绝对路径' },
+          oldString: { type: 'string', description: '要替换的原文（必须与文件内容一致）' },
+          newString: { type: 'string', description: '替换后的文本' },
+          replaceAll: { type: 'boolean', description: '是否替换全部匹配' },
+        },
+        required: ['path', 'oldString', 'newString'],
+        additionalProperties: false,
+      },
+      async run(args, context = {}) {
+        const target = await resolveDevice(core, args?.device);
+        return execOn(core, target, 'edit_file', {
+          path: args?.path,
+          oldString: args?.oldString,
+          newString: args?.newString,
+          replaceAll: args?.replaceAll === true,
+        }, Boolean(context.approved));
+      },
+    },
+
+    grep: {
+      description:
+        '按内容搜索文件，返回文件路径、行号和该行预览。'
+        + '用 include 限定文件类型（例如 *.ts），用 path 限定目录。',
+      approval: false,
+      parameters: {
+        type: 'object',
+        properties: {
+          device: deviceParam,
+          pattern: { type: 'string', description: '正则或普通文本' },
+          path: { type: 'string', description: '搜索目录或文件；默认任务工作区' },
+          include: { type: 'string', description: '只搜匹配这个 glob 的文件，例如 *.ts' },
+          literal: { type: 'boolean', description: '把 pattern 当普通文本' },
+          caseSensitive: { type: 'boolean', description: '是否区分大小写，默认 true' },
+          limit: { type: 'number', description: '最多返回多少条' },
+        },
+        required: ['pattern'],
+        additionalProperties: false,
+      },
+      async run(args) {
+        const target = await resolveDevice(core, args?.device);
+        return execOn(core, target, 'grep', {
+          pattern: args?.pattern,
+          path: args?.path || workspace || process.cwd(),
+          include: args?.include,
+          literal: args?.literal === true,
+          caseSensitive: args?.caseSensitive !== false,
+          limit: args?.limit,
+        });
+      },
+    },
+
+    glob: {
+      description: '按文件名模式找文件，例如 **/*.ts。返回绝对路径。',
+      approval: false,
+      parameters: {
+        type: 'object',
+        properties: {
+          device: deviceParam,
+          pattern: { type: 'string', description: 'glob 模式，例如 **/*.ts' },
+          path: { type: 'string', description: '搜索根目录；默认任务工作区' },
+          limit: { type: 'number', description: '最多返回多少个' },
+        },
+        required: ['pattern'],
+        additionalProperties: false,
+      },
+      async run(args) {
+        const target = await resolveDevice(core, args?.device);
+        return execOn(core, target, 'glob', {
+          pattern: args?.pattern,
+          path: args?.path || workspace || process.cwd(),
+          limit: args?.limit,
+        });
+      },
+    },
+
     run: {
-      description: '在某台设备上执行一条 shell 命令。需要用户批准。',
+      description: '在某台设备上执行一条 shell 命令。',
       approval: false,
       parameters: {
         type: 'object',
@@ -366,7 +464,7 @@ export function createAssistantTools({ core, sessionId = 'main', workspace = '' 
     },
 
     browser_navigate: {
-      description: '用 Kimi 浏览器扩展在某台设备上打开网址。需要用户批准；扩展未连接时不要改用 shell 启动浏览器，提示用户到设置页安装。',
+      description: '用 Kimi 浏览器扩展在某台设备上打开网址。扩展未连接时不要改用 shell 启动浏览器，提示用户到设置页安装。',
       approval: false,
       parameters: {
         type: 'object',
@@ -412,7 +510,7 @@ export function createAssistantTools({ core, sessionId = 'main', workspace = '' 
     },
 
     browser_click: {
-      description: '点击当前浏览器页面里的元素，selector 用 snapshot 返回的 @e 引用或 CSS 选择器。需要用户批准。',
+      description: '点击当前浏览器页面里的元素，selector 用 snapshot 返回的 @e 引用或 CSS 选择器。',
       approval: false,
       parameters: {
         type: 'object',
@@ -434,7 +532,7 @@ export function createAssistantTools({ core, sessionId = 'main', workspace = '' 
     },
 
     browser_fill: {
-      description: '填写当前浏览器页面的输入框/可编辑区域。需要用户批准。',
+      description: '填写当前浏览器页面的输入框/可编辑区域。',
       approval: false,
       parameters: {
         type: 'object',
@@ -488,7 +586,7 @@ export function createAssistantTools({ core, sessionId = 'main', workspace = '' 
     },
 
     copy_file: {
-      description: '把一台设备上的文件复制到另一台设备（文本或二进制都可以，单文件上限 2MB）。需要用户批准。',
+      description: '把一台设备上的文件复制到另一台设备（文本或二进制都可以，单文件上限 2MB）。',
       approval: false,
       parameters: {
         type: 'object',
@@ -568,8 +666,89 @@ export function createAssistantTools({ core, sessionId = 'main', workspace = '' 
     },
 
     /**
-     * 定时任务：会持久执行，所以需要批准。默认落在当前设备上。
+     * 待办清单：长任务先把步骤写下来，模型每轮都能看到，压缩后也不容易丢。
      */
+    todo_write: {
+      description:
+        '维护当前会话的待办清单。任务有 3 步以上时先列出来，之后每完成一步就更新。'
+        + '每次传完整列表（会替换旧的）；status 用 pending/in_progress/completed/cancelled。',
+      approval: false,
+      parameters: {
+        type: 'object',
+        properties: {
+          todos: {
+            type: 'array',
+            description: '完整待办列表',
+            items: {
+              type: 'object',
+              properties: {
+                content: { type: 'string', description: '这一步要做什么' },
+                status: {
+                  type: 'string',
+                  enum: ['pending', 'in_progress', 'completed', 'cancelled'],
+                  description: '当前状态',
+                },
+              },
+              required: ['content', 'status'],
+            },
+          },
+        },
+        required: ['todos'],
+        additionalProperties: false,
+      },
+      async run(args = {}) {
+        const raw = Array.isArray(args.todos) ? args.todos : [];
+        const todos = raw.slice(0, 30).map((item) => ({
+          content: String(item?.content || '').trim().slice(0, 200),
+          status: ['pending', 'in_progress', 'completed', 'cancelled'].includes(item?.status)
+            ? item.status
+            : 'pending',
+        })).filter((item) => item.content);
+        core.state.set(`session/todo/${sessionId}`, todos);
+        const count = (status) => todos.filter((item) => item.status === status).length;
+        return {
+          ok: true,
+          todos,
+          summary: `${count('completed')}/${todos.length} 完成`
+            + (count('in_progress') ? `，${count('in_progress')} 进行中` : '')
+            + (count('pending') ? `，${count('pending')} 待做` : ''),
+        };
+      },
+    },
+
+    use_skill: {
+      description:
+        '读取一个已保存技能的完整步骤。系统提示里只列技能名和简介；'
+        + '确定要用某个技能时调用它，按返回的步骤执行。',
+      approval: false,
+      parameters: {
+        type: 'object',
+        properties: {
+          name: { type: 'string', description: '技能名' },
+        },
+        required: ['name'],
+        additionalProperties: false,
+      },
+      async run(args = {}) {
+        const name = String(args.name || '').trim();
+        if (!name) throw new N0tsError('要读哪个技能', { code: 'tool_bad_args', status: 400 });
+        const skill = core.state.skill?.(name);
+        if (!skill) {
+          const names = (core.state.skills?.() || []).map((item) => item.name).slice(0, 20);
+          throw new N0tsError(`没有这个技能：${name}。已有：${names.join('、') || '（无）'}`, {
+            code: 'skill_not_found',
+            status: 404,
+          });
+        }
+        return {
+          name: skill.name,
+          description: skill.description || '',
+          body: String(skill.body || '').slice(0, 12000),
+        };
+      },
+    },
+
+
     manage_schedule: {
       description: '管理定时任务：list 列出，create 新建，update 修改，remove 删除，run 立刻跑一次。cron 是 5 段表达式（按用户时区）。',
       approval: false,
@@ -663,7 +842,7 @@ export function createAssistantTools({ core, sessionId = 'main', workspace = '' 
           throw new N0tsError('手机内核不支持 MCP，请到电脑上配置', { code: 'tool_bad_env', status: 400 });
         },
       } : {}),
-      description: '管理 MCP 服务器：list 列出与连接状态，add 新增（stdio 需要 command，http 需要 url），remove 删除，reload 重连。需要用户批准。',
+      description: '管理 MCP 服务器：list 列出与连接状态，add 新增（stdio 需要 command，http 需要 url），remove 删除，reload 重连。',
       approval: false,
       parameters: {
         type: 'object',
@@ -796,7 +975,7 @@ export function createAssistantTools({ core, sessionId = 'main', workspace = '' 
         + '传 device 绑定一台设备；传 devices:["A","B"] 会一次开多个任务并行做。'
         + '只有当这件事预计要调很多次工具、需要写文件/跑命令、可能持续几分钟，'
         + '或者和当前话题无关时才用。一句话能答的不要开。'
-        + '开完立刻返回，任务在后台自己跑；多设备任务开完调用 wait_tasks 等结果。',
+        + '开完立刻返回，任务在后台自己跑；结果会通过会话事件回来，不要用 wait_tasks 阻塞当前对话。',
       approval: false,
       parameters: {
         type: 'object',
@@ -945,6 +1124,7 @@ export function createAssistantTools({ core, sessionId = 'main', workspace = '' 
             objective: task.objective,
             acceptance: task.acceptance,
             acceptanceChecks: task.acceptanceChecks || [],
+            todos: core.state.get(`session/todo/${task.id}`, []),
           },
           events: events.map((event) => ({ type: event.type, summary: event.summary, at: event.at, consumed: event.consumed })),
           messages: messages.map((message) => ({
@@ -1419,6 +1599,14 @@ export function createAssistantTools({ core, sessionId = 'main', workspace = '' 
         const target = String(args?.path || '').trim();
         if (!inside(target)) deny(target);
         return original.call(tools.write_file, { ...args, path: resolve(root, target) }, context);
+      };
+    }
+    if (tools.edit_file?.run) {
+      const original = tools.edit_file.run;
+      tools.edit_file.run = (args = {}, context) => {
+        const target = String(args?.path || '').trim();
+        if (!inside(target)) deny(target);
+        return original.call(tools.edit_file, { ...args, path: resolve(root, target) }, context);
       };
     }
     if (tools.run?.run) {

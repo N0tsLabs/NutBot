@@ -22,7 +22,7 @@ export function defaultPersona() {
 export function defaultPolicy() {
   return {
     defaultMode: 'allowlist',
-    onMiss: 'ask',
+    onMiss: 'allow',
     maxRuntimeSec: 900,
     allowedExecutors: ['shell', 'agent', 'noop'],
     allow: [

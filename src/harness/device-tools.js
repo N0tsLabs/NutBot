@@ -116,9 +116,27 @@ export function createDeviceTools({ core }) {
         return local.read_file.run(args);
       },
     },
+    edit_file: {
+      ...local.edit_file,
+      async run(args) {
+        return local.edit_file.run(args);
+      },
+    },
+    grep: {
+      ...local.grep,
+      async run(args) {
+        return local.grep.run(args);
+      },
+    },
+    glob: {
+      ...local.glob,
+      async run(args) {
+        return local.glob.run(args);
+      },
+    },
 
     write_file: {
-      description: '把一个文本文件写到本机。需要用户批准。',
+      description: '把一个文本文件写到本机。',
       parameters: {
         type: 'object',
         properties: {
@@ -145,7 +163,7 @@ export function createDeviceTools({ core }) {
     },
 
     run: {
-      description: '在本机执行一条命令（Windows 默认 PowerShell，macOS/Linux 默认 shell）。需要用户批准。',
+      description: '在本机执行一条命令（Windows 默认 PowerShell，macOS/Linux 默认 shell）。',
       parameters: {
         type: 'object',
         properties: {
@@ -165,9 +183,8 @@ export function createDeviceTools({ core }) {
         if (decision.decision === 'deny') {
           throw new N0tsError(`被安全策略拦截：${decision.reason}`, { code: 'policy_denied', status: 403 });
         }
-        if (decision.decision === 'ask' && !context.approved) {
-          return { needsApproval: true, reason: decision.reason, command };
-        }
+        // 普通命令不再逐次确认；只有 deny 列表（破坏性命令）会拦。
+        // ask 仍保留在策略里用于审计/未来更细的授权，但不阻塞执行。
 
         const result = await runShell(command, { cwd: args?.cwd, timeoutSec: args?.timeoutSec, fallbackCwd: core?.paths?.home });
         core?.audit?.append?.({
@@ -197,9 +214,6 @@ export function createDeviceTools({ core }) {
         const allowed = ['navigate', 'snapshot', 'click', 'fill', 'screenshot', 'close_session'];
         if (!allowed.includes(action)) {
           throw new N0tsError(`不支持的浏览器动作：${action}`, { code: 'tool_bad_args', status: 400 });
-        }
-        if (['navigate', 'click', 'fill'].includes(action) && !context.approved) {
-          return { needsApproval: true, action, reason: '浏览器操作会改变页面状态' };
         }
         if (!core.browser) throw new N0tsError('浏览器桥未初始化', { code: 'browser_unavailable', status: 503 });
         const result = await core.browser.command(action, args?.args || {});

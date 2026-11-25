@@ -668,10 +668,14 @@ function buildTaskPrompt(session) {
     session.workdir ? `工作目录：${session.workdir}` : '',
     session.device ? `目标设备：${session.device}。带 device 参数的工具默认落到这台设备，除非任务明确要求另一台。` : '',
     `预算：最多 ${session.maxRounds} 轮。`,
-    '规则：专注把这件事做完；不要处理其它无关请求。',
-    '每完成一个阶段，调用 report_progress（type=progress）上报一句进展。',
-    '需要用户决定时，调用 report_progress（type=needs_decision）说明，然后停下；不要自己猜。',
-    '完成后调用 finish_task（status=done）提交验收；checks 必须逐条覆盖验收清单，ok 表示是否通过，evidence 写证据。',
+    '工作方法：',
+    '- 先看现状：list_dir / glob / grep 找文件，read_file 读相关代码，再动手；不要凭记忆猜。',
+    '- 3 步以上先 todo_write 列计划，完成一步更新一步。',
+    '- 改已有文件优先 edit_file 精确替换；新建或整体重写才用 write_file。',
+    '- 每次改完跑测试/构建/类型检查；失败读错误、修、再跑，直到通过。',
+    '- 只改和任务相关的代码，保持项目风格；不要顺手重构或删无关文件。',
+    '- 不要跑一两步就停；持续做到目标完成，或确实需要用户决定。',
+    '完成后调用 finish_task（status=done）提交验收；checks 必须逐条覆盖验收清单，ok 表示是否通过，evidence 写具体命令/输出/文件路径。',
     '做不下去调用 finish_task（status=blocked）说明卡在哪。',
   ]
     .filter(Boolean)
@@ -686,7 +690,8 @@ function buildContinuePrompt(session, note = '') {
     session.device ? `目标设备：${session.device}。工具默认落到这台设备。` : '',
     session.lastLine ? `最近进展：${session.lastLine}` : '',
     note ? `主助理指示：${note}` : '',
-    '做下一步；有阶段成果调用 report_progress；需要用户决定调用 report_progress(needs_decision) 后停下；做完调用 finish_task 提交验收。',
+    '先看当前计划和最近结果，做下一步；改完要验证，不要只写代码。',
+    '有阶段成果调用 report_progress；需要用户决定调用 report_progress(needs_decision) 后停下；做完调用 finish_task 提交验收。',
   ]
     .filter(Boolean)
     .join('\n');

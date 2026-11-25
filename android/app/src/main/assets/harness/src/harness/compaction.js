@@ -34,18 +34,36 @@ export function estimateMessages(messages) {
   return (messages || []).reduce((sum, message) => sum + estimateTokens(message.content || message.text || ''), 0);
 }
 
-/** 默认阈值：历史超过这个 token 数就压缩。 */
-export const DEFAULT_COMPACT_THRESHOLD = 6000;
+/** 默认阈值：历史超过这个 token 数就压缩。给工具结果和长任务留出空间。 */
+export const DEFAULT_COMPACT_THRESHOLD = 16_000;
 /** 压缩后保留最近这么多条原文。 */
-export const DEFAULT_KEEP_RECENT = 8;
+export const DEFAULT_KEEP_RECENT = 10;
 
 const SUMMARY_PROMPT = [
-  '你在压缩一段对话历史。把下面的对话写成一段供自己后续参考的摘要。',
+  '你在压缩一段对话历史。把下面的对话写成一份结构化摘要，供另一个代理接着把活干完。',
+  '必须用这个 Markdown 结构（没有内容的写“（无）”，不要省略标题）：',
+  '## 目标',
+  '- 用户要达成什么',
+  '## 要求与约束',
+  '- 用户明确说过的偏好、范围、限制',
+  '## 已做决定',
+  '- 已经定下来的方案和原因',
+  '## 工作进展',
+  '### 已完成',
+  '### 进行中',
+  '### 阻塞',
+  '## 下一步',
+  '1. 按顺序列出接下来要做的事',
+  '## 相关文件',
+  '- 路径：为什么重要（最多 15 个）',
+  '## 重要上下文',
+  '- 下一个代理无法自己查到、又必须知道的事实',
   '要求：',
-  '1. 保留事实、决定、用户的偏好与约束、还没做完的事和已知的坑；',
-  '2. 去掉寒暄、重复和已经失效的中间过程；',
-  '3. 用第三人称、紧凑的条目式中文，最多 500 字；',
-  '4. 只输出摘要正文，不要解释你在做什么。',
+  '1. 用紧凑的单行条目，不要写成大段散文；',
+  '2. 保留准确的文件路径、符号名、命令、错误信息、URL 和标识符；',
+  '3. 保留还没回答的问题和还没做完的事，已经解决的就删掉；',
+  '4. 不要提“压缩/摘要”这件事，也不要解释你在做什么；',
+  '5. 只输出摘要正文，不要前后寒暄。',
 ].join('\n');
 
 /**
@@ -89,7 +107,7 @@ export async function maybeCompact({ core, chatFn, provider, apiKey, baseURL, mo
 
   const older = window.dropped;
   const transcript = older
-    .map((message) => `${message.role === 'user' ? '用户' : '助手'}：${String(message.content || message.text || '').slice(0, 800)}`)
+    .map((message) => `${message.role === 'user' ? '用户' : '助手'}：${String(message.content || message.text || '').slice(0, 2000)}`)
     .join('\n');
   const previous = existing?.text ? `已有摘要（可以合并进去）：\n${existing.text}\n\n` : '';
 
@@ -102,7 +120,7 @@ export async function maybeCompact({ core, chatFn, provider, apiKey, baseURL, mo
       model,
       system: SUMMARY_PROMPT,
       messages: [{ role: 'user', content: `${previous}要压缩的对话：\n${transcript}` }],
-      maxTokens: 700,
+      maxTokens: 1600,
       temperature: 0.2,
     });
     text = String(reply.text || '').trim();
@@ -112,7 +130,7 @@ export async function maybeCompact({ core, chatFn, provider, apiKey, baseURL, mo
   if (!text) return { summary: null, reason: 'empty' };
 
   const summary = {
-    text: text.slice(0, 4000),
+    text: text.slice(0, 8000),
     // 记「压缩到哪条为止」，之后从它的下一条开始取原文。
     upToId: older.at(-1)?.id || '',
     at: new Date().toISOString(),
