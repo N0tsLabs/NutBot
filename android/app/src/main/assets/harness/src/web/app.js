@@ -1643,6 +1643,10 @@ function renderChatList(options = {}) {
   const previousTop = list.scrollTop;
   const nearBottom = previousHeight - previousTop - list.clientHeight < 160;
 
+  // 聊天列表里只应该有元素；历史 bug 可能留下 “state:xxxundefined” 之类的裸文本节点。
+  for (const node of [...list.childNodes]) {
+    if (node.nodeType === Node.TEXT_NODE) node.remove();
+  }
   // 先清掉不再需要的，以及同 key 的重复节点（历史 bug 留下的重复也能自愈）。
   const seenKeys = new Set();
   for (const child of [...list.children]) {
