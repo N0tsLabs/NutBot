@@ -569,8 +569,8 @@ export function createAssistantTools({ core, sessionId = 'main', workspace = '' 
      * 定时任务：会持久执行，所以需要批准。默认落在当前设备上。
      */
     manage_schedule: {
-      description: '管理定时任务：list 列出，create 新建，update 修改，remove 删除，run 立刻跑一次。需要用户批准。cron 是 5 段表达式（按用户时区）。',
-      approval: true,
+      description: '管理定时任务：list 列出，create 新建，update 修改，remove 删除，run 立刻跑一次。cron 是 5 段表达式（按用户时区）。',
+      approval: false,
       parameters: {
         type: 'object',
         properties: {

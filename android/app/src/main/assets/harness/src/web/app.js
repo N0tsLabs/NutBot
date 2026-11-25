@@ -1505,10 +1505,11 @@ function approvalNode(approval) {
         h('div', { class: 'approval-detail' }, detail),
       ),
     ),
+    h('div', { class: 'approval-hint' }, '仅这次：只放行这一次；本对话都允许：这个对话里同一工具不再询问。'),
     h('div', { class: 'approval-pop-actions' },
       h('button', { class: 'sm ghost', onclick: (event) => decide(false, event.target) }, '拒绝'),
-      h('button', { class: 'sm ghost', onclick: (event) => decide(true, event.target, 'session') }, '本次都允许'),
-      h('button', { class: 'sm primary', onclick: (event) => decide(true, event.target) }, '允许'),
+      h('button', { class: 'sm ghost', onclick: (event) => decide(true, event.target, 'session') }, '本对话都允许'),
+      h('button', { class: 'sm primary', onclick: (event) => decide(true, event.target) }, '仅这次'),
     ),
   );
 }
@@ -1611,9 +1612,15 @@ function renderChatList(options = {}) {
   const list = $('#chat-list');
   if (!list) return;
   let layer = document.getElementById('approval-layer');
+  const host = document.querySelector('.chat-wrap');
   if (!layer) {
     layer = h('div', { id: 'approval-layer', class: 'approval-layer' });
-    document.body.append(layer);
+  }
+  if (host) {
+    const composer = host.querySelector('.chat-composer');
+    if (layer.parentElement !== host || (composer && layer.nextSibling !== composer)) {
+      host.insertBefore(layer, composer || null);
+    }
   }
   layer.replaceChildren(...state.chat.approvals.map(approvalNode));
   layer.classList.toggle('hidden', !state.chat.approvals.length);

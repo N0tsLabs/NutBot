@@ -896,8 +896,10 @@ td.mono { font-family: var(--mono); font-size: 12px; }
 
 /* 审批：底部弹出的小框，允许后自动继续 */
 .approval-layer {
-  position: fixed; left: 0; right: 0; bottom: 118px; z-index: 60;
-  display: flex; flex-direction: column; align-items: center; gap: 8px; pointer-events: none;
+  /* 作为对话流的最后一个块，紧贴输入框上方；不再固定到屏幕底部。 */
+  position: relative; z-index: 6; flex: none;
+  display: flex; flex-direction: column; align-items: center; gap: 8px;
+  width: 100%; pointer-events: none;
 }
 .approval-pop {
   pointer-events: auto; width: min(430px, calc(100vw - 48px));
@@ -910,6 +912,7 @@ td.mono { font-family: var(--mono); font-size: 12px; }
 .approval-pop-text { display: grid; gap: 4px; min-width: 0; }
 .approval-pop-text strong { font-size: 13px; font-weight: 600; }
 .approval-pop-actions { display: flex; justify-content: flex-end; gap: 8px; }
+.approval-hint { font-size: 11px; color: var(--text-faint); line-height: 1.45; }
 .approval-detail { font-size: 12px; color: var(--text-dim); overflow-wrap: anywhere; }
 /* 消息下方的「复制」：平时淡，悬停才明显 */
 .chat-copy {
