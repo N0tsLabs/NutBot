@@ -101,10 +101,9 @@ test('手机操作策略：默认需要确认，打开开关后无需确认', as
   };
   const { createAssistantTools } = await import('../src/harness/assistant-tools.js');
   const tools = createAssistantTools({ core, sessionId: 'main' });
-  assert.equal(typeof tools.phone_tap.approval, 'function');
-  assert.equal(tools.phone_tap.approval(), true, '默认要确认');
+  assert.equal(tools.phone_tap.approval, false, '普通手机操作不再逐次确认');
   core.state.set('config/phone', { autoApprove: true });
-  assert.equal(tools.phone_tap.approval(), false, '开关打开后不再确认');
+  assert.equal(tools.phone_tap.approval, false, '策略开关不影响普通操作');
 });
 test('支付/下单界面必须拦截（优先于登录判断）', () => {
   assert.equal(detectObstacle([{ text: '确认支付' }]).type, 'payment');

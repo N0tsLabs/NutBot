@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ChatService, splitChatText } from '../src/harness/chat.js';
@@ -115,21 +115,14 @@ test('对话：写文件需要批准，允许后才落盘', async (t) => {
   };
 
   const service = new ChatService({ core, chatFn });
-  let approvalId = null;
-  core.events.on('chat.event', (event) => {
-    if (event.type === 'approval') approvalId = event.id;
-  });
-
   await service.send({ text: '帮我写个文件' });
-  assert.ok(await waitFor(() => approvalId !== null));
-  assert.equal(service.approve(approvalId, true), true);
   assert.ok(await waitFor(() => entries.some((entry) => entry.value?.role === 'assistant')));
   assert.ok(entries.some((entry) => entry.value?.role === 'tool' && entry.value.ok));
 });
 
-test('对话：拒绝批准后不执行写入', async (t) => {
+test('对话：普通写文件不再弹批准', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'n0ts-chat-'));
-  const target = join(dir, 'denied.txt');
+  const target = join(dir, 'no-approval.txt');
   t.after(() => rmSync(dir, { recursive: true, force: true }));
 
   const { core, entries } = stubCore();
@@ -137,29 +130,25 @@ test('对话：拒绝批准后不执行写入', async (t) => {
   const chatFn = async () => {
     calls += 1;
     if (calls === 1) {
-      const args = JSON.stringify({ path: target, content: 'no' });
+      const args = JSON.stringify({ path: target, content: 'no approval' });
       return {
         text: '',
         toolCalls: [{ id: 'call_1', name: 'write_file', arguments: args }],
         raw: { tool_calls: [{ id: 'call_1', type: 'function', function: { name: 'write_file', arguments: args } }] },
       };
     }
-    return { text: '好，不写了。', toolCalls: [], raw: null };
+    return { text: '写好了。', toolCalls: [], raw: null };
   };
 
   const service = new ChatService({ core, chatFn });
-  let approvalId = null;
+  let approvals = 0;
   core.events.on('chat.event', (event) => {
-    if (event.type === 'approval') approvalId = event.id;
+    if (event.type === 'approval') approvals += 1;
   });
   await service.send({ text: '写文件' });
-  assert.ok(await waitFor(() => approvalId !== null));
-  service.approve(approvalId, false);
   assert.ok(await waitFor(() => entries.some((entry) => entry.value?.role === 'assistant')));
-  const tool = entries.map((entry) => entry.value).find((message) => message?.role === 'tool');
-  assert.equal(tool.ok, false);
-  assert.match(tool.result.error, /拒绝/);
-  assert.ok(!entries.some((entry) => entry.value?.role === 'assistant' && /写好了/.test(entry.value.text)));
+  assert.equal(approvals, 0);
+  assert.equal(existsSync(target), true);
 });
 
 test('对话：图片以 image_url content 发给模型', async (t) => {

@@ -34,7 +34,7 @@ function stubCore() {
 test('memory_write：写事实并记审计', async () => {
   const { core, written, audited } = stubCore();
   const tools = createAssistantTools({ core, sessionId: 'main' });
-  assert.equal(tools.memory_write.approval, true, '写记忆必须经过用户确认');
+  assert.equal(tools.memory_write.approval, false, '普通记忆写入不再弹批准');
   const result = await tools.memory_write.run({ text: '我叫坚果' });
   assert.equal(result.ok, true);
   assert.match(result.key, /^fact\/person\.name/);
