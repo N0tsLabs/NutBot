@@ -2458,28 +2458,55 @@ function updateThreadHead() {
     : session.worker === 'opencode'
       ? '内置（OpenCode 不可用）'
       : '内置';
+  const showDetails = state.chat.threadDetail === true;
+  const facts = [
+    h('span', {}, '状态 ', h('b', {}, label)),
+    engine === 'opencode' || session.worker === 'opencode'
+      ? h('span', {}, '执行 ', h('b', {}, engineLabel))
+      : null,
+    h('span', {
+      class: 'fact-goal',
+      title: session.objective || '',
+    }, '目标 ', h('b', {}, session.objective || '—')),
+  ];
+  if (session.acceptance && (showDetails || ['review', 'waiting', 'blocked'].includes(session.status))) {
+    facts.push(h('span', {
+      class: 'fact-goal',
+      title: session.acceptance,
+    }, '验收 ', h('b', {}, session.acceptance)));
+  }
+  if (showDetails) {
+    if (session.workdir) facts.push(h('span', {}, '目录 ', h('b', {}, session.workdir)));
+    facts.push(h('span', {}, '预算 ', h('b', {}, `${session.rounds}/${session.maxRounds} 轮`)));
+    if (engine === 'opencode' && session.workerModel) {
+      facts.push(h('span', {}, '模型 ', h('b', { class: 'mono' }, session.workerModel)));
+    }
+    if (engine === 'opencode' && session.workerSessionId) {
+      facts.push(h('span', {}, 'OpenCode 会话 ', h('b', { class: 'mono' }, session.workerSessionId)));
+    }
+    if (engine === 'opencode') {
+      facts.push(h('span', {}, 'OpenCode 权限 ', h('b', {}, session.autoApprove ? '完全权限' : '需批准')));
+    }
+  }
   head.replaceChildren(
     h('div', { class: 'thread-main' },
       h('button', { class: 'thread-back', onclick: () => switchSession('main') }, '← 主会话'),
     ),
     h('div', { class: 'thread-actions' },
+      h('button', {
+        class: 'ghost sm',
+        onclick: () => {
+          state.chat.threadDetail = !showDetails;
+          updateThreadHead();
+        },
+      }, showDetails ? '收起' : '详情'),
       session.status === 'running' ? h('button', { class: 'ghost sm', onclick: () => stopTask(session.id) }, '暂停') : null,
       session.status === 'waiting' || session.status === 'blocked' || session.status === 'cancelled'
         ? h('button', { class: 'ghost sm', onclick: () => resumeTask(session.id) }, '继续')
         : null,
       ended ? null : h('button', { class: 'ghost sm', onclick: () => cancelTask(session.id) }, '取消任务'),
     ),
-    h('div', { class: 'thread-facts' },
-      h('span', {}, '状态 ', h('b', {}, label)),
-      h('span', {}, '执行 ', h('b', {}, engineLabel)),
-      engine === 'opencode' ? h('span', {}, 'OpenCode 权限 ', h('b', {}, session.autoApprove ? '完全权限' : '需批准')) : null,
-      engine === 'opencode' && session.workerModel ? h('span', {}, '模型 ', h('b', { class: 'mono' }, session.workerModel)) : null,
-      engine === 'opencode' && session.workerSessionId ? h('span', {}, 'OpenCode 会话 ', h('b', { class: 'mono' }, session.workerSessionId)) : null,
-      h('span', {}, '目标 ', h('b', {}, session.objective || '—')),
-      session.acceptance ? h('span', {}, '验收 ', h('b', {}, session.acceptance)) : null,
-      h('span', {}, '预算 ', h('b', {}, `${session.rounds}/${session.maxRounds} 轮`)),
-      session.workdir ? h('span', {}, '目录 ', h('b', {}, session.workdir)) : null,
-    ),
+    h('div', { class: 'thread-facts' }, ...facts),
   );
 }
 
