@@ -316,6 +316,14 @@ export class SessionService {
     let toolCount = 0;
     let usage = { input: 0, output: 0 };
     let lastAssistant = null;
+    const modelConfig = this.core.state?.models?.() || {};
+    const configuredModel = modelConfig.default
+      ? `${modelConfig.default.provider}/${modelConfig.default.model}`
+      : '';
+    const model = configuredModel && this.core.opencode.supportsModel?.(configuredModel) ? configuredModel : '';
+    if (model && session.workerModel !== model) {
+      updateSession(this.core, sid, { workerModel: model });
+    }
     this.opencodeRuns.set(sid, { controller, runId });
 
     const finishMessage = () => {
@@ -339,6 +347,7 @@ export class SessionService {
         title: session.title,
         prompt,
         files,
+        model,
         auto: true,
         signal: controller.signal,
         onEvent: (event) => {
@@ -376,7 +385,9 @@ export class SessionService {
               usage.output += Number(part.tokens.output) || 0;
             }
           } else if (event?.type === 'error') {
-            const text = String(part.error?.message || part.message || event.message || 'OpenCode 出错');
+            const text = String(
+              part.error?.message || event.error?.message || part.message || event.message || 'OpenCode 出错',
+            );
             this.appendOpenCodeMessage(sid, { role: 'assistant', kind: 'error', text }, runId);
           }
         },

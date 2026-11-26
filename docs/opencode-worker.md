@@ -14,7 +14,7 @@
 `src/harness/opencode.js` 负责启动本机 OpenCode CLI：
 
 ```bash
-opencode run --format json [--session <id>] [--file <path>] --auto "<prompt>"
+opencode run --format json [--session <id>] [--model <provider/model>] [--file <path>] --auto "<prompt>"
 ```
 
 - cwd 使用任务工作区。
@@ -22,8 +22,10 @@ opencode run --format json [--session <id>] [--file <path>] --auto "<prompt>"
   - `text` → assistant 消息
   - `tool_use` → tool 消息（保留 name/input/output）
   - `step_finish` → 步数 / token
+  - `error` → 错误原文（不再只写“OpenCode 出错”）
 - 首次运行从事件里拿 `sessionID`，存到任务的 `workerSessionId`。
 - 后续追问用同一个 `--session`，所以 OpenCode 侧上下文连续。
+- 模型：只有 `opencode models` 里明确列出的 `provider/model` 才会通过 `--model` 传入（记为 `workerModel`）；否则用 OpenCode 自己的默认模型，避免把 NutBot 的自定义模型强塞进去导致整轮失败。
 
 ## 两种沟通方式
 
@@ -38,8 +40,9 @@ opencode run --format json [--session <id>] [--file <path>] --auto "<prompt>"
 - 用户在任务里继续发文字：排队或直接续跑
 - 中断：`/api/chat/stop` → 杀掉当前 OpenCode 进程，任务标记取消
 - 附件：图片/文件先落到任务工作区 `.n0ts-attachments/`，再用 `--file` 传给 OpenCode
-- 任务详情显示执行引擎、OpenCode session ID、可展开的工具流水
+- 任务详情显示执行引擎、OpenCode session ID、实际模型、可展开的工具流水
 - **双向同步**：打开任务时用 `opencode session export` 补齐在 OpenCode 那边直接产生的消息；重复同步不会重复导入
+- **模型跟随**：任务使用 NutBot 默认模型（若 OpenCode 支持），并在任务头显示实际使用的模型
 
 ## 同步机制
 
@@ -58,6 +61,8 @@ opencode run --format json [--session <id>] [--file <path>] --auto "<prompt>"
 ## 局限
 
 - 目前用 `--auto`，权限由 OpenCode 自己的规则控制；还没有把 OpenCode 的每个 permission/question 事件映射成 NutBot 的待决策卡。
+  - 原因：`opencode run --format json` 不输出 `permission.asked` / `form.created`；非交互模式会自己批准或拒绝。
+  - 要真正做成待决策卡，需要改用 `opencode serve` + 事件订阅，属于下一阶段。
 - OpenCode 的隐藏推理不会同步，只能保存可见消息、工具调用、结果和文件变化。
 - 任务工作区限制由 OpenCode 执行，不是 OS 级沙盒。
 - 需要安装可用的 OpenCode CLI；Windows 桌面版自带 CLI 会被优先使用。

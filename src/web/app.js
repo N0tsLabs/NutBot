@@ -2449,6 +2449,7 @@ function updateThreadHead() {
     h('div', { class: 'thread-facts' },
       h('span', {}, '状态 ', h('b', {}, label)),
       session.worker ? h('span', {}, '执行 ', h('b', {}, session.worker === 'opencode' ? 'OpenCode' : session.worker)) : null,
+      session.workerModel ? h('span', {}, '模型 ', h('b', { class: 'mono' }, session.workerModel)) : null,
       session.workerSessionId ? h('span', {}, 'OpenCode 会话 ', h('b', { class: 'mono' }, session.workerSessionId)) : null,
       h('span', {}, '目标 ', h('b', {}, session.objective || '—')),
       session.acceptance ? h('span', {}, '验收 ', h('b', {}, session.acceptance)) : null,

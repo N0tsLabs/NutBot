@@ -15,6 +15,7 @@ Thumbs.db
 release/
 coverage/
 release-backups/
+work/
 .audit-home/
 android/.gradle/
 android/build/

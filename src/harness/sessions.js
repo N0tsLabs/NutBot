@@ -39,6 +39,7 @@ function normalizeSession(value, sid) {
     serialIndex: Number.isFinite(value.serialIndex) ? Number(value.serialIndex) : 0,
     worker: value.worker === 'opencode' ? 'opencode' : '',
     workerSessionId: String(value.workerSessionId || ''),
+    workerModel: String(value.workerModel || '').slice(0, 120),
     workerLastMessageId: String(value.workerLastMessageId || ''),
     workdir: String(value.workdir || ''),
     device: String(value.device || ''),
@@ -167,6 +168,7 @@ export function createTask(core, input = {}) {  const objective = String(input.o
     workdir: String(input.workdir || '').slice(0, 400),
     worker: input.worker === 'opencode' ? 'opencode' : '',
     workerSessionId: '',
+    workerModel: '',
     workerLastMessageId: '',
     device: String(input.device || '').slice(0, 120),
     notify: input.notify !== false,
@@ -196,6 +198,7 @@ export function updateSession(core, sid, patch = {}) {
   if (patch.notify !== undefined) next.notify = Boolean(patch.notify);
   if (patch.device !== undefined) next.device = String(patch.device).slice(0, 120);
   if (patch.workerSessionId !== undefined) next.workerSessionId = String(patch.workerSessionId || '').slice(0, 120);
+  if (patch.workerModel !== undefined) next.workerModel = String(patch.workerModel || '').slice(0, 120);
   if (patch.workerLastMessageId !== undefined) next.workerLastMessageId = String(patch.workerLastMessageId || '').slice(0, 120);
   if (patch.acceptanceChecks !== undefined) {
     next.acceptanceChecks = Array.isArray(patch.acceptanceChecks)

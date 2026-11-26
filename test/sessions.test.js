@@ -261,9 +261,12 @@ test('会话：finish_task 只能任务会话用', async () => {
 
 test('会话：OpenCode worker 的执行过程写回任务会话并提交验收', async () => {
   const core = stubCore();
+  core.state.models = () => ({ default: { provider: 'opencode-go', model: 'deepseek-v4.1-flash' }, providers: {} });
   core.opencode = {
     available: () => true,
+    supportsModel: (id) => id === 'opencode-go/deepseek-v4.1-flash',
     run: async (input) => {
+      assert.equal(input.model, 'opencode-go/deepseek-v4.1-flash');
       input.onEvent({ type: 'text', sessionID: 'ses_test', part: { text: 'OpenCode 做完了' } });
       input.onEvent({ type: 'tool_use', part: { tool: 'read', state: { status: 'completed', input: { path: 'a.js' }, output: 'ok', title: 'read' } } });
       input.onEvent({ type: 'step_finish', part: { tokens: { input: 10, output: 5 } } });
@@ -278,9 +281,32 @@ test('会话：OpenCode worker 的执行过程写回任务会话并提交验收'
   const done = readSession(core, task.id);
   assert.equal(done.status, 'review');
   assert.equal(done.workerSessionId, 'ses_test');
+  assert.equal(done.workerModel, 'opencode-go/deepseek-v4.1-flash');
   const messages = core.sessions.chat(task.id).messages(20).messages;
   assert.ok(messages.some((message) => message.role === 'assistant' && message.text.includes('OpenCode 做完了')));
   assert.ok(messages.some((message) => message.role === 'tool' && message.tool === 'read'));
+});
+
+test('会话：OpenCode 未列出配置模型时不传 --model，并保留错误原文', async () => {
+  const core = stubCore();
+  core.state.models = () => ({ default: { provider: 'custom', model: 'local-only' }, providers: {} });
+  core.opencode = {
+    available: () => true,
+    supportsModel: () => false,
+    run: async (input) => {
+      assert.equal(input.model, '');
+      input.onEvent({ type: 'error', error: { type: 'provider.rate-limit', message: 'The inference service is overloaded.' } });
+      return { ok: false, sessionId: 'ses_err', lastText: '', error: 'The inference service is overloaded.' };
+    },
+  };
+  const task = core.sessions.createTask({ title: 'OC 报错', objective: 'x', worker: 'opencode' });
+  for (let index = 0; index < 30; index += 1) {
+    if (['review', 'blocked', 'cancelled'].includes(readSession(core, task.id)?.status)) break;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  const messages = core.sessions.chat(task.id).messages(20).messages;
+  assert.ok(messages.some((message) => message.kind === 'error' && message.text.includes('overloaded')));
+  assert.equal(readSession(core, task.id).workerModel, '');
 });
 
 test('会话工具：spawn / list / read / message', async () => {

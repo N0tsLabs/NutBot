@@ -61,6 +61,8 @@ export class OpenCodeWorker {
     this.version = '';
     this.active = new Map();
     this.checkedAt = 0;
+    this.modelList = [];
+    this.modelsCheckedAt = 0;
   }
 
   /** 同步探测；找到后缓存，避免每轮都跑 where/版本命令。 */
@@ -99,9 +101,38 @@ export class OpenCodeWorker {
     };
   }
 
+  /** OpenCode 可用的 `provider/model` 列表；用于避免把 NutBot 的模型 ID 硬塞给 OpenCode。 */
+  models(force = false) {
+    this.detect();
+    if (!this.binary) return [];
+    if (!force && this.modelList.length && Date.now() - this.modelsCheckedAt < 5 * 60_000) return this.modelList;
+    try {
+      const result = spawnSync(this.binary, ['models'], {
+        encoding: 'utf8',
+        windowsHide: true,
+        timeout: 20_000,
+      });
+      this.modelList = String(result.stdout || '')
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter((line) => /^[^\s]+\/[^\s]+$/.test(line));
+    } catch {
+      this.modelList = [];
+    }
+    this.modelsCheckedAt = Date.now();
+    return this.modelList;
+  }
+
+  /** 只有 OpenCode 明确列出该模型时才传 `--model`，否则用它自己的默认模型。 */
+  supportsModel(id) {
+    const value = String(id || '').trim();
+    if (!value) return false;
+    return this.models().includes(value);
+  }
+
   /**
    * 跑一轮 OpenCode。事件只回传原始 JSON，由 SessionService 负责翻译成 NutBot 消息。
-   * @param {{ taskId?: string, workdir: string, sessionId?: string, title?: string, prompt: string, files?: string[], auto?: boolean, signal?: AbortSignal, onEvent?: (event: any) => void }} input
+   * @param {{ taskId?: string, workdir: string, sessionId?: string, title?: string, prompt: string, files?: string[], model?: string, auto?: boolean, signal?: AbortSignal, onEvent?: (event: any) => void }} input
    */
   run(input) {
     this.detect();
@@ -112,6 +143,7 @@ export class OpenCodeWorker {
     const args = ['run', '--format', 'json'];
     if (input.sessionId) args.push('--session', String(input.sessionId));
     else if (input.title) args.push('--title', String(input.title).slice(0, 80));
+    if (input.model) args.push('--model', String(input.model));
     if (input.auto !== false) args.push('--auto');
     for (const file of input.files || []) {
       if (file) args.push('--file', String(file));
