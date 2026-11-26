@@ -66,6 +66,8 @@ const PROFILE_FIELDS = {
 
 /** 工具的中文名：界面里不直接暴露内部工具名。 */
 const TOOL_LABELS = {
+  opencode: 'OpenCode',
+  permission: 'OpenCode 授权',
   list_devices: '查看设备',
   update_persona: '更新人格',
   list_dir: '列出目录',
@@ -1503,7 +1505,9 @@ function approvalNode(approval) {
         h('div', { class: 'approval-detail' }, detail),
       ),
     ),
-    h('div', { class: 'approval-hint' }, '仅这次：只放行这一次；本对话都允许：这个对话里同一工具不再询问。'),
+    h('div', { class: 'approval-hint' }, approval.tool === 'opencode'
+      ? '仅这次：只放行这一个动作；本对话都允许：让 OpenCode 记住这类操作，之后不再询问。'
+      : '仅这次：只放行这一次；本对话都允许：这个对话里同一工具不再询问。'),
     h('div', { class: 'approval-pop-actions' },
       h('button', { class: 'sm ghost', onclick: (event) => decide(false, event.target) }, '拒绝'),
       h('button', { class: 'sm ghost', onclick: (event) => decide(true, event.target, 'session') }, '本对话都允许'),
@@ -1897,12 +1901,20 @@ async function refreshChat(sid = state.chat.sessionId) {
     state.chat.cacheSid = sid;
   }
   const seq = ++chatLoadSeq;
-  const data = await api(`/api/chat/messages?limit=60&sid=${encodeURIComponent(sid)}`);
+  const [data, pending] = await Promise.all([
+    api(`/api/chat/messages?limit=60&sid=${encodeURIComponent(sid)}`),
+    api('/api/approvals').catch(() => null),
+  ]);
   // 慢请求回来时如果已经切了会话/有更新的请求，丢掉旧结果。
   if (seq !== chatLoadSeq || sid !== state.chat.sessionId) return;
   state.chat.messages = normalizeChatMessages(data.messages || []);
   state.chat.hasMore = Boolean(data.hasMore);
   state.chat.loaded = true;
+  const known = new Set(state.chat.approvals.map((item) => item.id));
+  for (const item of pending?.approvals || []) {
+    if ((item.sessionId || 'main') !== sid || known.has(item.id)) continue;
+    state.chat.approvals.push({ id: item.id, tool: item.tool, args: item.args });
+  }
   renderChatList({ autoScroll: true });
   updateChatChrome();
 }

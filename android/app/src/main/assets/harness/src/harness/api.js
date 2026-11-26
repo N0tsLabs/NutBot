@@ -119,6 +119,7 @@ export function createApi(core) {
     ['GET', '/api/models', 'admin', listModels],
     ['GET', '/api/chat/messages', 'admin', chatMessages],
     ['GET', '/api/sessions', 'admin', listSessionsApi],
+    ['GET', '/api/approvals', 'admin', listApprovalsApi],
     ['GET', '/api/phone/status', 'admin', phoneStatus],
     ['GET', '/api/phone/connect', 'admin', phoneConnect],
     ['POST', '/api/phone/pair/start', 'admin', phonePairStart],
@@ -1445,6 +1446,11 @@ function phoneResult({ core, body }) {
   return core.phone.result(body?.phoneId, body?.token, body?.commandId, body);
 }
 
+function listApprovalsApi({ core }) {
+  assertInitialized(core);
+  return { ok: true, approvals: core.sessions?.listApprovals?.() || core.chat.listApprovals() };
+}
+
 function listSessionsApi({ core }) {
   assertInitialized(core);
   const data = core.sessions.list();
@@ -1664,7 +1670,10 @@ function chatApprove({ core, body }) {
   if (core.mode === 'client') return proxyChat(core, 'POST', '/api/chat/approve', body || {});
   const id = String(body?.id || '');
   if (!id) throw badRequest('缺少批准 ID');
-  core.chat.approve(id, Boolean(body?.approve), body?.scope === 'session' ? 'session' : 'once');
+  const scope = body?.scope === 'session' ? 'session' : 'once';
+  const approved = Boolean(body?.approve);
+  const sid = core.sessions?.approve?.(id, approved, scope) || '';
+  if (!sid) core.chat.approve(id, approved, scope);
   return { ok: true };
 }
 

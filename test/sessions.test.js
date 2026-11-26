@@ -93,6 +93,7 @@ function stubCore(options = {}) {
     logger: silent,
     autoContinue: options.autoContinue === true,
     continueDelayMs: 0,
+    opencodePollMs: 20,
     createChat: (sid) => new ChatService({
       core,
       sessionId: sid,
@@ -362,6 +363,116 @@ test('会话：OpenCode 拒绝权限时写回提示', async () => {
   }
   const messages = core.sessions.chat(task.id).messages(20).messages;
   assert.ok(messages.some((message) => message.kind === 'error' && message.text.includes('完全权限')));
+});
+
+test('会话：OpenCode API 模式轮询消息并提交验收', async () => {
+  const core = stubCore();
+  const now = Date.now();
+  const created = [];
+  let prompted = null;
+  core.opencode = {
+    available: () => true,
+    supportsModel: () => false,
+    apiAvailable: async () => true,
+    apiSession: async () => null,
+    apiCreateSession: async (input) => {
+      created.push(input);
+      return { id: 'ses_api', model: { providerID: 'opencode-go', id: 'deepseek-v4.1-flash' } };
+    },
+    apiPrompt: async (sessionId, input) => {
+      prompted = { sessionId, input };
+      return { id: 'msg_user', time: { created: now } };
+    },
+    apiPermissions: async () => [],
+    apiMessages: async () => ([
+      { id: 'msg_idle', type: 'idle', outcome: 'succeeded', time: { created: now + 5 } },
+      { id: 'msg_a1', type: 'assistant', time: { created: now + 2, completed: now + 3 }, finish: 'stop', content: [{ type: 'text', text: 'API 完成' }], tokens: { input: 7, output: 3 } },
+      { id: 'msg_user', type: 'user', time: { created: now }, text: '原始提示不用重复导入' },
+    ]),
+    apiReplyPermission: async () => null,
+    apiInterrupt: async () => null,
+  };
+  const task = core.sessions.createTask({ title: 'API 任务', objective: 'x', worker: 'opencode' });
+  for (let index = 0; index < 100; index += 1) {
+    if (readSession(core, task.id)?.status === 'review') break;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  const done = readSession(core, task.id);
+  assert.equal(done.status, 'review');
+  assert.equal(done.workerSessionId, 'ses_api');
+  assert.equal(created[0].workdir, done.workdir);
+  assert.ok(prompted?.input.text.includes('x'));
+  const messages = core.sessions.chat(task.id).messages(20).messages;
+  assert.ok(messages.some((message) => message.role === 'assistant' && message.text.includes('API 完成')));
+  assert.equal(messages.filter((message) => message.role === 'user' && message.text.includes('原始提示')).length, 0);
+});
+
+test('会话：OpenCode 权限请求变成授权卡，允许后回给 OpenCode', async () => {
+  const core = stubCore();
+  const now = Date.now();
+  const replies = [];
+  let permissionRounds = 0;
+  core.opencode = {
+    available: () => true,
+    supportsModel: () => false,
+    apiAvailable: async () => true,
+    apiSession: async () => null,
+    apiCreateSession: async () => ({ id: 'ses_perm' }),
+    apiPrompt: async () => ({ id: 'msg_user', time: { created: now } }),
+    apiPermissions: async () => {
+      permissionRounds += 1;
+      if (permissionRounds === 1) {
+        return [{ id: 'per_1', sessionID: 'ses_perm', action: 'shell', resources: ['echo hi'] }];
+      }
+      if (permissionRounds === 3) {
+        return [{ id: 'per_2', sessionID: 'ses_perm', action: 'edit', resources: ['a.js'] }];
+      }
+      if (permissionRounds === 5) {
+        return [{ id: 'per_3', sessionID: 'ses_perm', action: 'write', resources: ['b.js'] }];
+      }
+      return [];
+    },
+    apiMessages: async () => (permissionRounds >= 6
+      ? [
+        { id: 'msg_idle', type: 'idle', outcome: 'succeeded', time: { created: now + 9 } },
+        { id: 'msg_a1', type: 'assistant', time: { created: now + 2, completed: now + 3 }, finish: 'stop', content: [{ type: 'text', text: '权限处理完成' }] },
+      ]
+      : [
+        { id: 'msg_a1', type: 'assistant', time: { created: now + 2, completed: now + 3 }, finish: 'tool-calls', content: [{ type: 'text', text: '权限处理中' }] },
+      ]),
+    apiReplyPermission: async (sessionId, requestId, decision) => {
+      replies.push({ sessionId, requestId, decision });
+      return null;
+    },
+    apiInterrupt: async () => null,
+  };
+  const task = core.sessions.createTask({ title: '授权任务', objective: 'x', worker: 'opencode' });
+
+  const findApproval = async (tool) => {
+    for (let index = 0; index < 200; index += 1) {
+      const item = core.sessions.listApprovals().find((approval) => approval.tool === 'opencode' && approval.args?.action === tool);
+      if (item) return item;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    return null;
+  };
+
+  const first = await findApproval('shell');
+  assert.ok(first, '应该出现 shell 授权卡');
+  core.sessions.approve(first.id, true, 'once');
+  const second = await findApproval('edit');
+  assert.ok(second, '应该出现 edit 授权卡');
+  core.sessions.approve(second.id, true, 'session');
+  const third = await findApproval('write');
+  assert.ok(third, '应该出现 write 授权卡');
+  core.sessions.approve(third.id, false, 'once');
+
+  for (let index = 0; index < 100; index += 1) {
+    if (readSession(core, task.id)?.status === 'review') break;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  assert.equal(readSession(core, task.id).status, 'review');
+  assert.deepEqual(replies.map((item) => [item.requestId, item.decision]), [['per_1', 'once'], ['per_2', 'always'], ['per_3', 'reject']]);
 });
 
 test('会话工具：spawn / list / read / message', async () => {

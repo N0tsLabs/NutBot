@@ -47,6 +47,8 @@ export class SessionService {
     /** OpenCode worker 的运行中任务与排队消息。 */
     this.opencodeRuns = new Map();
     this.opencodeQueue = new Map();
+    /** API 模式轮询间隔；测试可以调小，生产默认 1.2 秒。 */
+    this.opencodePollMs = Math.max(20, Number(options.opencodePollMs) || 1200);
   }
 
   chat(sid = MAIN_SESSION) {
@@ -315,6 +317,13 @@ export class SessionService {
   }
 
   async runOpenCode(sid, prompt, files = [], autoApprove = false) {
+    if (await this.core.opencode?.apiAvailable?.()) {
+      return this.runOpenCodeApi(sid, prompt, files, autoApprove);
+    }
+    return this.runOpenCodeCli(sid, prompt, files, autoApprove);
+  }
+
+  async runOpenCodeCli(sid, prompt, files = [], autoApprove = false) {
     const session = readSession(this.core, sid);
     if (!session) return;
     if (session.autoApprove !== (autoApprove === true)) {
@@ -451,6 +460,275 @@ export class SessionService {
     } catch (err) {
       finishMessage();
       this.failTask(sid, `OpenCode 启动失败：${err.message}`);
+    } finally {
+      this.opencodeRuns.delete(sid);
+    }
+  }
+
+
+  /**
+   * HTTP API 模式：轮询 OpenCode 的会话与权限请求。
+   * 好处是权限请求不会被非交互模式立刻拒绝，而是变成 NutBot 的授权卡。
+   */
+  async runOpenCodeApi(sid, prompt, files = [], autoApprove = false) {
+    const session = readSession(this.core, sid);
+    if (!session) return;
+    if (session.autoApprove !== (autoApprove === true)) {
+      updateSession(this.core, sid, { autoApprove: autoApprove === true });
+      this.emitUpdated(sid);
+    }
+    const chat = this.chat(sid);
+    const runId = randomId('run', 10);
+    const controller = new AbortController();
+    const startedAt = Date.now();
+    const modelConfig = this.core.state?.models?.() || {};
+    const configuredModel = modelConfig.default
+      ? `${modelConfig.default.provider}/${modelConfig.default.model}`
+      : '';
+    const model = configuredModel && this.core.opencode.supportsModel?.(configuredModel) ? configuredModel : '';
+    this.opencodeRuns.set(sid, { controller, runId, api: true, sessionId: session.workerSessionId || '' });
+
+    let steps = 0;
+    let toolCount = 0;
+    const usage = { input: 0, output: 0 };
+    let lastAssistant = null;
+    let lastText = '';
+    let lastMessageId = '';
+    let openSessionId = session.workerSessionId || '';
+    const handledPermissions = new Set();
+    const imported = new Set();
+    const promptIds = new Set();
+    let turnStartedAt = 0;
+
+    const finishMessage = () => {
+      if (!lastAssistant) return;
+      const updated = {
+        ...lastAssistant,
+        runMs: Date.now() - startedAt,
+        steps,
+        toolCount,
+        usage,
+      };
+      this.core.state.set(`thread/msg/${updated.id}`, updated);
+      chat.emit({ type: 'message.updated', message: updated });
+    };
+
+    const importAssistant = (message) => {
+      (message.content || []).forEach((part, index) => {
+        if (part?.type === 'text' && String(part.text || '').trim()) {
+          lastText = String(part.text);
+          lastAssistant = this.appendOpenCodeMessage(sid, {
+            role: 'assistant',
+            kind: 'text',
+            text: lastText,
+            externalId: `${message.id}:text:${index}`,
+          }, runId);
+        } else if (part?.type === 'tool') {
+          toolCount += 1;
+          const state = part.state || {};
+          const content = Array.isArray(state.content)
+            ? state.content.filter((item) => item?.type === 'text').map((item) => item.text).join('\n')
+            : '';
+          const ok = state.status === 'completed';
+          const start = part.time?.ran || part.time?.created;
+          const end = part.time?.completed;
+          this.appendOpenCodeMessage(sid, {
+            role: 'tool',
+            kind: 'tool',
+            tool: String(part.name || 'tool'),
+            args: state.input || {},
+            ok,
+            ms: start && end ? Number(end) - Number(start) : null,
+            result: { output: String(content || state.output || '').slice(0, 6000) },
+            text: ok
+              ? String(content || state.output || `${part.name || 'tool'} 完成`).slice(0, 240)
+              : String(state.error?.message || content || `${part.name || 'tool'} 失败`).slice(0, 240),
+            externalId: `${message.id}:tool:${index}`,
+          }, runId);
+        }
+      });
+      usage.input += Number(message.tokens?.input) || 0;
+      usage.output += Number(message.tokens?.output) || 0;
+      steps += 1;
+    };
+
+    const sleep = (ms) => new Promise((resolve) => {
+      let timer = null;
+      const onAbort = () => {
+        if (timer) clearTimeout(timer);
+        resolve();
+      };
+      timer = setTimeout(() => {
+        controller.signal.removeEventListener('abort', onAbort);
+        resolve();
+      }, ms);
+      controller.signal.addEventListener('abort', onAbort, { once: true });
+    });
+
+    try {
+      // 1. 优先复用已有 session；被删掉就重建。
+      if (openSessionId) {
+        const existing = await this.core.opencode.apiSession(openSessionId).catch(() => null);
+        if (!existing) openSessionId = '';
+      }
+      if (!openSessionId) {
+        const [providerID, ...rest] = model.split('/');
+        const modelRef = model ? { providerID, id: rest.join('/') } : null;
+        const created = await this.core.opencode.apiCreateSession({
+          workdir: session.workdir,
+          title: session.title,
+          model: modelRef,
+        });
+        openSessionId = created?.id || '';
+        if (!openSessionId) throw new Error('OpenCode 没返回 session ID');
+        updateSession(this.core, sid, { workerSessionId: openSessionId });
+        this.opencodeRuns.set(sid, { controller, runId, api: true, sessionId: openSessionId });
+        this.emitUpdated(sid);
+      }
+      if (model && session.workerModel !== model) {
+        updateSession(this.core, sid, { workerModel: model });
+        this.emitUpdated(sid);
+      }
+
+      // 2. 发 prompt，之后靠轮询拿消息和权限请求。
+      const sent = await this.core.opencode.apiPrompt(openSessionId, { text: prompt, files });
+      if (sent?.id) promptIds.add(sent.id);
+      turnStartedAt = Number(sent?.time?.created) || Date.now();
+
+      let idle = null;
+      let failures = 0;
+      const deadline = startedAt + 60 * 60 * 1000;
+      for (;;) {
+        if (controller.signal.aborted) break;
+        if (Date.now() > deadline) {
+          await this.core.opencode.apiInterrupt(openSessionId);
+          throw new Error('OpenCode 运行超过 60 分钟，已中断');
+        }
+
+        // 先处理权限，避免会话一直卡着。
+        const permissions = await this.core.opencode.apiPermissions(session.workdir).catch(() => []);
+        for (const item of permissions) {
+          if (item?.sessionID !== openSessionId || handledPermissions.has(item.id)) continue;
+          handledPermissions.add(item.id);
+          let decision = { approved: autoApprove === true, scope: 'once' };
+          if (!autoApprove) {
+            decision = await chat.requestApproval({
+              tool: 'opencode',
+              args: {
+                action: item.action,
+                resources: item.resources || [],
+                ...(item.action === 'shell' ? { command: (item.resources || []).join(' ') } : {}),
+              },
+            });
+          }
+          const reply = !decision.approved ? 'reject' : decision.scope === 'session' ? 'always' : 'once';
+          await this.core.opencode.apiReplyPermission(
+            openSessionId,
+            item.id,
+            reply,
+            decision.approved ? '' : '用户拒绝了这次操作',
+          ).catch((err) => {
+            this.logger?.warn?.('OpenCode 权限回复失败', { session: sid, error: err.message });
+          });
+          this.appendOpenCodeMessage(sid, {
+            role: 'tool',
+            kind: 'tool',
+            tool: 'permission',
+            args: {
+              action: item.action,
+              resources: item.resources || [],
+              ...(item.action === 'shell' ? { command: (item.resources || []).join(' ') } : {}),
+            },
+            ok: decision.approved === true,
+            text: decision.approved
+              ? `已允许 ${item.action}${decision.scope === 'session' ? '（本对话都允许）' : ''}`
+              : `已拒绝 ${item.action}`,
+            result: { output: (item.resources || []).join('\n').slice(0, 2000) },
+          }, runId);
+        }
+
+        const messages = await this.core.opencode.apiMessages(openSessionId, 100).catch(() => null);
+        if (!messages) {
+          failures += 1;
+          if (failures >= 5 && !controller.signal.aborted) throw new Error('OpenCode 服务连接中断');
+        } else {
+          failures = 0;
+          const fresh = messages
+            .filter((message) => Number(message?.time?.created || 0) >= turnStartedAt)
+            .sort((left, right) => Number(left.time?.created || 0) - Number(right.time?.created || 0));
+          for (const message of fresh) {
+            if (!message?.id || imported.has(message.id)) continue;
+            if (message.type === 'idle') {
+              imported.add(message.id);
+              idle = message;
+              continue;
+            }
+            if (message.type === 'user') {
+              imported.add(message.id);
+              if (!promptIds.has(message.id) && String(message.text || '').trim()) {
+                this.appendOpenCodeMessage(sid, {
+                  role: 'user',
+                  kind: 'text',
+                  text: String(message.text),
+                  externalId: message.id,
+                }, runId);
+              }
+              lastMessageId = message.id;
+              continue;
+            }
+            if (message.type !== 'assistant') continue;
+            const completed = Boolean(message.time?.completed || message.finish);
+            if (!completed) continue;
+            imported.add(message.id);
+            importAssistant(message);
+            lastMessageId = message.id;
+          }
+        }
+        if (idle) break;
+        await sleep(this.opencodePollMs);
+      }
+
+      if (controller.signal.aborted) {
+        await this.core.opencode.apiInterrupt(openSessionId);
+        finishMessage();
+        updateSession(this.core, sid, { status: 'cancelled', lastLine: '已停止' });
+        if (lastMessageId) updateSession(this.core, sid, { workerLastMessageId: lastMessageId });
+        this.emitUpdated(sid);
+        return;
+      }
+
+      // 收尾再补一轮，避免 idle 和最后一条 assistant 消息分两次返回。
+      const tail = await this.core.opencode.apiMessages(openSessionId, 100).catch(() => []);
+      for (const message of (tail || []).slice().sort((a, b) => Number(a.time?.created || 0) - Number(b.time?.created || 0))) {
+        if (message.type !== 'assistant' || imported.has(message.id)) continue;
+        if (!message.time?.completed && !message.finish) continue;
+        imported.add(message.id);
+        importAssistant(message);
+        lastMessageId = message.id;
+      }
+      finishMessage();
+      if (lastMessageId) updateSession(this.core, sid, { workerLastMessageId: lastMessageId });
+
+      const outcome = String(idle?.outcome || 'succeeded');
+      const ok = !idle || outcome === 'succeeded';
+      if (ok) {
+        bumpRound(this.core, sid);
+        const queue = this.opencodeQueue.get(sid) || [];
+        if (queue.length) {
+          const next = queue.shift();
+          if (queue.length) this.opencodeQueue.set(sid, queue);
+          else this.opencodeQueue.delete(sid);
+          await this.runOpenCode(sid, next.text, next.attachments?.files || [], next.autoApprove === true);
+          return;
+        }
+        this.submitForReview(sid, lastText || 'OpenCode 已完成', []);
+      } else {
+        bumpRound(this.core, sid);
+        this.failTask(sid, idle?.error?.message || lastText || `OpenCode 执行失败（${outcome}）`);
+      }
+    } catch (err) {
+      finishMessage();
+      this.failTask(sid, `OpenCode 执行失败：${err.message}`);
     } finally {
       this.opencodeRuns.delete(sid);
     }
@@ -628,6 +906,11 @@ export class SessionService {
     const run = this.opencodeRuns.get(sid);
     if (run) {
       run.controller.abort();
+      const chat = this.chats.get(sid);
+      if (chat) {
+        for (const item of chat.listApprovals?.() || []) chat.approve(item.id, false, 'once');
+      }
+      if (run.api && run.sessionId) this.core.opencode?.apiInterrupt?.(run.sessionId);
       return true;
     }
     const chat = this.chats.get(sid);

@@ -573,7 +573,12 @@ export class HarnessCore {  /**
         this.sessions.handleRunEnd(payload.sessionId, payload);
       }
       if (payload.type === 'approval' && payload.sessionId !== 'main') {
-        this.sessions.handleWaiting(payload.sessionId, `要权限：${payload.tool}`);
+        this.sessions.handleWaiting(
+          payload.sessionId,
+          payload.tool === 'opencode'
+            ? '要权限：OpenCode 请求授权，等用户在授权卡上允许或拒绝'
+            : `要权限：${payload.tool}`,
+        );
       }
       if (payload.type === 'approval.resolved' && payload.sessionId !== 'main') {
         this.sessions.handleApprovalResolved(payload.sessionId);

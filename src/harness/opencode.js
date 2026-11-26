@@ -8,9 +8,9 @@
  * OpenCode TUI/CLI 也能看到同一个 session。
  */
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { basename, extname, join } from 'node:path';
 import { N0tsError } from '../core/errors.js';
 
 function desktopBinaries() {
@@ -40,6 +40,47 @@ function pathBinary() {
   }
 }
 
+/** OpenCode 后台服务注册文件；CLI 自己也是从这里拿到地址和密码。 */
+function serviceFile() {
+  const base = process.env.XDG_STATE_HOME || join(homedir(), '.local', 'state');
+  return join(base, 'opencode', 'service.json');
+}
+
+function appendQuery(params, key, value) {
+  if (value === undefined) return;
+  if (value === null) return params.append(key, 'null');
+  if (Array.isArray(value)) {
+    for (const item of value) appendQuery(params, key, item);
+    return;
+  }
+  if (typeof value === 'object') {
+    for (const [child, item] of Object.entries(value)) appendQuery(params, `${key}[${child}]`, item);
+    return;
+  }
+  params.append(key, String(value));
+}
+
+const MIME_BY_EXT = {
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.gif': 'image/gif',
+  '.webp': 'image/webp',
+  '.bmp': 'image/bmp',
+  '.pdf': 'application/pdf',
+};
+
+/** 模仿 OpenCode CLI 的 --file：文本内联，图片/PDF 走 data URL。 */
+function promptFilePart(file) {
+  const bytes = readFileSync(file);
+  const name = basename(file);
+  const mime = MIME_BY_EXT[extname(file).toLowerCase()] || '';
+  if (mime && (mime.startsWith('image/') || mime === 'application/pdf')) {
+    return { attachment: { uri: `data:${mime};base64,${bytes.toString('base64')}`, name } };
+  }
+  return { text: `<file name="${name}">\n${bytes.toString('utf8')}\n</file>` };
+}
+
 export function findOpenCodeBinary(core) {
   const configured = String(core?.state?.get?.('config/opencode/binary', '') || '').trim();
   if (configured && existsSync(configured)) return configured;
@@ -63,6 +104,10 @@ export class OpenCodeWorker {
     this.checkedAt = 0;
     this.modelList = [];
     this.modelsCheckedAt = 0;
+    this.apiCheckedAt = 0;
+    this.apiReady = false;
+    this.serviceCache = null;
+    this.serviceCachedAt = 0;
   }
 
   /** 同步探测；找到后缓存，避免每轮都跑 where/版本命令。 */
@@ -128,6 +173,153 @@ export class OpenCodeWorker {
     const value = String(id || '').trim();
     if (!value) return false;
     return this.models().includes(value);
+  }
+
+  /** 读取 OpenCode 后台服务的地址和 Basic Auth。 */
+  service() {
+    if (this.serviceCache && Date.now() - this.serviceCachedAt < 10_000) return this.serviceCache;
+    try {
+      const info = JSON.parse(readFileSync(serviceFile(), 'utf8'));
+      if (!info?.url || !info?.password) throw new Error('missing url/password');
+      this.serviceCache = {
+        url: String(info.url).replace(/\/$/, ''),
+        headers: {
+          authorization: 'Basic ' + Buffer.from(`opencode:${info.password}`).toString('base64'),
+        },
+      };
+    } catch {
+      this.serviceCache = null;
+    }
+    this.serviceCachedAt = Date.now();
+    return this.serviceCache;
+  }
+
+  /** 后台服务可用时优先走 HTTP API，这样才能看到并回复权限请求。 */
+  async apiAvailable(force = false) {
+    if (!force && this.apiCheckedAt && Date.now() - this.apiCheckedAt < 10_000) return this.apiReady;
+    const service = this.service();
+    this.apiCheckedAt = Date.now();
+    if (!service) return (this.apiReady = false);
+    try {
+      const res = await fetch(`${service.url}/api/info`, {
+        headers: service.headers,
+        signal: AbortSignal.timeout(1500),
+      });
+      this.apiReady = res.ok;
+    } catch {
+      this.apiReady = false;
+    }
+    return this.apiReady;
+  }
+
+  /**
+   * @param {string} pathname
+   * @param {{ method?: string, query?: Record<string, any>, body?: any, timeout?: number }} [options]
+   */
+  async api(pathname, { method = 'GET', query, body, timeout = 20_000 } = {}) {
+    const service = this.service();
+    if (!service) throw new N0tsError('OpenCode 后台服务没在运行', { code: 'opencode_service_missing', status: 503 });
+    const url = new URL(service.url + pathname);
+    for (const [key, value] of Object.entries(query || {})) appendQuery(url.searchParams, key, value);
+    const res = await fetch(url, {
+      method,
+      headers: {
+        ...service.headers,
+        ...(body === undefined ? {} : { 'content-type': 'application/json' }),
+      },
+      body: body === undefined ? undefined : JSON.stringify(body),
+      signal: AbortSignal.timeout(timeout),
+    });
+    const text = await res.text();
+    if (!res.ok) {
+      throw new N0tsError(`OpenCode API ${method} ${pathname} 失败（${res.status}）：${text.slice(0, 300)}`, {
+        code: 'opencode_api_failed',
+        status: 502,
+      });
+    }
+    if (!text) return null;
+    try {
+      return JSON.parse(text);
+    } catch {
+      return null;
+    }
+  }
+
+  async apiCreateSession({ workdir, title, model }) {
+    let permissions = null;
+    if (process.env.N0TS_OPENCODE_PERMISSIONS) {
+      try {
+        const parsed = JSON.parse(process.env.N0TS_OPENCODE_PERMISSIONS);
+        if (Array.isArray(parsed)) permissions = parsed;
+      } catch {
+        /* 测试用环境变量写错就忽略 */
+      }
+    }
+    const result = await this.api('/api/session', {
+      method: 'POST',
+      body: {
+        ...(title ? { title: String(title).slice(0, 80) } : {}),
+        location: { directory: workdir },
+        ...(model ? { model } : {}),
+        ...(permissions ? { permissions } : {}),
+      },
+    });
+    return result?.data || null;
+  }
+
+  async apiSession(sessionId) {
+    const result = await this.api(`/api/session/${encodeURIComponent(sessionId)}`, { timeout: 10_000 });
+    return result?.data || null;
+  }
+
+  async apiPrompt(sessionId, { text, files = [] }) {
+    const parts = files.filter(Boolean).map((file) => promptFilePart(file));
+    const inline = parts.filter((part) => part.text).map((part) => part.text);
+    const attachments = parts.filter((part) => part.attachment).map((part) => part.attachment);
+    const body = {
+      text: [String(text || ''), ...inline].filter(Boolean).join('\n\n'),
+      ...(attachments.length ? { files: attachments } : {}),
+    };
+    const result = await this.api(`/api/session/${encodeURIComponent(sessionId)}/prompt`, {
+      method: 'POST',
+      body,
+      timeout: 30_000,
+    });
+    return result?.data || null;
+  }
+
+  async apiMessages(sessionId, limit = 100) {
+    const result = await this.api(`/api/session/${encodeURIComponent(sessionId)}/message`, {
+      query: { limit, order: 'desc' },
+      timeout: 15_000,
+    });
+    return Array.isArray(result?.data) ? result.data : [];
+  }
+
+  async apiPermissions(workdir) {
+    const result = await this.api('/api/permission/request', {
+      query: { location: { directory: workdir } },
+      timeout: 10_000,
+    });
+    return Array.isArray(result?.data) ? result.data : [];
+  }
+
+  apiReplyPermission(sessionId, requestId, decision, message = '') {
+    return this.api(
+      `/api/session/${encodeURIComponent(sessionId)}/permission/${encodeURIComponent(requestId)}/reply`,
+      {
+        method: 'POST',
+        body: { decision, ...(message ? { message } : {}) },
+        timeout: 15_000,
+      },
+    );
+  }
+
+  apiInterrupt(sessionId) {
+    return this.api(`/api/session/${encodeURIComponent(sessionId)}/interrupt`, {
+      method: 'POST',
+      timeout: 10_000,
+    }).catch(() => null);
   }
 
   /**
