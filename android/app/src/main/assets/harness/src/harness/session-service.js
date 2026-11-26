@@ -384,6 +384,9 @@ export class SessionService {
 
       if (result.sessionId) {
         updateSession(this.core, sid, { workerSessionId: result.sessionId });
+        await this.syncOpenCodeSession(sid, { merge: false }).catch((err) => {
+          this.logger?.warn?.('OpenCode 会话归档失败', { session: sid, error: err.message });
+        });
       }
       if (result.stopped || controller.signal.aborted) {
         updateSession(this.core, sid, { status: 'cancelled', lastLine: '已停止' });
@@ -438,6 +441,74 @@ export class SessionService {
       this.failTask(sid, `续行失败：${err.message}`);
     });
     return true;
+  }
+
+  /**
+   * 从 OpenCode 官方导出补齐外部直接操作产生的消息。
+   * 第一次只记录游标（当前 run 已实时写入），之后只导入游标之后的消息。
+   */
+  async syncOpenCodeSession(sid, options = {}) {
+    const session = readSession(this.core, sid);
+    if (!session?.workerSessionId || !this.core.opencode?.available()) return { imported: 0, total: 0 };
+    const exported = await this.core.opencode.exportSession(session.workerSessionId, session.workdir);
+    const messages = Array.isArray(exported?.messages) ? exported.messages : [];
+    const lastId = String(session.workerLastMessageId || '');
+    const index = lastId ? messages.findIndex((message) => message.id === lastId) : -1;
+    const merge = options.merge !== false && Boolean(lastId) && index >= 0;
+    const slice = merge ? messages.slice(index + 1) : [];
+    let imported = 0;
+    for (const message of slice) {
+      imported += this.importOpenCodeExport(sid, message);
+    }
+    const newest = messages.at(-1)?.id || lastId;
+    if (newest) updateSession(this.core, sid, { workerLastMessageId: newest });
+    this.emitUpdated(sid);
+    return { imported, total: messages.length };
+  }
+
+  importOpenCodeExport(sid, message) {
+    if (!message || typeof message !== 'object') return 0;
+    let count = 0;
+    if (message.type === 'user' && String(message.text || '').trim()) {
+      this.appendOpenCodeMessage(sid, {
+        role: 'user',
+        kind: 'text',
+        text: String(message.text),
+        externalId: message.id,
+      }, `oc-${message.id}`);
+      count += 1;
+    }
+    if (message.type === 'assistant' && Array.isArray(message.content)) {
+      message.content.forEach((part, index) => {
+        if (part?.type === 'text' && String(part.text || '').trim()) {
+          this.appendOpenCodeMessage(sid, {
+            role: 'assistant',
+            kind: 'text',
+            text: String(part.text),
+            externalId: `${message.id}:text:${index}`,
+          }, `oc-${message.id}`);
+          count += 1;
+        } else if (part?.type === 'tool') {
+          const state = part.state || {};
+          const content = Array.isArray(state.content)
+            ? state.content.filter((item) => item?.type === 'text').map((item) => item.text).join('\n')
+            : '';
+          this.appendOpenCodeMessage(sid, {
+            role: 'tool',
+            kind: 'tool',
+            tool: part.name || 'tool',
+            args: state.input || {},
+            ok: state.status === 'completed',
+            ms: part.time?.end && part.time?.start ? Number(part.time.end) - Number(part.time.start) : null,
+            result: { output: String(content || state.output || '').slice(0, 6000) },
+            text: String(part.name || 'tool'),
+            externalId: `${message.id}:tool:${index}`,
+          }, `oc-${message.id}`);
+          count += 1;
+        }
+      });
+    }
+    return count;
   }
 
   scheduleContinue(sid) {

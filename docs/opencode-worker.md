@@ -39,6 +39,14 @@ opencode run --format json [--session <id>] [--file <path>] --auto "<prompt>"
 - 中断：`/api/chat/stop` → 杀掉当前 OpenCode 进程，任务标记取消
 - 附件：图片/文件先落到任务工作区 `.n0ts-attachments/`，再用 `--file` 传给 OpenCode
 - 任务详情显示执行引擎、OpenCode session ID、可展开的工具流水
+- **双向同步**：打开任务时用 `opencode session export` 补齐在 OpenCode 那边直接产生的消息；重复同步不会重复导入
+
+## 同步机制
+
+- 实时：`opencode run --format json` 的 text/tool 事件直接写任务消息。
+- 补齐：任务保存 `workerSessionId` 和 `workerLastMessageId`；打开任务或主助理 `read_task` 时导出 OpenCode 会话，只导入游标之后的消息。
+- 所以「助理派任务」和「直接点开任务」以及「在 OpenCode 里继续」最终都会进入同一份 NutBot 任务档案。
+- 图片/文件会先保存到任务工作区，再作为 `--file` 传给 OpenCode。当前 OpenCode 默认模型如果不支持视觉，会回复“无法查看图片”，但附件传递本身是成功的。
 
 ## OpenCode 侧能看到吗
 

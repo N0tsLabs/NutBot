@@ -2409,6 +2409,11 @@ async function switchSession(sid) {
   updateThreadHead();
   try {
     await refreshChat(sid);
+    const session = currentSession();
+    if (session?.worker === 'opencode' && session.workerSessionId) {
+      await api('/api/opencode/sync', { method: 'POST', body: { sid } }).catch(() => null);
+      await refreshChat(sid);
+    }
     await api('/api/sessions/update', { method: 'POST', body: { sid, action: 'read' } });
     await refreshSessions();
   } catch (err) {

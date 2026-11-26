@@ -1137,6 +1137,9 @@ export function createAssistantTools({ core, sessionId = 'main', workspace = '' 
       },
       async run(args = {}) {
         const task = resolveTask(core, args.id);
+        if (task.worker === 'opencode' && task.workerSessionId) {
+          await core.sessions.syncOpenCodeSession(task.id, { merge: true }).catch(() => {});
+        }
         const chat = core.sessions.chat(task.id);
         const messages = chat.messages(Math.min(30, Math.max(1, Number(args.limit) || 10))).messages;
         const events = core.sessions.events(task.id, { limit: 10 });

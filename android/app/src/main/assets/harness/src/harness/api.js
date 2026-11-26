@@ -169,6 +169,7 @@ export function createApi(core) {
     ['GET', '/api/browse/status', 'admin', browseStatus],
     ['POST', '/api/browse/connect', 'admin', browseConnect],
     ['GET', '/api/opencode/status', 'admin', openCodeStatus],
+    ['POST', '/api/opencode/sync', 'admin', openCodeSync],
     ['GET', '/api/models/catalog', 'admin', modelCatalog],
     ['GET', '/api/models/quick', 'admin', quickModels],
     ['POST', '/api/models/default', 'admin', setDefaultModel],
@@ -2226,6 +2227,13 @@ async function browseStatus({ core }) {
 function openCodeStatus({ core }) {
   assertInitialized(core);
   return { ok: true, ...(core.opencode?.status?.() || { installed: false }) };
+}
+
+async function openCodeSync({ core, body }) {
+  assertInitialized(core);
+  const sid = String(body?.sid || '');
+  if (!sid || !core.sessions.get(sid)) throw notFound('会话不存在');
+  return { ok: true, ...(await core.sessions.syncOpenCodeSession(sid, { merge: true })) };
 }
 
 /** 一键把 browse MCP 接入这个 Harness；扩展配对仍由用户在浏览器里完成。 */

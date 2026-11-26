@@ -222,4 +222,36 @@ export class OpenCodeWorker {
     }
     return true;
   }
+
+  /** 导出 OpenCode 的完整会话；用于补齐外部直接操作产生的消息。 */
+  exportSession(sessionId, workdir) {
+    this.detect();
+    if (!this.binary) return Promise.reject(new N0tsError('没有找到 OpenCode CLI', { code: 'opencode_missing', status: 503 }));
+    return new Promise((resolve, reject) => {
+      const child = spawn(this.binary, ['session', 'export', String(sessionId)], {
+        cwd: workdir || process.cwd(),
+        windowsHide: true,
+        stdio: ['ignore', 'pipe', 'pipe'],
+        env: { ...process.env },
+      });
+      let stdout = '';
+      let stderr = '';
+      child.stdout.setEncoding('utf8');
+      child.stderr.setEncoding('utf8');
+      child.stdout.on('data', (chunk) => { stdout += chunk; });
+      child.stderr.on('data', (chunk) => { stderr += chunk; });
+      child.on('error', reject);
+      child.on('close', (code) => {
+        if (code !== 0) {
+          reject(new N0tsError(stderr.trim() || `OpenCode 导出失败（${code}）`, { code: 'opencode_export_failed', status: 502 }));
+          return;
+        }
+        try {
+          resolve(JSON.parse(stdout));
+        } catch (err) {
+          reject(new N0tsError(`OpenCode 导出不是合法 JSON：${err.message}`, { code: 'opencode_export_invalid', status: 502 }));
+        }
+      });
+    });
+  }
 }
