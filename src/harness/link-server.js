@@ -20,7 +20,7 @@ import { initSse, sendJson, writeSse } from './http.js';
 import { completeJoin, JoinChallenges } from './join.js';
 import { RateLimiter } from '../core/rate-limit.js';
 
-const ONLINE_TTL_MS = 75_000;
+const ONLINE_TTL_MS = 30_000;
 const RPC_TIMEOUT_MS = 15_000;
 
 export class LinkServer {
@@ -43,7 +43,7 @@ export class LinkServer {
     /** @type {Map<string, { resolve: Function, timer: NodeJS.Timeout }>} */
     /** @type {Map<string, { resolve: Function, reject: Function, timer: any, encrypted?: boolean }>} */
     this.pending = new Map();
-    /** @type {Map<string, { tokenHash: string, lastSeen: number, name: string }>} */
+    /** @type {Map<string, { tokenHash: string, lastSeen: number, name: string, online?: boolean }>} */
     this.links = new Map();
     this.load();
   }
@@ -55,7 +55,10 @@ export class LinkServer {
   load() {
     if (!existsSync(this.linksFile)) return;
     const data = readJson(this.linksFile, { devices: {} });
-    for (const [id, entry] of Object.entries(data.devices || {})) this.links.set(id, entry);
+    // online 不落盘：重启后必须等设备重新连上/心跳，避免把上次的在线状态带进来。
+    for (const [id, entry] of Object.entries(data.devices || {})) {
+      this.links.set(id, { ...entry, online: false });
+    }
   }
 
   save() {
@@ -176,13 +179,23 @@ export class LinkServer {
     const entry = this.links.get(deviceId);
     if (!entry) return;
     entry.lastSeen = Date.now();
+    entry.online = true;
+  }
+
+  /** 通道主动断开时立刻判离线；lastSeen 保留为最后一次真实联系时间用于展示。 */
+  markOffline(deviceId) {
+    const entry = this.links.get(deviceId);
+    if (entry) entry.online = false;
   }
 
   isOnline(deviceId) {
     if (deviceId === this.serverId) return true;
-    if (this.channels.has(deviceId)) return true;
     const entry = this.links.get(deviceId);
-    return Boolean(entry && Date.now() - entry.lastSeen < ONLINE_TTL_MS);
+    if (!entry) return false;
+    if (Date.now() - Number(entry.lastSeen || 0) >= ONLINE_TTL_MS) return false;
+    // 通道存在不代表还活着（半开连接要靠心跳超时）；主动断开时 cleanup 会把 online 置 false。
+    if (entry.online === false) return false;
+    return this.channels.has(deviceId) || entry.online === true;
   }
 
   revoke(deviceId) {
@@ -235,9 +248,11 @@ export class LinkServer {
 
     const cleanup = () => {
       clearInterval(ping);
-      if (this.channels.get(deviceId) === res) this.channels.delete(deviceId);
-      this.touch(deviceId);
-      this.save();
+      if (this.channels.get(deviceId) === res) {
+        this.channels.delete(deviceId);
+        this.markOffline(deviceId);
+        this.save();
+      }
     };
     req.on('close', cleanup);
     res.on('close', cleanup);

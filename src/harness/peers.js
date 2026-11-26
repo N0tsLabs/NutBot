@@ -13,7 +13,7 @@ import { peerRequest, signHeaders } from './pairing.js';
 import { defaultSyncConfig } from './defaults.js';
 import { currentEpoch } from '../core/config.js';
 
-const ONLINE_TTL_MS = 75_000;
+const ONLINE_TTL_MS = 35_000;
 
 export class PeerManager {
   /**

@@ -46,7 +46,7 @@ export class ServerLink {
     if (!this.serverUrl) return;
     this.stopped = false;
     void this.loop();
-    this.heartbeatTimer = setInterval(() => void this.heartbeat(), 20_000);
+    this.heartbeatTimer = setInterval(() => void this.heartbeat(), 10_000);
     this.heartbeatTimer.unref?.();
   }
 

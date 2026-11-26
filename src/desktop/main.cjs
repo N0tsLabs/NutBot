@@ -77,6 +77,7 @@ let coreInfo = null;
 /** @type {any} */
 let logger = console;
 let quitting = false;
+let hideNotified = false;
 let updater = null;
 
 // 中文产品名统一为「坚果助手」，英文名 NutBot；N0ts 是作者/组织名。
@@ -235,6 +236,14 @@ function createWindow() {
     if (quitting) return;
     event.preventDefault();
     mainWindow.hide();
+    // 关窗口只是隐藏到托盘；说清楚，避免用户以为已经退出、设备却还显示在线。
+    if (!hideNotified && Notification.isSupported()) {
+      hideNotified = true;
+      new Notification({
+        title: 'NutBot 仍在后台运行',
+        body: '关闭窗口只是隐藏到托盘。要完全退出，请右键托盘图标选择「退出」。',
+      }).show();
+    }
   });
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
     if (/^https?:/.test(url)) shell.openExternal(url);

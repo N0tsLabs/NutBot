@@ -800,7 +800,7 @@ async function refreshAll() {
   ]);
   renderChrome();
   clearInterval(state.onlineTimer);
-  state.onlineTimer = setInterval(refreshOnlineDevices, 20_000);
+  state.onlineTimer = setInterval(refreshOnlineDevices, 10_000);
   clearInterval(state.outboxTimer);
   state.outboxTimer = setInterval(refreshOutbox, 15_000);
 }
@@ -908,10 +908,14 @@ function renderOnlineDevices() {
 /** 拉一次在线设备（电脑），给左下角用。 */
 async function refreshOnlineDevices() {
   try {
-    const devices = await api('/api/devices').catch(() => ({ devices: [] }));
+    const devices = await api('/api/devices').catch(() => null);
+    if (!devices) throw new Error('devices_unavailable');
     state.devices = dedupeDevices(devices.devices || state.devices);
   } catch {
-    /* 离线时保留上一次结果 */
+    // 拉不到设备列表（例如客户端连不上大脑）时，不要把旧结果继续当在线。
+    state.devices = (state.devices || []).map((device) => (
+      device.self ? device : { ...device, online: false }
+    ));
   }
   renderOnlineDevices();
 }
