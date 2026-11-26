@@ -3117,26 +3117,33 @@ async function installUpdate() {
   renderUpdateBox();
 }
 
-function browserCardView(browser, onRefresh, onStart) {
+function browseCardView(browse, onRefresh, onConnect) {
+  const connected = Boolean(browse.connected);
+  const configured = Boolean(browse.configured);
+  const browserName = browse.browser?.name || '';
+  const statusText = connected
+    ? `已连接${browserName ? ` · ${browserName}` : ''}`
+    : !browse.installed
+      ? '还没有安装 Browse CLI'
+      : !configured
+        ? '已安装，尚未接入'
+        : browse.error
+          ? `未连接：${browse.error}`
+          : '已接入，等待浏览器扩展连接';
+
   return h('div', { class: 'card', style: 'display:grid;gap:12px' },
-    h('div', { class: 'row' },
-      h('span', { class: `browser-state ${browser.connected ? 'ok' : 'off'}` },
+    h('div', { class: 'row', style: 'gap:10px;flex-wrap:wrap' },
+      h('span', { class: `browser-state ${connected ? 'ok' : 'off'}` },
         h('span', { class: 'dot' }),
-        browser.connected
-          ? `已连接${browser.extensionVersion ? ` · 扩展 v${browser.extensionVersion}` : ''}`
-          : browser.running
-            ? '未连接：桥接已启动，但浏览器扩展还没连上'
-            : browser.installed
-              ? '未连接：桥接服务（daemon）没有运行'
-              : '未连接：还没有安装 Kimi 扩展',
+        statusText,
       ),
       h('span', { class: 'spacer' }),
-      browser.installed && !browser.running
+      !configured && browse.installed
         ? h('button', {
           class: 'primary sm',
-          title: '启动本机的 Kimi 桥接服务',
-          onclick: (event) => onStart?.(event.currentTarget),
-        }, '启动桥接')
+          title: '把 OpenCode Browse 接入为 MCP 工具',
+          onclick: (event) => onConnect?.(event.currentTarget),
+        }, '接入 Browse')
         : null,
       h('button', {
         class: 'ghost sm',
@@ -3144,38 +3151,39 @@ function browserCardView(browser, onRefresh, onStart) {
         onclick: (event) => onRefresh(event.currentTarget),
       }, '重新检测'),
     ),
-    browser.connected
-      ? h('div', { class: 'hint-box' }, 'Agent 可以通过 Kimi 浏览器扩展操作你当前登录的浏览器；点击、填表、打开页面会先弹审批。')
+    connected
+      ? h('div', { class: 'hint-box' },
+          `Agent 通过 OpenCode Browse 操作你日常登录的浏览器${browse.browser?.tabs ? `，当前 ${browse.browser.tabs} 个标签页` : ''}。它不内置 AI，只暴露浏览器操作；登录、2FA、支付会交还给你。`)
       : h('div', { class: 'hint-box', style: 'display:grid;gap:10px' },
-          h('div', {}, browser.installed ? '桥接已经装好了，点上面的「启动桥接」即可；如果扩展还没连上：' : '按 Kimi 官方步骤安装并连接扩展：'),
-          h('ol', { style: 'margin:0 0 0 18px;padding:0;display:grid;gap:4px' },
-            h('li', {}, '安装 Kimi 浏览器扩展（Chrome / Edge），并固定到工具栏；'),
-            h('li', {}, '打开扩展，按提示登录并允许连接本机；'),
-            browser.installed ? null : h('li', {}, '如果本机还没有桥接，先运行下面的官方安装命令；'),
-            h('li', {}, '回到这里点「重新检测」。'),
-          ),
-          h('div', { class: 'row' },
-            h('a', {
-              href: browser.installUrl || 'https://www.kimi.com/products/kimi-webbridge',
-              target: '_blank',
-              rel: 'noreferrer',
-              class: 'primary',
-              style: 'text-decoration:none',
-            }, '打开 Kimi 安装页'),
-            h('button', {
-              class: 'ghost sm',
-              onclick: async () => {
-                try {
-                  await navigator.clipboard.writeText(browser.installCommand || 'irm https://cdn.kimi.com/webbridge/install.ps1 | iex');
-                  toast('安装命令已复制');
-                } catch {
-                  toast('复制失败', true);
-                }
-              },
-            }, '复制安装命令'),
-          ),
-          browser.installed ? null : h('pre', { class: 'log', style: 'max-height:none;font-size:11px' },
-            browser.installCommand || 'irm https://cdn.kimi.com/webbridge/install.ps1 | iex'),
+          h('div', {}, !browse.installed
+            ? '先安装 OpenCode Browse CLI，然后在 Chrome / Edge 里安装它的扩展。'
+            : !configured
+              ? '已检测到 Browse CLI 和扩展。点「接入 Browse」后，助理就能通过 MCP 使用你日常浏览器的登录态。'
+              : 'Browse 已接入，但浏览器扩展还没连上。打开扩展完成配对后再点「重新检测」。'),
+          !configured
+            ? h('div', { class: 'row', style: 'flex-wrap:wrap' },
+                h('a', {
+                  href: browse.installUrl || 'https://opencode.ai/zh/product/browse',
+                  target: '_blank',
+                  rel: 'noreferrer',
+                  class: 'primary',
+                  style: 'text-decoration:none',
+                }, '打开 Browse 安装页'),
+                h('a', {
+                  href: browse.sourceUrl || 'https://github.com/anomalyco/browse',
+                  target: '_blank',
+                  rel: 'noreferrer',
+                  class: 'ghost sm',
+                  style: 'text-decoration:none',
+                }, '开源源码'),
+              )
+            : null,
+          !browse.installed
+            ? h('pre', { class: 'log', style: 'max-height:none;font-size:11px' },
+                process.platform === 'darwin'
+                  ? 'curl -fsSL https://opencode.ai/browse/install | bash'
+                  : 'irm https://opencode.ai/browse/install.ps1 | iex')
+            : null,
         ),
   );
 }
@@ -4334,7 +4342,7 @@ const views = {
     const personaName = h('input', { id: 'set-persona-name', value: persona.name });
     const userName = h('input', { id: 'set-user-name', value: identity.userName || '', placeholder: '它该怎么称呼你' });
     const voiceStatus = await api('/api/voice/status').catch(() => ({ supported: false, enabled: false, wakeWord: '坚果', autoSpeak: true }));
-    const browser = await api('/api/browser/status').catch(() => ({ connected: false, installed: false, running: false }));
+    const browser = await api('/api/browse/status').catch(() => ({ connected: false, installed: false, configured: false }));
     const voiceEnabled = switchInput({ checked: voiceStatus.enabled });
     const voiceWake = h('input', { value: voiceStatus.wakeWord || '坚果', placeholder: '唤醒词，例如 坚果、贾维斯' });
     const voiceLang = menuSelect({
@@ -4687,15 +4695,15 @@ const views = {
       h('div', { class: 'section-title' }, h('h2', {}, '浏览器')),
       (() => {
         // 只换这一张卡片：不要因为检测浏览器把整页（包括正在填的表单）重渲染。
-        const makeCard = (status) => browserCardView(
+        const makeCard = (status) => browseCardView(
           status,
           async (button) => {
             button.disabled = true;
             button.textContent = '检测中…';
             try {
-              const next = await api('/api/browser/status');
+              const next = await api('/api/browse/status');
               button.closest('.card')?.replaceWith(makeCard(next));
-              toast(next.connected ? '浏览器已连接' : '还是没连上，按提示再试一次');
+              toast(next.connected ? `浏览器已连接${next.browser?.name ? `：${next.browser.name}` : ''}` : '还没有连上，按提示检查扩展');
             } catch (err) {
               button.disabled = false;
               button.textContent = '重新检测';
@@ -4704,14 +4712,14 @@ const views = {
           },
           async (button) => {
             button.disabled = true;
-            button.textContent = '启动中…';
+            button.textContent = '接入中…';
             try {
-              const next = await api('/api/browser/start', { method: 'POST' });
+              const next = await api('/api/browse/connect', { method: 'POST' });
               button.closest('.card')?.replaceWith(makeCard(next));
-              toast(next.connected ? '浏览器已连接' : '桥接已启动，去扩展里点一下连接');
+              toast(next.connected ? 'Browse 已接入，浏览器已连接' : 'Browse 已接入，去扩展里完成配对');
             } catch (err) {
               button.disabled = false;
-              button.textContent = '启动桥接';
+              button.textContent = '接入 Browse';
               toast(err.message, true);
             }
           },

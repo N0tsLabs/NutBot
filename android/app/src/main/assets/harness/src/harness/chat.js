@@ -808,6 +808,7 @@ export class ChatService {
     const modelContext = Number(modelInfo?.context) || 0;
     const contextThreshold = this.compactThreshold
       || (modelContext >= 32_000 ? Math.min(48_000, Math.floor(modelContext * 0.45)) : DEFAULT_COMPACT_THRESHOLD);
+    const browseReady = (this.core.mcp?.entriesView?.() || []).some((entry) => entry.server === 'browse');
 
     const identity = this.core.state.identity();
     const device = this.core.settings.device;
@@ -895,7 +896,9 @@ export class ChatService {
         : 'Windows 上 run 默认用 PowerShell；命令失败时先读错误再换写法重试，不要直接放弃。',
       process.platform === 'android'
         ? ''
-        : '浏览器操作优先用 browser_* 工具（Kimi 浏览器扩展）；如果返回未连接，提示用户到设置页安装/连接 Kimi 扩展，不要改用 run 启动浏览器代替。',
+        : browseReady
+          ? '浏览器操作用 mcp_browse_execute（OpenCode Browse）：它在你日常登录的浏览器里执行 Playwright JS，可以在一条脚本里完成 page.goto / snapshot / ref 点击 / 填写。登录、2FA、支付确认要用 handoff() 交还用户，绝不代付；不要再用 Kimi 的 browser_*。'
+          : '浏览器操作优先用 browser_* 工具（Kimi 浏览器扩展）；如果返回未连接，提示用户到设置页安装/连接扩展，不要改用 run 启动浏览器代替。',
       '需要操作安卓手机时用 phone_* 工具：先 phone_status 看在线设备，手机已作为集群设备在线就直接用（phone_tree 看界面、phone_screenshot 看不清时截图），不要再提配对码；只有 phone_status 的 online 为 false 时才让用户检查手机 App 是否打开、是否和电脑在同一网络。',
       '手机界面读不到文字（phone_tree 返回很少节点或带 suggestion）时，改用 phone_screenshot：截图会作为图片给你看，再按坐标点击。只是自己观察界面时传 share=false；用户明确要图时才让它发到聊天，避免刷屏。',
       '手机上遇到登录墙、验证码、支付确认，必须停下来让用户自己处理，绝不代替用户登录或付款。',
@@ -955,6 +958,13 @@ export class ChatService {
     const tools = process.platform === 'android'
       ? filterAndroidTools({ ...this.tools, ...mcpTools, ...remoteMcpTools }, { task: this.sessionId !== 'main' })
       : { ...this.tools, ...mcpTools, ...remoteMcpTools };
+    // 接入了 OpenCode Browse 就不再把旧的 Kimi browser_* 暴露给模型。
+    if (tools.mcp_browse_execute) {
+      for (const name of [
+        'browser_navigate', 'browser_snapshot', 'browser_click',
+        'browser_fill', 'browser_screenshot', 'browser_close',
+      ]) delete tools[name];
+    }
     // 只把当前角色该用的工具交给模型：任务不能再开任务/验收，主会话也不提交验收。
     // 工具对象本身保留守卫，程序化调用仍会得到明确错误。
     if (this.sessionId === 'main') {

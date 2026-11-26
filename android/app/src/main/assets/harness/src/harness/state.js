@@ -409,6 +409,8 @@ export class HarnessState {
       deviceId: String(server.deviceId || '').slice(0, 64),
       description: String(server.description || '').slice(0, 200),
       enabled: server.enabled !== false,
+      /** 信任服务：不再对每个写操作弹批准（用于用户明确接入的浏览器等本机工具）。 */
+      autoApprove: server.autoApprove === true,
       command: server.transport === 'stdio' || (!server.url && server.command) ? String(server.command || '') : '',
       args: Array.isArray(server.args) ? server.args.map(String).slice(0, 32) : [],
       env: sanitizeMap(server.env),

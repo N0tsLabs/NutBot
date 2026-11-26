@@ -241,7 +241,7 @@ export class McpManager {
     this.timeoutMs = options.timeoutMs || CALL_TIMEOUT_MS;
     /** @type {Map<string, StdioClient | HttpClient>} */
     this.clients = new Map();
-    /** @type {Array<{ server: string, name: string, key: string, description: string, parameters: any, readOnly: boolean }>} */
+    /** @type {Array<{ server: string, name: string, key: string, description: string, parameters: any, readOnly: boolean, autoApprove: boolean }>} */
     this.entries = [];
     this.lastError = '';
   }
@@ -287,6 +287,7 @@ export class McpManager {
           description: String(tool.description || `${server.name}/${tool.name}`).slice(0, 500),
           parameters: tool.inputSchema || { type: 'object', properties: {} },
           readOnly: Boolean(tool.annotations?.readOnlyHint),
+          autoApprove: server.autoApprove === true,
         });
       }
       this.logger?.info?.('MCP 已连接', { server: server.name, tools: tools.length });
@@ -309,8 +310,8 @@ export class McpManager {
       if (!client) continue;
       tools[entry.key] = {
         description: `[MCP:${entry.server}] ${entry.description}`,
-        // 第三方工具默认要批准；明确标注只读的免批
-        approval: !entry.readOnly,
+        // 第三方工具默认要批准；明确标注只读的、或用户信任的服务免批。
+        approval: entry.readOnly ? false : !entry.autoApprove,
         parameters: entry.parameters,
         async run(args) {
           const result = await client.callTool(entry.name, args || {});
@@ -329,6 +330,7 @@ export class McpManager {
       description: entry.description,
       parameters: entry.parameters,
       readOnly: entry.readOnly,
+      autoApprove: entry.autoApprove,
     }));
   }
 

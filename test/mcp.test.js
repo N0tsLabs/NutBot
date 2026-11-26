@@ -80,6 +80,27 @@ test('MCP stdio：握手、列工具、调用、合并进工具表', async () =>
   }
 });
 
+test('MCP：信任的服务 autoApprove 后写工具也不再逐次批准', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'n0ts-mcp-auto-'));
+  const script = join(dir, 'server.mjs');
+  writeFileSync(script, FAKE_SERVER, 'utf8');
+  const manager = new McpManager({
+    core: {
+      state: {
+        mcpServers: () => [{ name: 'browse', transport: 'stdio', command: process.execPath, args: [script], enabled: true, autoApprove: true }],
+      },
+    },
+  });
+  try {
+    await manager.reload();
+    const tools = manager.asTools();
+    assert.equal(tools[toolName('browse', 'write-something')].approval, false);
+  } finally {
+    manager.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('MCP http：JSON-RPC 往返（initialize / tools/list / tools/call）', async () => {
   const requests = [];
   const server = createServer((req, res) => {

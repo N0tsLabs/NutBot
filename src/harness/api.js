@@ -8,6 +8,7 @@
  */
 import { createReadStream, existsSync, readFileSync, statSync } from 'node:fs';
 import { basename, dirname, extname, join, normalize, resolve } from 'node:path';
+import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { VERSION, saveLocalSettings } from '../core/config.js';
 import { badRequest, N0tsError, notFound, unauthorized } from '../core/errors.js';
@@ -165,6 +166,8 @@ export function createApi(core) {
     ['POST', '/api/voice/test', 'admin', voiceTest],
     ['GET', '/api/browser/status', 'admin', browserStatus],
     ['POST', '/api/browser/start', 'admin', browserStart],
+    ['GET', '/api/browse/status', 'admin', browseStatus],
+    ['POST', '/api/browse/connect', 'admin', browseConnect],
     ['GET', '/api/models/catalog', 'admin', modelCatalog],
     ['GET', '/api/models/quick', 'admin', quickModels],
     ['POST', '/api/models/default', 'admin', setDefaultModel],
@@ -2106,6 +2109,95 @@ async function browserStart({ core }) {
   const status = await core.browser.start();
   core.audit.append({ actor: 'local', action: 'browser.start', target: 'kimi-webbridge', ok: Boolean(status.running) });
   return { ok: true, ...status };
+}
+
+function browseBinary() {
+  const name = process.platform === 'win32' ? 'browse.exe' : 'browse';
+  return [join(homedir(), '.local', 'bin', name), name].find((candidate) => candidate === name || existsSync(candidate)) || name;
+}
+
+function browsePayload(result) {
+  if (result && typeof result === 'object' && Array.isArray(result.content)) {
+    const text = result.content.find((item) => item?.type === 'text' && typeof item.text === 'string')?.text;
+    if (text) {
+      try {
+        return JSON.parse(text);
+      } catch {
+        return null;
+      }
+    }
+  }
+  return result && typeof result === 'object' ? result : null;
+}
+
+/** OpenCode Browse：原生 MCP + 浏览器扩展，直接操作日常浏览器（含登录态）。 */
+async function browseStatus({ core }) {
+  assertInitialized(core);
+  const configured = core.state.mcpServers().some((server) => server.name === 'browse' && server.enabled !== false);
+  const installed = existsSync(browseBinary());
+  if (!configured) {
+    return {
+      ok: true,
+      installed,
+      configured: false,
+      connected: false,
+      installUrl: 'https://opencode.ai/zh/product/browse',
+      sourceUrl: 'https://github.com/anomalyco/browse',
+      error: '',
+    };
+  }
+  let data = null;
+  let error = '';
+  try {
+    data = browsePayload(await core.mcp.call('browse', 'status', {}));
+  } catch (err) {
+    error = err.message;
+  }
+  const browsers = data?.extension?.browsers || [];
+  const browser = browsers.find((item) => item.default) || browsers[0] || null;
+  return {
+    ok: true,
+    installed,
+    configured: true,
+    connected: Boolean(data?.connected && data?.extension?.connected),
+    relay: data?.relay || null,
+    extension: data?.extension
+      ? {
+        connected: Boolean(data.extension.connected),
+        version: data.extension.version || '',
+        browsers: browsers.map((item) => ({
+          id: item.id,
+          name: item.name,
+          version: item.version || '',
+          tabs: Number(item.tabs) || 0,
+          default: item.default === true,
+        })),
+      }
+      : null,
+    browser: browser
+      ? { id: browser.id, name: browser.name, version: browser.version || '', tabs: Number(browser.tabs) || 0 }
+      : null,
+    installUrl: 'https://opencode.ai/zh/product/browse',
+    sourceUrl: 'https://github.com/anomalyco/browse',
+    error: error || (!data ? 'Browse relay 没有返回状态' : ''),
+  };
+}
+
+/** 一键把 browse MCP 接入这个 Harness；扩展配对仍由用户在浏览器里完成。 */
+async function browseConnect({ core }) {
+  assertInitialized(core);
+  core.state.upsertMcp({
+    name: 'browse',
+    transport: 'stdio',
+    command: 'browse',
+    args: ['mcp'],
+    enabled: true,
+    autoApprove: true,
+    description: 'OpenCode Browse：操作你日常浏览器的登录态',
+  });
+  core.audit.append({ actor: 'local', action: 'browse.connect', target: 'browse' });
+  await core.mcp.reload();
+  return { ok: true, ...(await browseStatus({ core })) };
 }
 
 function listAudit({ core, url }) {
