@@ -41,6 +41,7 @@ function normalizeSession(value, sid) {
     workerSessionId: String(value.workerSessionId || ''),
     workerModel: String(value.workerModel || '').slice(0, 120),
     workerLastMessageId: String(value.workerLastMessageId || ''),
+    autoApprove: value.autoApprove === true,
     workdir: String(value.workdir || ''),
     device: String(value.device || ''),
     notify: value.notify !== false,
@@ -170,6 +171,7 @@ export function createTask(core, input = {}) {  const objective = String(input.o
     workerSessionId: '',
     workerModel: '',
     workerLastMessageId: '',
+    autoApprove: input.autoApprove === true,
     device: String(input.device || '').slice(0, 120),
     notify: input.notify !== false,
     unread: 0,
@@ -200,6 +202,7 @@ export function updateSession(core, sid, patch = {}) {
   if (patch.workerSessionId !== undefined) next.workerSessionId = String(patch.workerSessionId || '').slice(0, 120);
   if (patch.workerModel !== undefined) next.workerModel = String(patch.workerModel || '').slice(0, 120);
   if (patch.workerLastMessageId !== undefined) next.workerLastMessageId = String(patch.workerLastMessageId || '').slice(0, 120);
+  if (patch.autoApprove !== undefined) next.autoApprove = patch.autoApprove === true;
   if (patch.acceptanceChecks !== undefined) {
     next.acceptanceChecks = Array.isArray(patch.acceptanceChecks)
       ? patch.acceptanceChecks.slice(0, 20).map((item) => ({

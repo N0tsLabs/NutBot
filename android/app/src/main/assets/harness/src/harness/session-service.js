@@ -219,7 +219,7 @@ export class SessionService {
   }
 
   /** 开始 / 继续一个任务会话。 */
-  start(sid) {
+  start(sid, options = {}) {
     const session = readSession(this.core, sid);
     if (!session) return false;
     if (['done', 'cancelled', 'blocked', 'review'].includes(session.status)) return false;
@@ -229,13 +229,19 @@ export class SessionService {
     }
     const chat = this.chat(sid);
     if (chat.active) return false;
+    const autoApprove = options.autoApprove !== undefined
+      ? options.autoApprove === true
+      : session.autoApprove === true;
+    if (options.autoApprove !== undefined && session.autoApprove !== autoApprove) {
+      updateSession(this.core, sid, { autoApprove });
+    }
     if (session.worker === 'opencode' && this.core.opencode?.available()) {
-      return this.startOpenCode(sid, session);
+      return this.startOpenCode(sid, session, autoApprove);
     }
     updateSession(this.core, sid, { status: 'running', decision: null });
     this.emitUpdated(sid);
     const prompt = buildTaskPrompt(session);
-    void chat.send({ text: prompt, internal: true }).catch((err) => {
+    void chat.send({ text: prompt, internal: true, autoApprove }).catch((err) => {
       this.logger?.warn?.('任务启动失败', { session: sid, error: err.message });
       this.failTask(sid, `启动失败：${err.message}`);
     });
@@ -246,13 +252,16 @@ export class SessionService {
    * OpenCode worker：任务本身交给 opencode run，但消息、工具调用、状态仍写回我们的任务会话。
    * 这样即使 OpenCode 的 session 被删/换机器，我们这边仍有完整档案。
    */
-  startOpenCode(sid, session) {
-    return this.sendOpenCodeTurn(sid, buildOpenCodePrompt(session));
+  startOpenCode(sid, session, autoApprove = false) {
+    return this.sendOpenCodeTurn(sid, buildOpenCodePrompt(session), {}, { autoApprove });
   }
 
-  sendOpenCodeTurn(sid, text, attachments = {}) {
+  sendOpenCodeTurn(sid, text, attachments = {}, options = {}) {
     const session = readSession(this.core, sid);
     if (!session || !this.core.opencode?.available()) return false;
+    const autoApprove = options.autoApprove !== undefined
+      ? options.autoApprove === true
+      : session.autoApprove === true;
     const content = String(text || '').trim();
     const files = Array.isArray(attachments.files) ? attachments.files.filter(Boolean) : [];
     if (!content && !files.length) return false;
@@ -261,14 +270,14 @@ export class SessionService {
     if (this.opencodeRuns.has(sid)) {
       this.appendOpenCodeUser(sid, content, attachments);
       const queue = this.opencodeQueue.get(sid) || [];
-      queue.push({ text: content, attachments });
+      queue.push({ text: content, attachments, autoApprove });
       this.opencodeQueue.set(sid, queue);
       return true;
     }
-    updateSession(this.core, sid, { status: 'running', decision: null });
+    updateSession(this.core, sid, { status: 'running', decision: null, autoApprove });
     this.emitUpdated(sid);
     this.appendOpenCodeUser(sid, content, attachments);
-    void this.runOpenCode(sid, content, files);
+    void this.runOpenCode(sid, content, files, autoApprove);
     return true;
   }
 
@@ -305,9 +314,13 @@ export class SessionService {
     return saved;
   }
 
-  async runOpenCode(sid, prompt, files = []) {
+  async runOpenCode(sid, prompt, files = [], autoApprove = false) {
     const session = readSession(this.core, sid);
     if (!session) return;
+    if (session.autoApprove !== (autoApprove === true)) {
+      updateSession(this.core, sid, { autoApprove: autoApprove === true });
+      this.emitUpdated(sid);
+    }
     const chat = this.chat(sid);
     const runId = randomId('run', 10);
     const controller = new AbortController();
@@ -316,6 +329,7 @@ export class SessionService {
     let toolCount = 0;
     let usage = { input: 0, output: 0 };
     let lastAssistant = null;
+    const permissionNotes = new Set();
     const modelConfig = this.core.state?.models?.() || {};
     const configuredModel = modelConfig.default
       ? `${modelConfig.default.provider}/${modelConfig.default.model}`
@@ -348,7 +362,7 @@ export class SessionService {
         prompt,
         files,
         model,
-        auto: true,
+        auto: autoApprove === true,
         signal: controller.signal,
         onEvent: (event) => {
           const part = event?.part || {};
@@ -384,6 +398,19 @@ export class SessionService {
               usage.input += Number(part.tokens.input) || 0;
               usage.output += Number(part.tokens.output) || 0;
             }
+          } else if (event?.type === 'permission_rejected') {
+            const action = String(event.action || '工具');
+            const resources = String(event.resources || '').slice(0, 240);
+            const key = `${action}:${resources}`;
+            if (permissionNotes.size < 3 && !permissionNotes.has(key)) {
+              permissionNotes.add(key);
+              this.appendOpenCodeMessage(sid, {
+                role: 'assistant',
+                kind: 'error',
+                text: `OpenCode 需要权限：${action}${resources ? `（${resources}）` : ''}。`
+                  + '当前对话没有开「完全权限」，这一项已被自动拒绝；如果这步必须做，请切到完全权限后再发一次。',
+              }, runId);
+            }
           } else if (event?.type === 'error') {
             const text = String(
               part.error?.message || event.error?.message || part.message || event.message || 'OpenCode 出错',
@@ -411,7 +438,7 @@ export class SessionService {
         if (queue.length) this.opencodeQueue.set(sid, queue);
         else this.opencodeQueue.delete(sid);
         finishMessage();
-        await this.runOpenCode(sid, next.text, next.attachments?.files || []);
+        await this.runOpenCode(sid, next.text, next.attachments?.files || [], next.autoApprove === true);
         return;
       }
       finishMessage();
@@ -440,14 +467,16 @@ export class SessionService {
       return false;
     }
     if (session.worker === 'opencode' && this.core.opencode?.available()) {
-      return this.sendOpenCodeTurn(sid, buildOpenCodeContinuePrompt(session, note));
+      return this.sendOpenCodeTurn(sid, buildOpenCodeContinuePrompt(session, note), {}, {
+        autoApprove: session.autoApprove === true,
+      });
     }
     const chat = this.chat(sid);
     if (chat.active) return false;
     updateSession(this.core, sid, { status: 'running', decision: null });
     this.emitUpdated(sid);
     const text = buildContinuePrompt(session, note);
-    void chat.send({ text, internal: true }).catch((err) => {
+    void chat.send({ text, internal: true, autoApprove: session.autoApprove === true }).catch((err) => {
       this.logger?.warn?.('任务续行失败', { session: sid, error: err.message });
       this.failTask(sid, `续行失败：${err.message}`);
     });
@@ -541,11 +570,11 @@ export class SessionService {
   }
 
   /** 往会话里塞一句话（不打断当前步）。 */
-  message(sid, text, attachments = {}) {
+  message(sid, text, attachments = {}, options = {}) {
     const session = readSession(this.core, sid);
     if (!session) return false;
     if (session.worker === 'opencode' && this.core.opencode?.available()) {
-      return this.sendOpenCodeTurn(sid, String(text).slice(0, 4000), attachments);
+      return this.sendOpenCodeTurn(sid, String(text).slice(0, 4000), attachments, options);
     }
     const chat = this.chat(sid);
     if (chat.active) {
@@ -561,7 +590,7 @@ export class SessionService {
       });
       return true;
     }
-    void chat.send({ text: String(text).slice(0, 4000) }).catch(() => {});
+    void chat.send({ text: String(text).slice(0, 4000), autoApprove: options.autoApprove === true }).catch(() => {});
     return true;
   }
 
@@ -570,7 +599,9 @@ export class SessionService {
     const session = readSession(this.core, sid);
     if (!session) return false;
     if (session.worker === 'opencode' && this.core.opencode?.available()) {
-      return this.sendOpenCodeTurn(sid, String(text).slice(0, 4000));
+      return this.sendOpenCodeTurn(sid, String(text).slice(0, 4000), {}, {
+        autoApprove: session.autoApprove === true,
+      });
     }
     const chat = this.chat(sid);
     if (chat.active) {
@@ -765,7 +796,7 @@ export class SessionService {
   }
 
   /** 用户对「待决策/错误」会话的直接回复：消费事件、恢复 running，并把选择交给任务。 */
-  reply(sid, text = '') {
+  reply(sid, text = '', options = {}) {
     const session = readSession(this.core, sid);
     if (!session) throw new Error('会话不存在');
     const content = String(text || '').trim();
@@ -776,9 +807,10 @@ export class SessionService {
       unread: 0,
       lastLine: content.slice(0, 120),
       decision: null,
+      ...(options.autoApprove !== undefined ? { autoApprove: options.autoApprove === true } : {}),
     });
     this.emitUpdated(sid);
-    this.message(sid, `[用户决定] ${content}`);
+    this.message(sid, `[用户决定] ${content}`, {}, options);
     return updated;
   }
 

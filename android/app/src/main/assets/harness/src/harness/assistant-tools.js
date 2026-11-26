@@ -1016,6 +1016,9 @@ export function createAssistantTools({ core, sessionId = 'main', workspace = '' 
           device,
           maxRounds: args.maxRounds,
           owner: 'assistant',
+          // 跟随当前这一轮主对话的权限：开了「完全权限」才让任务自动批准工具。
+          autoApprove: core.chat?.runAutoApprove === true
+            || core.state?.get?.('config/autoApprove', false) === true,
         });
         if (devices.length > 1 && args.parallel === false) {
           const serial = core.sessions.createSerialTasks(devices.map(makeInput));
@@ -1089,6 +1092,7 @@ export function createAssistantTools({ core, sessionId = 'main', workspace = '' 
             last: task.lastLine,
             device: task.device,
             worker: task.worker || 'builtin',
+            autoApprove: task.autoApprove === true,
             pendingEvents: pending.filter((event) => event.sessionId === task.id).length,
           })),
         };
@@ -1154,6 +1158,7 @@ export function createAssistantTools({ core, sessionId = 'main', workspace = '' 
             todos: core.state.get(`chat/todo/${task.id}`, []),
             worker: task.worker || 'builtin',
             workerSessionId: task.workerSessionId || '',
+            autoApprove: task.autoApprove === true,
           },
           events: events.map((event) => ({ type: event.type, summary: event.summary, at: event.at, consumed: event.consumed })),
           messages: messages.map((message) => ({

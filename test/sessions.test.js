@@ -267,6 +267,7 @@ test('会话：OpenCode worker 的执行过程写回任务会话并提交验收'
     supportsModel: (id) => id === 'opencode-go/deepseek-v4.1-flash',
     run: async (input) => {
       assert.equal(input.model, 'opencode-go/deepseek-v4.1-flash');
+      assert.equal(input.auto, false);
       input.onEvent({ type: 'text', sessionID: 'ses_test', part: { text: 'OpenCode 做完了' } });
       input.onEvent({ type: 'tool_use', part: { tool: 'read', state: { status: 'completed', input: { path: 'a.js' }, output: 'ok', title: 'read' } } });
       input.onEvent({ type: 'step_finish', part: { tokens: { input: 10, output: 5 } } });
@@ -307,6 +308,60 @@ test('会话：OpenCode 未列出配置模型时不传 --model，并保留错误
   const messages = core.sessions.chat(task.id).messages(20).messages;
   assert.ok(messages.some((message) => message.kind === 'error' && message.text.includes('overloaded')));
   assert.equal(readSession(core, task.id).workerModel, '');
+});
+
+test('会话：OpenCode 权限跟随主对话的「完全权限」', async () => {
+  const core = stubCore();
+  const seen = [];
+  core.opencode = {
+    available: () => true,
+    supportsModel: () => false,
+    run: async (input) => {
+      seen.push({ auto: input.auto, prompt: String(input.prompt || '').slice(0, 40) });
+      input.onEvent({ type: 'text', part: { text: 'ok' } });
+      return { ok: true, sessionId: 'ses_perm', lastText: 'ok', usage: {} };
+    },
+  };
+
+  core.chat.runAutoApprove = true;
+  const spawned = await core.sessions.main.tools.spawn_task.run({
+    title: '权限跟随',
+    objective: '创建一个文件',
+    worker: 'opencode',
+  });
+  core.chat.runAutoApprove = false;
+
+  assert.equal(spawned.task.autoApprove, true);
+  await new Promise((resolve) => setTimeout(resolve, 80));
+  assert.equal(readSession(core, spawned.task.id).autoApprove, true);
+  assert.ok(seen.length >= 1);
+  assert.equal(seen[0].auto, true);
+
+  // 直接打开任务发消息：这一轮也按当前权限开。
+  core.sessions.message(spawned.task.id, '再来一轮', {}, { autoApprove: false });
+  await new Promise((resolve) => setTimeout(resolve, 80));
+  assert.equal(seen.at(-1).auto, false);
+  assert.equal(readSession(core, spawned.task.id).autoApprove, false);
+});
+
+test('会话：OpenCode 拒绝权限时写回提示', async () => {
+  const core = stubCore();
+  core.opencode = {
+    available: () => true,
+    supportsModel: () => false,
+    run: async (input) => {
+      input.onEvent({ type: 'permission_rejected', action: 'shell', resources: 'npm install' });
+      input.onEvent({ type: 'text', part: { text: '跳过了需要权限的命令' } });
+      return { ok: true, sessionId: 'ses_perm2', lastText: '跳过了需要权限的命令', usage: {} };
+    },
+  };
+  const task = core.sessions.createTask({ title: '权限拒绝', objective: 'x', worker: 'opencode' });
+  for (let index = 0; index < 20; index += 1) {
+    if (readSession(core, task.id)?.status === 'review') break;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  const messages = core.sessions.chat(task.id).messages(20).messages;
+  assert.ok(messages.some((message) => message.kind === 'error' && message.text.includes('完全权限')));
 });
 
 test('会话工具：spawn / list / read / message', async () => {

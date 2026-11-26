@@ -161,6 +161,7 @@ export class OpenCodeWorker {
     child.stderr.setEncoding('utf8');
     let buffer = '';
     let stderr = '';
+    let stderrBuffer = '';
     let sessionId = String(input.sessionId || '');
     let lastText = '';
     let usage = { input: 0, output: 0, cost: 0 };
@@ -198,9 +199,24 @@ export class OpenCodeWorker {
         }
       }
     });
+    const scanStderr = (line) => {
+      const clean = String(line || '').replace(/\x1b\[[0-9;]*m/g, '').trim();
+      const match = clean.match(/permission requested:\s*([^\s(]+)\s*\(([^)]*)\);\s*auto-rejecting/i);
+      if (!match) return;
+      try {
+        input.onEvent?.({ type: 'permission_rejected', action: match[1], resources: match[2] });
+      } catch (err) {
+        this.logger?.warn?.('OpenCode 权限事件处理失败', { error: err.message });
+      }
+    };
+
     child.stderr.on('data', (chunk) => {
       stderr += chunk;
       if (stderr.length > 20_000) stderr = stderr.slice(-20_000);
+      stderrBuffer += chunk;
+      const lines = stderrBuffer.split(/\r?\n/);
+      stderrBuffer = lines.pop() || '';
+      for (const line of lines) scanStderr(line);
     });
 
     const abort = () => {
@@ -227,6 +243,7 @@ export class OpenCodeWorker {
             /* ignore */
           }
         }
+        if (stderrBuffer.trim()) scanStderr(stderrBuffer);
         if (input.taskId) this.active.delete(String(input.taskId));
         input.signal?.removeEventListener?.('abort', abort);
         resolve({

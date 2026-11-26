@@ -1488,10 +1488,17 @@ function updateSessionApi({ core, body }) {
   const action = String(body?.action || 'update');
   if (action === 'read') return { ok: true, session: core.sessions.markRead(sid) };
   if (action === 'reply') {
-    return { ok: true, session: core.sessions.reply(sid, String(body?.text || '')) };
+    return {
+      ok: true,
+      session: core.sessions.reply(sid, String(body?.text || ''), {
+        autoApprove: body?.autoApprove !== undefined ? Boolean(body.autoApprove) : undefined,
+      }),
+    };
   }
   if (action === 'start') {
-    const started = core.sessions.start(sid);
+    const started = core.sessions.start(sid, {
+      autoApprove: body?.autoApprove !== undefined ? Boolean(body.autoApprove) : undefined,
+    });
     return { ok: true, started, session: core.sessions.get(sid) };
   }
   if (action === 'stop') {
@@ -1609,7 +1616,9 @@ async function chatSend({ core, body }) {
     if (!core.sessions.get(sid)) throw notFound('会话不存在');
     // 用户插话：任务在跑就排队，没在跑就直接开一轮。
     const attachments = taskAttachments(core, sid, body);
-    core.sessions.message(sid, String(body?.text || ''), attachments);
+    core.sessions.message(sid, String(body?.text || ''), attachments, {
+      autoApprove: Boolean(body?.autoApprove),
+    });
     return { ok: true, sessionId: sid, inserted: true };
   }
   const result = await core.chat.send({

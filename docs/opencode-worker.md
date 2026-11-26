@@ -40,9 +40,13 @@ opencode run --format json [--session <id>] [--model <provider/model>] [--file <
 - 用户在任务里继续发文字：排队或直接续跑
 - 中断：`/api/chat/stop` → 杀掉当前 OpenCode 进程，任务标记取消
 - 附件：图片/文件先落到任务工作区 `.n0ts-attachments/`，再用 `--file` 传给 OpenCode
-- 任务详情显示执行引擎、OpenCode session ID、实际模型、可展开的工具流水
+- 任务详情显示执行引擎、OpenCode session ID、实际模型、当前权限模式、可展开的工具流水
 - **双向同步**：打开任务时用 `opencode session export` 补齐在 OpenCode 那边直接产生的消息；重复同步不会重复导入
 - **模型跟随**：任务使用 NutBot 默认模型（若 OpenCode 支持），并在任务头显示实际使用的模型
+- **权限跟随**：
+  - 主对话这一轮切到「完全权限」时，派生的任务自动带 `--auto`，OpenCode 会自动批准需要确认的动作。
+  - 没开「完全权限」时不传 `--auto`；OpenCode 遇到需要批准的动作会拒绝并把原因回给模型，NutBot 任务里会写一条说明，提示你切到完全权限后再发。
+  - 直接打开任务发消息、继续、恢复也按当前「完全权限」开关执行，任务头会显示当前模式。
 
 ## 同步机制
 
@@ -60,9 +64,10 @@ opencode run --format json [--session <id>] [--model <provider/model>] [--file <
 
 ## 局限
 
-- 目前用 `--auto`，权限由 OpenCode 自己的规则控制；还没有把 OpenCode 的每个 permission/question 事件映射成 NutBot 的待决策卡。
-  - 原因：`opencode run --format json` 不输出 `permission.asked` / `form.created`；非交互模式会自己批准或拒绝。
-  - 要真正做成待决策卡，需要改用 `opencode serve` + 事件订阅，属于下一阶段。
+- 权限事件本身不会实时推送到界面：`opencode run --format json` 不输出 `permission.asked` / `form.created`。
+  - 现在的处理：完全权限 → `--auto`；非完全权限 → 不传 `--auto`，OpenCode 自动拒绝并把原因回给模型。
+  - 拒绝原因从 CLI 的 stderr 里解析（`permission requested: ...; auto-rejecting`），写成任务里的一条提示。
+  - 要真正做成 NutBot 的待决策卡（每次点允许/拒绝），需要改用 `opencode serve` + 事件订阅，属于下一阶段。
 - OpenCode 的隐藏推理不会同步，只能保存可见消息、工具调用、结果和文件变化。
 - 任务工作区限制由 OpenCode 执行，不是 OS 级沙盒。
 - 需要安装可用的 OpenCode CLI；Windows 桌面版自带 CLI 会被优先使用。
