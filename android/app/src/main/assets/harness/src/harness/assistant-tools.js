@@ -1009,7 +1009,7 @@ export function createAssistantTools({ core, sessionId = 'main', workspace = '' 
           title: devices.length > 1 ? `${args.title} · ${device}`.slice(0, 40) : args.title,
           objective: args.objective,
           acceptance: args.acceptance,
-          workdir: args.workdir || core.state?.get?.('config/workspace', '') || (core.home ? join(core.home, 'work') : ''),
+          workdir: args.workdir || core.state?.get?.('config/workspace', '') || join(core.appDir || process.cwd(), 'work'),
           device,
           maxRounds: args.maxRounds,
           owner: 'assistant',

@@ -15,7 +15,6 @@ const ROUTES = [
   ['assistant', '对话'],
   ['channels', '渠道'],
   ['devices', '设备'],
-  ['tasks', '执行记录'],
   ['memory', '记忆'],
   ['models', '模型'],
   ['automation', '自动化'],
@@ -26,11 +25,10 @@ const PAGE_META = {
   assistant: ['对话', '和它说一句话，它自己决定做什么'],
   channels: ['渠道', '把助手接进 QQ、飞书、企业微信、Telegram'],
   devices: ['设备', '同一台电脑只显示一次；地址 + 密码加入后共用同一个助手'],
-  tasks: ['执行记录', '对话里产生的工具调用与任务'],
   memory: ['记忆', '它记住的关于你的事，所有设备同步'],
   models: ['模型', '选择供应商、填入 Key，或完全自定义'],
   automation: ['自动化', '定时任务、技能与 MCP 配置'],
-  settings: ['设置', '人格、执行策略与 agent 模板'],
+  settings: ['设置', '人格、语音与工作区'],
 };
 
 const PROFILE_QUESTIONS = {
@@ -793,11 +791,10 @@ function showApp() {
 async function refreshAll() {
   await Promise.allSettled([
     refreshDevices(),
-    refreshTasks(),
     refreshSkills(),
     refreshOnlineDevices(),
     refreshOutbox(),
-    api('/api/config').then((data) => { state.workspace = data.workspace || ''; }).catch(() => {}),
+    api('/api/config').then((data) => { state.workspace = data.workspace || data.workspaceDefault || ''; }).catch(() => {}),
   ]);
   renderChrome();
   clearInterval(state.onlineTimer);
@@ -948,7 +945,6 @@ function connectEvents() {
   source.addEventListener('task.updated', (event) => {
     const task = JSON.parse(event.data);
     if (state.openTask?.id === task.id) updateOpenTaskStatus(task);
-    if (state.route === 'assistant') scheduleTaskRefresh();
   });
   source.addEventListener('task.output', (event) => {
     const payload = JSON.parse(event.data);
@@ -1054,8 +1050,6 @@ function scheduleTaskRefresh() {
   clearTimeout(taskRefreshTimer);
   taskRefreshTimer = setTimeout(async () => {
     await refreshTasks();
-    // 对话页不因为任务/心跳重绘；只有任务页需要刷新表格。
-    if (state.route === 'tasks') render({ silent: true });
   }, 300);
 }
 
@@ -3767,7 +3761,59 @@ const views = {
 
   async devices() {
     await refreshDevices();
-    if (state.bootstrap?.mode === 'server') {
+    const isServer = state.bootstrap?.mode === 'server';
+    const self = state.bootstrap?.device;
+    const deviceCard = (device) => h(
+      'div',
+      { class: 'card' },
+      h('div', { class: 'row', style: 'gap:8px;flex-wrap:wrap' },
+        h('span', { class: `dot ${device.self ? 'self' : device.online ? 'on' : 'off'}` }),
+        h('strong', {}, device.name),
+        device.self ? h('span', { class: 'chip' }, '本机') : null,
+        device.role === 'server' ? h('span', { class: 'chip' }, '服务器') : null,
+        h('span', { class: `chip ${device.online ? 'done' : 'bad'}` }, device.self ? '运行中' : device.online ? '在线' : '离线'),
+      ),
+      h(
+        'div',
+        { class: 'muted small', style: 'margin-top:8px;display:grid;gap:3px' },
+        h('span', {}, `${device.platform || 'unknown'}${device.role && device.role !== 'device' ? ` · ${device.role}` : ''}`),
+        h('span', { class: 'mono' }, device.endpoint || '地址未知'),
+        h('span', {}, device.self ? '这台设备' : `最后同步 ${fmtTime(device.lastSeen)}`),
+        device.lastError ? h('span', { style: 'color:var(--red)' }, truncate(device.lastError, 48)) : null,
+      ),
+      device.self || device.role === 'server'
+        ? h('div', { class: 'row', style: 'margin-top:12px' },
+            h('button', { class: 'sm', onclick: () => editDevice(device) }, '重命名'),
+          )
+        : h(
+            'div',
+            { class: 'row', style: 'margin-top:12px' },
+            h('button', { class: 'sm', onclick: () => editDevice(device) }, '重命名'),
+            h('button', {
+              class: 'sm danger',
+              onclick: async () => {
+                const ok = await confirmDialog({
+                  title: '移除设备',
+                  message: `要从这个 Harness 里移除「${device.name}」吗？`,
+                  detail: '它需要重新输入地址和加入密码才能接入。',
+                  confirmText: '移除',
+                  danger: true,
+                });
+                if (!ok) return;
+                try {
+                  await api(`/api/devices/${device.id}`, { method: 'DELETE' });
+                  toast('已移除');
+                  await refreshDevices();
+                  render();
+                } catch (err) {
+                  toast(err.message, true);
+                }
+              },
+            }, '移除'),
+          ),
+    );
+
+    if (isServer) {
       return h('div', {},
         h('div', { class: 'section-title' }, h('h2', {}, '当前模式'), h('span', { class: 'spacer' }),
           h('button', {
@@ -3792,12 +3838,19 @@ const views = {
         ),
         h('div', { class: 'card', style: 'display:grid;gap:8px' },
           h('strong', {}, '服务器模式'),
-          h('div', { class: 'muted small' }, '这台设备负责保存共享状态、网页版和跨设备任务。设备管理已从这台机器的界面收起。'),
+          h('div', { class: 'muted small' }, '这台设备负责保存共享状态、网页版和跨设备任务。下面是当前接入的设备。'),
           h('div', { class: 'mono small' }, state.bootstrap?.endpoint || ''),
         ),
+        h('div', { class: 'section-title' }, h('h2', {}, `设备列表（${state.devices.length}）`),
+          h('span', { class: 'spacer' }),
+          h('span', { class: 'muted small' }, '地址由设备心跳自动更新')),
+        state.devices.length
+          ? h('div', { class: 'grid cards' }, ...state.devices.map(deviceCard))
+          : h('div', { class: 'card empty' }, '还没有设备接入'),
+        h('div', { class: 'section-title' }, h('h2', {}, '浏览器访问')),
+        mobileCard(),
       );
     }
-    const self = state.bootstrap?.device;
     return h(
       'div',
       {},
@@ -3877,55 +3930,12 @@ const views = {
             ),
           )
         : null,
-      h(
-        'div',
-        { class: 'grid cards' },
-        state.devices.filter((device) => device.role !== 'server').map((device) =>
-          h(
-            'div',
-            { class: 'card' },
-            h('div', { class: 'row' }, h('span', { class: `dot ${device.self ? 'self' : device.online ? 'on' : 'off'}` }), h('strong', {}, device.name), device.self ? h('span', { class: 'chip' }, '本机') : null),
-            h(
-              'div',
-              { class: 'muted small', style: 'margin-top:8px;display:grid;gap:2px' },
-              h('span', {}, `${device.platform || 'unknown'} · ${device.online ? (device.self ? '运行中' : '在线') : '离线'}`),
-              h('span', { class: 'mono' }, device.endpoint || '地址未知'),
-              h('span', {}, device.self ? '这台设备' : `最后同步 ${fmtTime(device.lastSeen)}`),
-              device.lastError ? h('span', { style: 'color:var(--red)' }, truncate(device.lastError, 48)) : null,
-            ),
-            device.self
-              ? h('div', { class: 'row', style: 'margin-top:12px' },
-                  h('button', { class: 'sm', onclick: () => editDevice(device) }, '重命名'),
-                )
-              : h(
-                  'div',
-                  { class: 'row', style: 'margin-top:12px' },
-                  h('button', { class: 'sm', onclick: () => editDevice(device) }, '重命名'),
-                  h('button', {
-                    class: 'sm danger',
-                    onclick: async () => {
-                      const ok = await confirmDialog({
-                        title: '移除设备',
-                        message: `要从这个 Harness 里移除「${device.name}」吗？`,
-                        detail: '它需要重新输入地址和加入密码才能接入。',
-                        confirmText: '移除',
-                        danger: true,
-                      });
-                      if (!ok) return;
-                      try {
-                        await api(`/api/devices/${device.id}`, { method: 'DELETE' });
-                        toast('已移除');
-                        await refreshDevices();
-                        render();
-                      } catch (err) {
-                        toast(err.message, true);
-                      }
-                    },
-                  }, '移除'),
-                ),
-          ),
-        ),
-      ),
+      h('div', { class: 'section-title' }, h('h2', {}, `设备列表（${state.devices.length}）`),
+        h('span', { class: 'spacer' }),
+        h('span', { class: 'muted small' }, '地址由设备心跳自动更新')),
+      state.devices.length
+        ? h('div', { class: 'grid cards' }, ...state.devices.map(deviceCard))
+        : h('div', { class: 'card empty' }, '还没有设备接入'),
       h('div', { class: 'section-title' }, h('h2', {}, '浏览器访问')),
       mobileCard(),
     );
@@ -4034,7 +4044,7 @@ const views = {
             );
           }),
         ),
-        h('div', { class: 'hint-box', style: 'margin-top:14px' }, '点「补充」直接填，也可以等它聊天时问你。'),
+        h('div', { class: 'hint-box', style: 'margin-top:14px' }, '会在对话中自动更新：你说过的偏好、工作、城市等会被提取到这里；也可以点「补充」手动填。'),
       ),
       h('div', { class: 'section-title' }, h('h2', {}, '它要记住的规矩')),
       h('div', { class: 'card memory-rules' },
@@ -4165,32 +4175,6 @@ const views = {
         ),
         h('button', { class: 'sm', onclick: () => testDefaultModel(data) }, '测试连接'),
         h('button', { class: 'sm ghost', onclick: () => openProviderPicker() }, '更换模型'),
-      ),
-
-      h(
-        'div',
-        { class: 'card', style: 'margin-top:14px;display:grid;gap:10px' },
-        h('div', { class: 'muted small' }, '试一句（用默认模型，走服务器/本机网络）'),
-        h('textarea', { id: 'model-prompt', rows: '3', placeholder: '你好，介绍一下你自己' }),
-        h('div', { class: 'row' },
-          h('button', {
-            class: 'primary',
-            onclick: async () => {
-              const prompt = $('#model-prompt').value.trim();
-              if (!prompt) return toast('先写点什么', true);
-              const box = $('#model-reply');
-              box.textContent = '思考中…';
-              try {
-                const result = await api('/api/models/chat', { method: 'POST', body: { prompt } });
-                box.textContent = result.text || '(空回复)';
-              } catch (err) {
-                box.textContent = `调用失败：${err.message}`;
-              }
-            },
-          }, '发送'),
-          h('span', { class: 'muted small' }, data.default ? '使用默认模型与人格提示' : '先配置一个模型'),
-        ),
-        h('pre', { id: 'model-reply', class: 'log', style: 'min-height:60px;margin:0' }, ''),
       ),
 
       h(
@@ -4362,17 +4346,6 @@ const views = {
     });
     const voiceSpeak = switchInput({ checked: voiceStatus.autoSpeak !== false });
     const voiceHotkey = h('input', { value: voiceStatus.hotkey || 'Ctrl+Shift+Space', placeholder: '例如 Ctrl+Shift+Space' });
-    const voiceStt = h('input', { value: voiceStatus.sttCommand || '', placeholder: '可选：外部识别命令（按行输出）' });
-    const voiceTts = h('input', { value: voiceStatus.ttsCommand || '', placeholder: '可选：外部朗读命令（文本从 stdin 进）' });
-    const voiceEngines = await api('/api/voice/engines').catch(() => ({ engines: [] }));
-    const voiceFormat = menuSelect({
-      value: voiceStatus.sttFormat || 'json',
-      options: [
-        { value: 'json', label: 'JSON 行（标准协议）' },
-        { value: 'lines', label: '纯文本行（每行一句）' },
-      ],
-    });
-    const detectedEngines = (voiceEngines.engines || []).filter((item) => item.found);
     // IM 渠道：webhook（任何网关）或 Koishi 适配器（QQ/飞书/企业微信/Telegram）。
     const channelData = await api('/api/channels').catch(() => ({ channels: [], koishi: null }));
     const deviceData = await api('/api/devices').catch(() => ({ devices: [] }));
@@ -4531,17 +4504,13 @@ const views = {
       );
     };
     renderChannels(channelData.channels || []);
-    const capabilities = voiceStatus.capabilities || { wake: false, ptt: false, speak: false };
-    const capText = `唤醒 ${capabilities.wake ? '✓' : '✗'} · 按键说话 ${capabilities.ptt ? '✓' : '✗'} · 朗读 ${capabilities.speak ? '✓' : '✗'}`;
     const voiceStateText = !voiceStatus.supported
-      ? '当前系统没有可用的语音能力'
-      : voiceStatus.lastError
-        ? `不可用：${voiceStatus.lastError}`
-        : voiceStatus.running
-          ? '监听中'
-          : capabilities.wake
-            ? '已关闭'
-            : '未开启常驻监听（可用朗读/按键说话）';
+      ? '当前设备不支持语音'
+      : voiceStatus.running
+        ? '监听中'
+        : voiceEnabled.checked
+          ? '已开启'
+          : '已关闭';
     const tone = h('input', { id: 'set-tone', value: persona.tone });
     const boundaries = h('textarea', { id: 'set-boundaries' }, persona.boundaries);
     const systemPrompt = h('textarea', { id: 'set-system', placeholder: '追加到 agent 提示词的自定义内容（可选）' }, persona.systemPrompt);
@@ -4625,7 +4594,7 @@ const views = {
       const current = desktop.getUpdateStatus ? await desktop.getUpdateStatus().catch(() => null) : null;
       if (current && state.update.status === 'idle') state.update = current;
     }
-    const workspaceInput = h('input', { value: config.workspace || '', placeholder: '默认工作区，例如 D:\\NutBotWork' });
+    const workspaceInput = h('input', { value: config.workspace || '', placeholder: `留空默认：${config.workspaceDefault || '软件目录下的 work'}` });
     const globalAutoApprove = switchInput({ checked: config.autoApprove === true });
     const saveSafety = async (button) => {
       button.disabled = true;
@@ -4635,6 +4604,7 @@ const views = {
           body: { workspace: workspaceInput.value.trim(), autoApprove: globalAutoApprove.checked },
         });
         config.workspace = next.workspace || '';
+        config.workspaceDefault = next.workspaceDefault || config.workspaceDefault;
         config.autoApprove = next.autoApprove === true;
         toast('安全与工作区设置已保存，所有设备同步');
       } catch (err) {
@@ -4680,7 +4650,7 @@ const views = {
       h('div', { class: 'section-title' }, h('h2', {}, '安全与工作区')),
       h('div', { class: 'card', style: 'display:grid;gap:12px' },
         h('div', { class: 'field' }, h('span', {}, '默认工作区'), workspaceInput,
-          h('div', { class: 'muted small' }, '子任务默认在这个目录里读写文件、跑命令；需要目录外路径时会先向你申请。')),
+          h('div', { class: 'muted small' }, `留空就用 ${config.workspaceDefault || '软件目录下的 work'}；软件产生的文件优先放软件目录。`)),
         h('label', { class: 'row', style: 'gap:10px' },
           globalAutoApprove,
           h('div', {},
@@ -4704,12 +4674,12 @@ const views = {
         h('div', { class: 'field' }, h('span', {}, '边界（什么不做）'), boundaries),
         h('div', { class: 'field' }, h('span', {}, '额外要求（一直生效）'), systemPrompt),
         h('details', { class: 'harness-advanced' },
-          h('summary', {}, '高级：内部标识'),
+          h('summary', {}, '高级'),
           h('div', { class: 'grid', style: 'grid-template-columns:1fr 1fr', 'margin-top': '10px' },
             h('div', { class: 'field' }, h('span', {}, 'Harness 名称（内部用）'), name),
           ),
+          h('div', { class: 'field', style: 'margin-top:10px' }, h('span', {}, '注入给 agent 的样子'), preview),
         ),
-        h('div', { class: 'field' }, h('span', {}, '注入给 agent 的样子'), preview),
         h('div', { class: 'row' }, h('button', { class: 'primary', onclick: saveHarness }, '保存并同步')),
       ),
       h('p', { class: 'muted small' }, '这些内容存在共享状态里：在任意一台设备修改，几秒内所有设备都会变成同一个助手。'),
@@ -4765,44 +4735,7 @@ const views = {
         h('div', { class: 'field' }, h('span', {}, '语音回复'),
           h('label', { class: 'row small', style: 'height:38px;gap:8px' }, voiceSpeak, h('span', {}, '朗读助手回复')),
         ),
-        h('div', { class: 'field' }, h('span', {}, '外部识别命令（跨平台，可选）'), voiceStt),
-        h('div', { class: 'field' }, h('span', {}, '识别输出格式'), voiceFormat.el),
-        h('div', { class: 'row', style: 'flex-wrap:wrap;gap:8px' },
-          h('span', { class: 'muted small' }, detectedEngines.length ? '检测到：' : '没有检测到常见离线识别器'),
-          ...detectedEngines.map((item) => h('button', {
-            class: 'ghost sm',
-            title: item.note,
-            onclick: () => {
-              voiceStt.value = item.template;
-              voiceFormat.set(item.format);
-              toast(`已填入 ${item.name} 模板，记得把模型路径换成你自己的`);
-            },
-          }, item.name)),
-          h('span', { class: 'spacer' }),
-          h('button', {
-            class: 'ghost sm',
-            onclick: async (event) => {
-              const button = event.currentTarget;
-              button.disabled = true;
-              try {
-                const result = await api('/api/voice/test', {
-                  method: 'POST',
-                  body: { command: voiceStt.value, format: voiceFormat.value, seconds: 5 },
-                });
-                const count = (result.events || []).filter((item) => item.type === 'text' && item.text).length;
-                if (result.ok) toast(`识别到 ${count} 句`);
-                else toast(result.reason === 'timeout' ? '5 秒内没有识别到内容' : `命令没有输出识别结果${result.error ? `：${result.error}` : ''}`, true);
-              } catch (err) {
-                toast(err.message, true);
-              } finally {
-                button.disabled = false;
-              }
-            },
-          }, '测试命令'),
-        ),
-        h('div', { class: 'field' }, h('span', {}, '外部朗读命令（跨平台，可选）'), voiceTts),
-        h('div', { class: 'muted small' }, `${voiceStatus.engine || 'none'} · ${capText}${voiceStatus.reason ? ` · ${voiceStatus.reason}` : ''}`),
-        h('div', { class: 'hint-box' }, 'Windows 自带离线中文语音（唤醒 + 识别 + 朗读）。macOS 自带 `say` 朗读，唤醒/识别需要外部引擎：在「外部识别命令」里填 sherpa-onnx 或 whisper.cpp 的命令即可，输出按行 JSON：{"type":"text","text":"..."}。声纹未启用，任何人喊唤醒词都能唤醒。按住快捷键（默认 Ctrl+Shift+Space）或聊天页「按住说话」可直接说话，不需要开启常驻语音。'),
+        h('div', { class: 'muted small' }, '按住快捷键可以直接说话，不需要开启常驻监听。'),
         h('div', { class: 'row' },
           h('button', {
             class: 'primary',
@@ -4816,9 +4749,6 @@ const views = {
                     culture: voiceLang.value,
                     autoSpeak: voiceSpeak.checked,
                     hotkey: voiceHotkey.value,
-                    sttCommand: voiceStt.value,
-                    sttFormat: voiceFormat.value,
-                    ttsCommand: voiceTts.value,
                   },
                 });
                 state.voice.hotkey = voiceHotkey.value.trim() || 'Ctrl+Shift+Space';
@@ -4831,30 +4761,33 @@ const views = {
         ),
       ),
 
-      h('div', { class: 'section-title' }, h('h2', {}, '执行策略')),
-      h(
-        'div',
-        { class: 'card', style: 'display:grid;gap:14px' },
-        h('div', { class: 'grid', style: 'grid-template-columns:1fr 1fr 1fr' },
-          h('div', { class: 'field' }, h('span', {}, '默认模式'), mode.el),
-          h('div', { class: 'field' }, h('span', {}, '白名单未命中'), onMiss.el),
-          h('div', { class: 'field' }, h('span', {}, '最长执行（秒）'), maxRuntime),
+      h('details', { class: 'harness-advanced', style: 'margin-top:14px' },
+        h('summary', {}, '高级：执行策略'),
+        h(
+          'div',
+          { class: 'card', style: 'display:grid;gap:14px;margin-top:10px' },
+          h('div', { class: 'grid', style: 'grid-template-columns:1fr 1fr 1fr' },
+            h('div', { class: 'field' }, h('span', {}, '默认模式'), mode.el),
+            h('div', { class: 'field' }, h('span', {}, '白名单未命中'), onMiss.el),
+            h('div', { class: 'field' }, h('span', {}, '最长执行（秒）'), maxRuntime),
+          ),
+          h('div', { class: 'grid', style: 'grid-template-columns:1fr 1fr' },
+            h('div', { class: 'field' }, h('span', {}, '白名单（每行一个正则）'), allow),
+            h('div', { class: 'field' }, h('span', {}, '危险命令黑名单'), deny),
+          ),
+          h('div', { class: 'row' }, h('button', { class: 'primary', onclick: savePolicy }, '保存策略')),
         ),
-        h('div', { class: 'grid', style: 'grid-template-columns:1fr 1fr' },
-          h('div', { class: 'field' }, h('span', {}, '白名单（每行一个正则）'), allow),
-          h('div', { class: 'field' }, h('span', {}, '危险命令黑名单'), deny),
-        ),
-        h('div', { class: 'row' }, h('button', { class: 'primary', onclick: savePolicy }, '保存策略')),
       ),
-      h('div', { class: 'hint-box' }, '默认 allowlist：命中白名单直接执行，其余转人工批准，黑名单直接拦截。它不是防定向攻击的边界，公网使用请配合 Tailscale 等组网。'),
 
-      h('div', { class: 'section-title' }, h('h2', {}, 'Agent 命令模板')),
-      h(
-        'div',
-        { class: 'card', style: 'display:grid;gap:14px' },
-        h('div', { class: 'field' }, h('span', {}, '默认 profile'), profileName.el),
-        h('div', { class: 'field' }, h('span', {}, 'profiles（{prompt} / {cwd} / {skill}）'), profiles),
-        h('div', { class: 'row' }, h('button', { class: 'primary', onclick: saveAgent }, '保存模板')),
+      h('details', { class: 'harness-advanced', style: 'margin-top:14px' },
+        h('summary', {}, '高级：Agent 命令模板'),
+        h(
+          'div',
+          { class: 'card', style: 'display:grid;gap:14px;margin-top:10px' },
+          h('div', { class: 'field' }, h('span', {}, '默认 profile'), profileName.el),
+          h('div', { class: 'field' }, h('span', {}, 'profiles（{prompt} / {cwd} / {skill}）'), profiles),
+          h('div', { class: 'row' }, h('button', { class: 'primary', onclick: saveAgent }, '保存模板')),
+        ),
       ),
 
       h('div', { class: 'section-title' }, h('h2', {}, '本机')),
@@ -4870,8 +4803,6 @@ const views = {
           ...(config.local.server
             ? [h('dt', {}, '服务器'), h('dd', { class: 'mono' }, config.local.server.url || `端口 ${config.local.server.port}`)]
             : []),
-          h('dt', {}, '数据目录'), h('dd', { class: 'mono' }, config.local.home),
-          h('dt', {}, '同步间隔'), h('dd', {}, `${config.sync.intervalSec} 秒`),
           h('dt', {}, '版本'), h('dd', {}, `v${state.bootstrap.version}`),
         ),
         h('div', { class: 'row', style: 'margin-top:14px' },
@@ -6277,7 +6208,11 @@ async function finishWizard() {
 }
 
 window.addEventListener('hashchange', () => {
-  const route = location.hash.slice(1) || 'assistant';
+  let route = location.hash.slice(1) || 'assistant';
+  if (!ROUTES.some(([id]) => id === route)) {
+    route = 'assistant';
+    history.replaceState(null, '', '#assistant');
+  }
   if (route !== state.route) navigate(route, { push: false });
 });
 

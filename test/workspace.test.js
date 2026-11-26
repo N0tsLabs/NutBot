@@ -9,6 +9,28 @@ import { createAssistantTools } from '../src/harness/assistant-tools.js';
 
 const silent = createLogger('test', { level: 'silent' });
 
+test('默认工作区跟随软件目录，不跟随数据目录', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'n0ts-home-'));
+  const appDir = mkdtempSync(join(tmpdir(), 'n0ts-app-'));
+  let server = null;
+  t.after(async () => {
+    await server?.close();
+    rmSync(home, { recursive: true, force: true });
+    rmSync(appDir, { recursive: true, force: true });
+  });
+  server = await startHarness({
+    home,
+    appDir,
+    port: 0,
+    host: '127.0.0.1',
+    logger: silent,
+    init: { name: '坚果', deviceName: '测试机' },
+  });
+  const task = server.core.sessions.createTask({ title: '目录测试', objective: 'x', start: false });
+  assert.match(task.workdir, new RegExp(appDir.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '[\\\\/]+work[\\\\/]+目录测试$'));
+  assert.equal(task.workdir.startsWith(home), false);
+});
+
 test('任务默认工作区：work/任务名，并且只能在工作区内写文件', async (t) => {
   const home = mkdtempSync(join(tmpdir(), 'n0ts-workspace-'));
   let server = null;
@@ -18,6 +40,7 @@ test('任务默认工作区：work/任务名，并且只能在工作区内写文
   });
   server = await startHarness({
     home,
+    appDir: home,
     port: 0,
     host: '127.0.0.1',
     logger: silent,

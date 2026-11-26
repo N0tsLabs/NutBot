@@ -459,18 +459,23 @@ async function updateHarness({ core, body }) {
 
 function getConfig({ core }) {
   assertInitialized(core);
+  const storedWorkspace = String(core.state.get('config/workspace', '') || '').trim();
+  const workspaceDefault = join(core.appDir || process.cwd(), 'work');
   return {
     ok: true,
     policy: core.state.policy(),
     agent: core.state.agentConfig(),
     identity: core.state.identity(),
     proactive: core.state.proactive(),
-    workspace: core.state.get('config/workspace', '') || join(core.home, 'work'),
+    workspace: storedWorkspace,
+    workspaceDefault,
+    workspaceIsDefault: !storedWorkspace,
     autoApprove: core.state.get('config/autoApprove', false) === true,
     executors: ['shell', 'agent', 'noop'],
     sync: { intervalSec: core.peers?.syncConfig.intervalSec || 12 },
     local: {
       home: core.home,
+      appDir: core.appDir || process.cwd(),
       mode: core.mode,
       endpoint: core.endpoint(),
       deviceId: core.deviceId,
@@ -521,11 +526,15 @@ function updateConfig({ core, body }) {
     core.state.set('config/autoApprove', Boolean(body.autoApprove));
   }
   core.kick();
+  const storedWorkspace = String(core.state.get('config/workspace', '') || '').trim();
+  const workspaceDefault = join(core.appDir || process.cwd(), 'work');
   return {
     ok: true,
     policy: core.state.policy(),
     agent: core.state.agentConfig(),
-    workspace: core.state.get('config/workspace', '') || join(core.home, 'work'),
+    workspace: storedWorkspace,
+    workspaceDefault,
+    workspaceIsDefault: !storedWorkspace,
     autoApprove: core.state.get('config/autoApprove', false) === true,
   };
 }

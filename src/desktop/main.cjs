@@ -142,7 +142,7 @@ async function bootstrap() {
 
 function startCore(home) {
   coreProcess = utilityProcess.fork(join(__dirname, 'core-service.cjs'), [], {
-    env: { ...process.env, N0TS_HOME: home },
+    env: { ...process.env, N0TS_HOME: home, N0TS_APP_DIR: isDev ? APP_ROOT : dirname(process.execPath) },
     stdio: 'inherit',
     serviceName: 'N0tsBot Core',
   });

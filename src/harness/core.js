@@ -63,12 +63,14 @@ function toolKeyPart(value) {
 }
 
 export class HarnessCore {  /**
-   * @param {{ home?: string, logger?: any }} [options]
+   * @param {{ home?: string, appDir?: string, logger?: any }} [options]
    */
   constructor(options = {}) {
     this.logger = options.logger || createLogger('harness');
     const loaded = loadLocalSettings({ home: options.home });
     this.home = loaded.home;
+    /** 软件所在目录：默认工作区等“用户产物”优先放这里，而不是 home 数据目录。 */
+    this.appDir = options.appDir || process.env.N0TS_APP_DIR || process.cwd();
     this.paths = ensureDirs(loaded.paths);
     this.settings = loaded.settings;
     this.port = Number(options.port) || this.settings?.network?.port || DEFAULT_PORT;

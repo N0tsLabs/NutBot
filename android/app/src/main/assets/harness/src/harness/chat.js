@@ -243,7 +243,7 @@ export class ChatService {
     const session = this.sessionId === 'main' ? null : this.core.sessions?.get?.(this.sessionId);
     const workspace = this.sessionId === 'main'
       ? ''
-      : (session?.workdir || this.core.state?.get?.('config/workspace', '') || join(this.core.home || process.cwd(), 'work'));
+      : (session?.workdir || this.core.state?.get?.('config/workspace', '') || join(this.core.appDir || process.cwd(), 'work'));
     this.tools = createAssistantTools({ core: this.core, sessionId: this.sessionId, workspace });
     // 手机内核：只给模型能真正执行的工具，避免它反复调用不存在的浏览器/任务/MCP。
     // 任务会话额外保留 finish_task，否则模型无法把任务标成 done/blocked。

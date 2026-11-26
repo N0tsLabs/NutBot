@@ -19,11 +19,11 @@ const PEER_BODY_LIMIT = 32 * 1024 * 1024;
 const API_BODY_LIMIT = 8 * 1024 * 1024;
 
 /**
- * @param {{ home?: string, port?: number, host?: string, logger?: any, init?: any, password?: string, resetPassword?: boolean, strictPort?: boolean, lock?: boolean }} [options]
+ * @param {{ home?: string, appDir?: string, port?: number, host?: string, logger?: any, init?: any, password?: string, resetPassword?: boolean, strictPort?: boolean, lock?: boolean }} [options]
  */
 export async function startHarness(options = {}) {
   const logger = options.logger || createLogger('app');
-  const core = new HarnessCore({ home: options.home, logger });
+  const core = new HarnessCore({ home: options.home, appDir: options.appDir, logger });
   // 同一个数据目录只允许一个进程写，避免 PM2 双开/重复启动写坏 oplog。
   const releaseLock = options.lock === false ? null : acquireLock(core.paths.home);
   // 桌面版没有控制台，日志必须落盘；CLI/服务器模式同样受益。

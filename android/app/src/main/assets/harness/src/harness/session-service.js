@@ -160,7 +160,7 @@ export class SessionService {
     // 用户明确给了路径时，授权范围就是那个目录。
     const base = String(input.workdir || '').trim()
       || this.core.state?.get?.('config/workspace', '')
-      || join(this.core.home || process.cwd(), 'work');
+      || join(this.core.appDir || process.cwd(), 'work');
     const label = String(input.title || input.objective || '任务').slice(0, 40);
     const workdir = String(input.workdir || '').trim() || join(base, safeFolderName(label));
     try {
