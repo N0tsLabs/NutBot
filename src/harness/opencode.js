@@ -112,6 +112,13 @@ export class OpenCodeWorker {
 
   /** 同步探测；找到后缓存，避免每轮都跑 where/版本命令。 */
   detect(force = false) {
+    const disabled = this.core?.state?.get?.('config/opencode/enabled', true) === false;
+    if (disabled) {
+      this.binary = '';
+      this.version = '';
+      this.checkedAt = Date.now();
+      return this;
+    }
     if (!force && this.binary && Date.now() - this.checkedAt < 60_000) return this;
     this.binary = findOpenCodeBinary(this.core);
     this.version = '';
@@ -140,6 +147,7 @@ export class OpenCodeWorker {
     this.detect();
     return {
       installed: Boolean(this.binary),
+      enabled: this.core?.state?.get?.('config/opencode/enabled', true) !== false,
       binary: this.binary,
       version: this.version,
       active: this.active.size,
@@ -196,6 +204,7 @@ export class OpenCodeWorker {
 
   /** 后台服务可用时优先走 HTTP API，这样才能看到并回复权限请求。 */
   async apiAvailable(force = false) {
+    if (this.core?.state?.get?.('config/opencode/enabled', true) === false) return false;
     if (!force && this.apiCheckedAt && Date.now() - this.apiCheckedAt < 10_000) return this.apiReady;
     const service = this.service();
     this.apiCheckedAt = Date.now();

@@ -475,6 +475,21 @@ test('会话：OpenCode 权限请求变成授权卡，允许后回给 OpenCode',
   assert.deepEqual(replies.map((item) => [item.requestId, item.decision]), [['per_1', 'once'], ['per_2', 'always'], ['per_3', 'reject']]);
 });
 
+test('会话：OpenCode 不可用时 spawn_task 自动降级到内置执行器', async () => {
+  const core = stubCore();
+  core.opencode = { available: () => false, run: async () => ({ ok: true }) };
+  const result = await core.sessions.main.tools.spawn_task.run({
+    title: '降级测试',
+    objective: '用内置执行器做事',
+    worker: 'opencode',
+  });
+  assert.equal(result.ok, true);
+  assert.equal(result.task.worker, '');
+  assert.match(result.note, /内置执行器/);
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  assert.equal(readSession(core, result.task.id).worker, '');
+});
+
 test('会话工具：spawn / list / read / message', async () => {
   const core = stubCore();
   const mainTools = core.sessions.main.tools;

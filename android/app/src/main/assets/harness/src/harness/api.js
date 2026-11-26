@@ -170,6 +170,7 @@ export function createApi(core) {
     ['GET', '/api/browse/status', 'admin', browseStatus],
     ['POST', '/api/browse/connect', 'admin', browseConnect],
     ['GET', '/api/opencode/status', 'admin', openCodeStatus],
+    ['POST', '/api/opencode/enable', 'admin', openCodeEnable],
     ['POST', '/api/opencode/sync', 'admin', openCodeSync],
     ['GET', '/api/models/catalog', 'admin', modelCatalog],
     ['GET', '/api/models/quick', 'admin', quickModels],
@@ -1454,15 +1455,18 @@ function listApprovalsApi({ core }) {
 function listSessionsApi({ core }) {
   assertInitialized(core);
   const data = core.sessions.list();
+  const opencodeReady = Boolean(core.opencode?.available?.());
   // 老任务的决策信息只存在事件里；这里补一份到 task 上，前端不用再逐会话拉事件。
   const tasks = (data.tasks || []).map((task) => {
-    if (!['waiting', 'blocked'].includes(task.status) || task.decision) return task;
+    const engine = task.worker === 'opencode' && opencodeReady ? 'opencode' : 'builtin';
+    const base = { ...task, engine, workerReady: task.worker !== 'opencode' || opencodeReady };
+    if (!['waiting', 'blocked'].includes(task.status) || task.decision) return base;
     const event = core.sessions.events(task.id, { limit: 20 })
       .filter((item) => !item.consumed && ['needs_decision', 'blocked'].includes(item.type))
       .at(-1);
-    if (!event) return task;
+    if (!event) return base;
     return {
-      ...task,
+      ...base,
       decision: {
         question: event.summary || task.lastLine || '',
         detail: String(event.data?.detail || ''),
@@ -1471,7 +1475,7 @@ function listSessionsApi({ core }) {
       },
     };
   });
-  return { ok: true, ...data, tasks };
+  return { ok: true, ...data, tasks, opencodeReady };
 }
 
 function createSessionApi({ core, body }) {
@@ -2244,6 +2248,17 @@ async function browseStatus({ core }) {
 /** 可选执行引擎：OpenCode CLI 是否可用。 */
 function openCodeStatus({ core }) {
   assertInitialized(core);
+  return { ok: true, ...(core.opencode?.status?.() || { installed: false }) };
+}
+
+function openCodeEnable({ core, body }) {
+  assertInitialized(core);
+  core.state.set('config/opencode/enabled', body?.enabled !== false);
+  core.opencode?.detect?.(true);
+  if (core.opencode) {
+    core.opencode.apiCheckedAt = 0;
+    core.opencode.apiReady = false;
+  }
   return { ok: true, ...(core.opencode?.status?.() || { installed: false }) };
 }
 

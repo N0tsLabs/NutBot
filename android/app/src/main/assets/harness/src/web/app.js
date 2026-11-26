@@ -2452,6 +2452,12 @@ function updateThreadHead() {
   head.classList.remove('hidden');
   const [label] = SESSION_STATUS[session.status] || ['', 'idle'];
   const ended = ['done', 'cancelled'].includes(session.status);
+  const engine = session.engine || (session.worker === 'opencode' && session.workerReady !== false ? 'opencode' : 'builtin');
+  const engineLabel = engine === 'opencode'
+    ? 'OpenCode'
+    : session.worker === 'opencode'
+      ? '内置（OpenCode 不可用）'
+      : '内置';
   head.replaceChildren(
     h('div', { class: 'thread-main' },
       h('button', { class: 'thread-back', onclick: () => switchSession('main') }, '← 主会话'),
@@ -2465,10 +2471,10 @@ function updateThreadHead() {
     ),
     h('div', { class: 'thread-facts' },
       h('span', {}, '状态 ', h('b', {}, label)),
-      session.worker ? h('span', {}, '执行 ', h('b', {}, session.worker === 'opencode' ? 'OpenCode' : session.worker)) : null,
-      session.worker ? h('span', {}, 'OpenCode 权限 ', h('b', {}, session.autoApprove ? '完全权限' : '需批准')) : null,
-      session.workerModel ? h('span', {}, '模型 ', h('b', { class: 'mono' }, session.workerModel)) : null,
-      session.workerSessionId ? h('span', {}, 'OpenCode 会话 ', h('b', { class: 'mono' }, session.workerSessionId)) : null,
+      h('span', {}, '执行 ', h('b', {}, engineLabel)),
+      engine === 'opencode' ? h('span', {}, 'OpenCode 权限 ', h('b', {}, session.autoApprove ? '完全权限' : '需批准')) : null,
+      engine === 'opencode' && session.workerModel ? h('span', {}, '模型 ', h('b', { class: 'mono' }, session.workerModel)) : null,
+      engine === 'opencode' && session.workerSessionId ? h('span', {}, 'OpenCode 会话 ', h('b', { class: 'mono' }, session.workerSessionId)) : null,
       h('span', {}, '目标 ', h('b', {}, session.objective || '—')),
       session.acceptance ? h('span', {}, '验收 ', h('b', {}, session.acceptance)) : null,
       h('span', {}, '预算 ', h('b', {}, `${session.rounds}/${session.maxRounds} 轮`)),
@@ -4767,11 +4773,41 @@ const views = {
 
       h('div', { class: 'section-title' }, h('h2', {}, '执行引擎')),
       (() => {
-        const makeCard = (status) => h('div', { class: 'card', style: 'display:grid;gap:10px' },
+        const makeCard = (status) => {
+          const enabled = status.enabled !== false;
+          const ready = enabled && status.installed;
+          return h('div', { class: 'card', style: 'display:grid;gap:10px' },
+          h('label', { class: 'row', style: 'gap:8px' },
+            h('input', {
+              type: 'checkbox',
+              checked: enabled,
+              onchange: async (event) => {
+                const input = event.target;
+                input.disabled = true;
+                try {
+                  const next = await api('/api/opencode/enable', {
+                    method: 'POST',
+                    body: { enabled: input.checked },
+                  });
+                  input.closest('.card')?.replaceWith(makeCard(next));
+                  toast(input.checked ? '代码任务可以交给 OpenCode' : '已切回内置执行器');
+                } catch (err) {
+                  input.disabled = false;
+                  input.checked = !input.checked;
+                  toast(err.message, true);
+                }
+              },
+            }),
+            h('span', {}, '启用 OpenCode（可选）'),
+          ),
           h('div', { class: 'row', style: 'gap:10px;flex-wrap:wrap' },
-            h('span', { class: 'browser-state ' + (status.installed ? 'ok' : 'off') },
+            h('span', { class: 'browser-state ' + (ready ? 'ok' : 'off') },
               h('span', { class: 'dot' }),
-              status.installed ? `OpenCode${status.version ? ` ${status.version}` : ''} 可用` : '未检测到 OpenCode CLI',
+              !enabled
+                ? '已关闭，使用内置执行器'
+                : status.installed
+                  ? `OpenCode${status.version ? ` ${status.version}` : ''} 可用`
+                  : '可选，未检测到（使用内置执行器）',
             ),
             h('span', { class: 'spacer' }),
             h('button', {
@@ -4791,10 +4827,13 @@ const views = {
               },
             }, '重新检测'),
           ),
-          h('div', { class: 'hint-box' }, status.installed
-            ? '代码/项目类任务可以交给 OpenCode 执行。消息、工具调用、待决策和验收仍然保存在 NutBot；同一个 OpenCode 会话也能在对应项目的 OpenCode 里看到。'
-            : '安装 OpenCode CLI 后，代码/项目类任务可以交给它执行；NutBot 仍负责会话记录和验收。'),
-        );
+          h('div', { class: 'hint-box' }, !enabled
+            ? '已关闭。代码/项目任务用内置执行器，内置已具备读写文件、搜索、精确改文件、执行命令和跑测试的能力。'
+            : status.installed
+              ? '可选增强。代码/项目类任务可以交给 OpenCode；消息、工具调用、待决策和验收仍保存在 NutBot。OpenCode 不可用时会自动改用内置执行器。'
+              : '可选，不装也能用。内置执行器已经带有读写文件、搜索、精确改文件、执行命令和跑测试的能力；装好 OpenCode 后可以让它接管代码任务。'),
+          );
+        };
         return makeCard(config.opencode || {});
       })(),
 

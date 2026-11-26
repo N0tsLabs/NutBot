@@ -9,6 +9,44 @@
 - 任务记录、验收、待决策、授权仍由 NutBot 管理。
 - 以后可以替换成 Claude Code / Codex / 其它 Worker，不改变主助理。
 
+## 可选能力与降级
+
+**OpenCode 不是必需依赖。** 没装 OpenCode 的机器照样能完成代码/项目任务，用的是 NutBot 内置执行器。
+
+降级顺序：
+
+```text
+OpenCode HTTP API（后台服务可用）
+  → OpenCode CLI（装了 CLI，但后台服务不可用）
+  → 内置执行器（没装 OpenCode，或两者都不可用）
+```
+
+- `spawn_task({ worker: "opencode" })` 在 OpenCode 不可用时会自动把 `worker` 清空，返回结果里带一条 `note`：没有检测到 OpenCode，已自动改用内置执行器。
+- 已经建好的 `worker=opencode` 任务，在 OpenCode 被卸载/服务停掉后，下一轮也会自动走内置执行器。
+- 设置页「执行引擎」里有「启用 OpenCode（可选）」开关；关掉后所有代码任务都走内置执行器，即使本机装了 OpenCode。
+- 任务头显示的是**实际执行引擎**：`OpenCode` 或 `内置（OpenCode 不可用）`。
+- 内置执行器与 OpenCode 的能力对照（实现细节见 `docs/opencode-comparison.md`）：
+
+| 能力 | 内置执行器 | OpenCode |
+|---|---|---|
+| 分页读文件 | `read_file` offset/limit | `read` |
+| 精确改文件 | `edit_file` 唯一匹配 / replaceAll | `edit` |
+| 新建/整体重写 | `write_file` | `write` |
+| 内容搜索 | `grep`（跳过 node_modules/.git/dist） | ripgrep |
+| 文件名搜索 | `glob` | glob |
+| 执行命令/跑测试 | `run` | shell |
+| 多步循环 | 300 次工具 / 1 小时 | 类似 |
+| 计划 | `todo_write` | todowrite |
+| 技能 | `use_skill` + SKILL.md | skill |
+| 并行只读工具 | 有 | 有 |
+| 子会话 | 任务会话 + `spawn_task` | subagent |
+| 安装成本 | 零 | 需要安装 OpenCode |
+
+区别：
+
+- 内置工具的写文件/跑命令目前是直接执行，不做逐次授权；OpenCode 可以按自己的权限规则逐次询问。
+- OpenCode 的独立 session、工具流水和授权卡仍是它的优势；内置执行器胜在零安装、可控、和 NutBot 的会话/验收完全一体。
+
 ## 两种执行模式
 
 ### 优先：HTTP API + 轮询

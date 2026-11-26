@@ -976,7 +976,9 @@ export function createAssistantTools({ core, sessionId = 'main', workspace = '' 
         + '只有当这件事预计要调很多次工具、需要写文件/跑命令、可能持续几分钟，'
         + '或者和当前话题无关时才用。一句话能答的不要开。'
         + '开完立刻返回，任务在后台自己跑；结果会通过会话事件回来，不要用 wait_tasks 阻塞当前对话。'
-        + (core.opencode?.available?.() ? ' 代码/项目任务优先传 worker:"opencode"，用成熟编码 Agent 执行。' : ''),
+        + (core.opencode?.available?.()
+          ? ' 代码/项目任务可以传 worker:"opencode"；不传就用内置执行器（同样支持读写/搜索/改文件/跑命令/跑测试）。'
+          : ' OpenCode 未安装或不可用，直接用内置执行器，不要传 worker。'),
       approval: false,
       parameters: {
         type: 'object',
@@ -985,7 +987,7 @@ export function createAssistantTools({ core, sessionId = 'main', workspace = '' 
           objective: { type: 'string', description: '要做到什么，写清楚' },
           acceptance: { type: 'string', description: '怎么算做完（可验证的标准）' },
           workdir: { type: 'string', description: '任务的工作目录（可选）' },
-          worker: { type: 'string', enum: ['opencode'], description: '执行引擎；代码/项目任务可用 opencode，不传用内置执行器' },
+          worker: { type: 'string', enum: ['opencode'], description: '执行引擎；可选 opencode，不传用内置执行器（能力相同，只是实现不同）' },
           device: { type: 'string', description: '绑定一台设备（名称或 ID）' },
           devices: { type: 'array', items: { type: 'string' }, description: '一次绑定多台设备，每台开一个任务并行做' },
           parallel: { type: 'boolean', description: '多设备时是否并行，默认 true；false 表示排队串行' },
@@ -1007,12 +1009,16 @@ export function createAssistantTools({ core, sessionId = 'main', workspace = '' 
             status: 429,
           });
         }
+        const wantsOpenCode = args.worker === 'opencode';
+        const opencodeReady = Boolean(core.opencode?.available?.());
+        const useOpenCode = wantsOpenCode && opencodeReady;
+        const note = wantsOpenCode && !opencodeReady ? '没有检测到可用的 OpenCode，已自动改用内置执行器' : '';
         const makeInput = (device) => ({
           title: devices.length > 1 ? `${args.title} · ${device}`.slice(0, 40) : args.title,
           objective: args.objective,
           acceptance: args.acceptance,
           workdir: args.workdir || core.state?.get?.('config/workspace', '') || join(core.appDir || process.cwd(), 'work'),
-          worker: args.worker === 'opencode' ? 'opencode' : '',
+          worker: useOpenCode ? 'opencode' : '',
           device,
           maxRounds: args.maxRounds,
           owner: 'assistant',
@@ -1022,10 +1028,10 @@ export function createAssistantTools({ core, sessionId = 'main', workspace = '' 
         });
         if (devices.length > 1 && args.parallel === false) {
           const serial = core.sessions.createSerialTasks(devices.map(makeInput));
-          return { ok: true, tasks: serial, task: serial[0], serial: true };
+          return { ok: true, tasks: serial, task: serial[0], serial: true, ...(note ? { note } : {}) };
         }
         const tasks = devices.map((device) => core.sessions.createTask(makeInput(device)));
-        return { ok: true, tasks, task: tasks[0] };
+        return { ok: true, tasks, task: tasks[0], ...(note ? { note } : {}) };
       },
     },
 
@@ -1082,6 +1088,7 @@ export function createAssistantTools({ core, sessionId = 'main', workspace = '' 
       async run() {
         const { tasks } = core.sessions.list();
         const pending = core.sessions.pendingEvents(100);
+        const opencodeReady = Boolean(core.opencode?.available?.());
         return {
           tasks: tasks.map((task) => ({
             id: task.id,
@@ -1091,7 +1098,8 @@ export function createAssistantTools({ core, sessionId = 'main', workspace = '' 
             rounds: `${task.rounds}/${task.maxRounds}`,
             last: task.lastLine,
             device: task.device,
-            worker: task.worker || 'builtin',
+            worker: task.worker === 'opencode' && opencodeReady ? 'opencode' : 'builtin',
+            workerRequested: task.worker || 'builtin',
             autoApprove: task.autoApprove === true,
             pendingEvents: pending.filter((event) => event.sessionId === task.id).length,
           })),
@@ -1156,7 +1164,8 @@ export function createAssistantTools({ core, sessionId = 'main', workspace = '' 
             acceptance: task.acceptance,
             acceptanceChecks: task.acceptanceChecks || [],
             todos: core.state.get(`chat/todo/${task.id}`, []),
-            worker: task.worker || 'builtin',
+            worker: task.worker === 'opencode' && core.opencode?.available?.() ? 'opencode' : 'builtin',
+            workerRequested: task.worker || 'builtin',
             workerSessionId: task.workerSessionId || '',
             autoApprove: task.autoApprove === true,
           },
