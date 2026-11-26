@@ -259,6 +259,30 @@ test('会话：finish_task 只能任务会话用', async () => {
   await assert.rejects(() => tools.review_task.run({ id: task.id, decision: 'accept' }), /主会话/);
 });
 
+test('会话：OpenCode worker 的执行过程写回任务会话并提交验收', async () => {
+  const core = stubCore();
+  core.opencode = {
+    available: () => true,
+    run: async (input) => {
+      input.onEvent({ type: 'text', sessionID: 'ses_test', part: { text: 'OpenCode 做完了' } });
+      input.onEvent({ type: 'tool_use', part: { tool: 'read', state: { status: 'completed', input: { path: 'a.js' }, output: 'ok', title: 'read' } } });
+      input.onEvent({ type: 'step_finish', part: { tokens: { input: 10, output: 5 } } });
+      return { ok: true, sessionId: 'ses_test', lastText: 'OpenCode 做完了', usage: { input: 10, output: 5 } };
+    },
+  };
+  const task = core.sessions.createTask({ title: 'OC 任务', objective: '改代码', worker: 'opencode' });
+  for (let index = 0; index < 30; index += 1) {
+    if (readSession(core, task.id)?.status === 'review') break;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  const done = readSession(core, task.id);
+  assert.equal(done.status, 'review');
+  assert.equal(done.workerSessionId, 'ses_test');
+  const messages = core.sessions.chat(task.id).messages(20).messages;
+  assert.ok(messages.some((message) => message.role === 'assistant' && message.text.includes('OpenCode 做完了')));
+  assert.ok(messages.some((message) => message.role === 'tool' && message.tool === 'read'));
+});
+
 test('会话工具：spawn / list / read / message', async () => {
   const core = stubCore();
   const mainTools = core.sessions.main.tools;

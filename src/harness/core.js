@@ -22,6 +22,7 @@ import { LinkServer } from './link-server.js';
 import { ServerLink } from './link-client.js';
 import { DiscoveryService } from './discovery.js';
 import { SessionService } from './session-service.js';
+import { OpenCodeWorker } from './opencode.js';
 import { ensureMainSession } from './sessions.js';
 import { PhoneBridge } from './phone.js';
 import { AdbPhone } from './phone-adb.js';
@@ -543,6 +544,8 @@ export class HarnessCore {  /**
 
     // 设备本地执行能力（读写文件、命令），供本机工具和 /api/device/exec 使用。
     this.deviceTools = createDeviceTools({ core: this });
+    // 可选执行引擎：OpenCode 作为任务 Worker；主助理和会话管理仍由我们负责。
+    this.opencode = new OpenCodeWorker({ core: this, logger: this.logger.child('opencode') });
 
     // MCP 客户端：把配置里的服务连上，工具并入对话工具表（异步，不拖慢启动）。
     this.mcp = new McpManager({ core: this, logger: this.logger.child('mcp') });

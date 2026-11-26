@@ -6,7 +6,7 @@
  *   /peer/*  设备之间，HMAC 签名。
  * 两边共用一个端口，但鉴权模型完全独立。
  */
-import { createReadStream, existsSync, readFileSync, statSync } from 'node:fs';
+import { createReadStream, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, extname, join, normalize, resolve } from 'node:path';
 import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
@@ -168,6 +168,7 @@ export function createApi(core) {
     ['POST', '/api/browser/start', 'admin', browserStart],
     ['GET', '/api/browse/status', 'admin', browseStatus],
     ['POST', '/api/browse/connect', 'admin', browseConnect],
+    ['GET', '/api/opencode/status', 'admin', openCodeStatus],
     ['GET', '/api/models/catalog', 'admin', modelCatalog],
     ['GET', '/api/models/quick', 'admin', quickModels],
     ['POST', '/api/models/default', 'admin', setDefaultModel],
@@ -474,6 +475,7 @@ function getConfig({ core }) {
     workspaceDefault,
     workspaceIsDefault: !storedWorkspace,
     autoApprove: core.state.get('config/autoApprove', false) === true,
+    opencode: core.opencode?.status?.() || { installed: false, binary: '', version: '', active: 0 },
     executors: ['shell', 'agent', 'noop'],
     sync: { intervalSec: core.peers?.syncConfig.intervalSec || 12 },
     local: {
@@ -539,6 +541,7 @@ function updateConfig({ core, body }) {
     workspaceDefault,
     workspaceIsDefault: !storedWorkspace,
     autoApprove: core.state.get('config/autoApprove', false) === true,
+    opencode: core.opencode?.status?.() || { installed: false, binary: '', version: '', active: 0 },
   };
 }
 
@@ -1543,6 +1546,42 @@ async function interruptChat(core, sid) {
   throw new N0tsError('上一轮还没停下来，稍等一下再发', { code: 'chat_busy', status: 409 });
 }
 
+function taskAttachments(core, sid, body) {
+  const session = core.sessions.get(sid);
+  const base = String(session?.workdir || core.paths.uploadsDir || '').trim();
+  if (!base) return { files: [], images: [] };
+  const dir = join(base, '.n0ts-attachments');
+  try {
+    mkdirSync(dir, { recursive: true });
+  } catch {
+    return { files: [], images: [] };
+  }
+  const files = [];
+  const safeName = (name, fallback) => String(name || fallback).replace(/[\\/:*?"<>|]/g, '_').slice(0, 120) || fallback;
+  const write = (buffer, name) => {
+    const target = join(dir, safeName(name, `file-${Date.now()}`));
+    writeFileSync(target, buffer);
+    files.push(target);
+    return target;
+  };
+  for (const file of Array.isArray(body?.files) ? body.files : []) {
+    const sha = typeof file === 'string' ? file : file?.sha;
+    if (!sha || !core.blobs?.has?.(sha)) continue;
+    write(core.blobs.read(sha), file?.name || `file-${sha.slice(0, 8)}`);
+  }
+  for (const image of Array.isArray(body?.images) ? body.images : []) {
+    const sha = typeof image === 'string' ? image : image?.sha;
+    if (!sha || !core.blobs?.has?.(sha)) continue;
+    const buffer = core.blobs.read(sha);
+    const ext = buffer[0] === 0x89 && buffer[1] === 0x50 ? '.png'
+      : buffer[0] === 0x47 && buffer[1] === 0x49 ? '.gif'
+        : buffer[8] === 0x57 && buffer[9] === 0x45 ? '.webp'
+          : '.jpg';
+    write(buffer, `image-${sha.slice(0, 8)}${ext}`);
+  }
+  return { files, images: Array.isArray(body?.images) ? body.images : [] };
+}
+
 async function chatSend({ core, body }) {
   assertInitialized(core);
   if (core.mode === 'client') {
@@ -1567,8 +1606,9 @@ async function chatSend({ core, body }) {
   if (body?.interrupt) await interruptChat(core, sid);
   if (sid !== 'main') {
     if (!core.sessions.get(sid)) throw notFound('会话不存在');
-    // 用户插话：任务在跑就只写历史（下一步读到），没在跑就直接开一轮。
-    core.sessions.message(sid, String(body?.text || ''));
+    // 用户插话：任务在跑就排队，没在跑就直接开一轮。
+    const attachments = taskAttachments(core, sid, body);
+    core.sessions.message(sid, String(body?.text || ''), attachments);
     return { ok: true, sessionId: sid, inserted: true };
   }
   const result = await core.chat.send({
@@ -1580,8 +1620,7 @@ async function chatSend({ core, body }) {
   return { ok: true, runId: result.runId, message: result.userMessage };
 }
 
-function chatOutbox({ core }) {
-  assertInitialized(core);
+function chatOutbox({ core }) {  assertInitialized(core);
   const items = core.outbox?.list().map((item) => ({
     id: item.id,
     sid: item.sid,
@@ -1607,7 +1646,7 @@ function chatStop({ core, body }) {
   assertInitialized(core);
   if (core.mode === 'client') return proxyChat(core, 'POST', '/api/chat/stop', body || {});
   const sid = String(body?.sid || 'main');
-  return { ok: true, stopped: core.sessions.chat(sid).stop() };
+  return { ok: true, stopped: core.sessions.stop(sid) };
 }
 
 function chatApprove({ core, body }) {
@@ -2181,6 +2220,12 @@ async function browseStatus({ core }) {
     sourceUrl: 'https://github.com/anomalyco/browse',
     error: error || (!data ? 'Browse relay 没有返回状态' : ''),
   };
+}
+
+/** 可选执行引擎：OpenCode CLI 是否可用。 */
+function openCodeStatus({ core }) {
+  assertInitialized(core);
+  return { ok: true, ...(core.opencode?.status?.() || { installed: false }) };
 }
 
 /** 一键把 browse MCP 接入这个 Harness；扩展配对仍由用户在浏览器里完成。 */

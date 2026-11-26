@@ -44,6 +44,9 @@ export class SessionService {
       sessionId: sid,
       logger: this.logger,
     }));
+    /** OpenCode worker 的运行中任务与排队消息。 */
+    this.opencodeRuns = new Map();
+    this.opencodeQueue = new Map();
   }
 
   chat(sid = MAIN_SESSION) {
@@ -226,6 +229,9 @@ export class SessionService {
     }
     const chat = this.chat(sid);
     if (chat.active) return false;
+    if (session.worker === 'opencode' && this.core.opencode?.available()) {
+      return this.startOpenCode(sid, session);
+    }
     updateSession(this.core, sid, { status: 'running', decision: null });
     this.emitUpdated(sid);
     const prompt = buildTaskPrompt(session);
@@ -236,6 +242,180 @@ export class SessionService {
     return true;
   }
 
+  /**
+   * OpenCode worker：任务本身交给 opencode run，但消息、工具调用、状态仍写回我们的任务会话。
+   * 这样即使 OpenCode 的 session 被删/换机器，我们这边仍有完整档案。
+   */
+  startOpenCode(sid, session) {
+    return this.sendOpenCodeTurn(sid, buildOpenCodePrompt(session));
+  }
+
+  sendOpenCodeTurn(sid, text, attachments = {}) {
+    const session = readSession(this.core, sid);
+    if (!session || !this.core.opencode?.available()) return false;
+    const content = String(text || '').trim();
+    const files = Array.isArray(attachments.files) ? attachments.files.filter(Boolean) : [];
+    if (!content && !files.length) return false;
+    const chat = this.chat(sid);
+    // 同一任务已经在跑：先排队，等这一轮 OpenCode 结束后再继续。
+    if (this.opencodeRuns.has(sid)) {
+      this.appendOpenCodeUser(sid, content, attachments);
+      const queue = this.opencodeQueue.get(sid) || [];
+      queue.push({ text: content, attachments });
+      this.opencodeQueue.set(sid, queue);
+      return true;
+    }
+    updateSession(this.core, sid, { status: 'running', decision: null });
+    this.emitUpdated(sid);
+    this.appendOpenCodeUser(sid, content, attachments);
+    void this.runOpenCode(sid, content, files);
+    return true;
+  }
+
+  appendOpenCodeUser(sid, text, attachments = {}) {
+    const chat = this.chat(sid);
+    const message = chat.append({
+      id: randomId('msg', 12),
+      role: 'user',
+      kind: 'text',
+      text,
+      images: Array.isArray(attachments.images) ? attachments.images : undefined,
+      files: Array.isArray(attachments.files)
+        ? attachments.files.map((file) => ({ name: String(file).split(/[\\/]/).pop() || 'file', path: file }))
+        : undefined,
+      at: new Date().toISOString(),
+      worker: 'opencode',
+      deviceId: this.core.deviceId,
+    });
+    chat.emit({ type: 'message', message });
+    return message;
+  }
+
+  appendOpenCodeMessage(sid, message, runId) {
+    const chat = this.chat(sid);
+    const saved = chat.append({
+      id: randomId('msg', 12),
+      at: new Date().toISOString(),
+      worker: 'opencode',
+      runId,
+      deviceId: this.core.deviceId,
+      ...message,
+    });
+    chat.emit({ type: 'message', message: saved });
+    return saved;
+  }
+
+  async runOpenCode(sid, prompt, files = []) {
+    const session = readSession(this.core, sid);
+    if (!session) return;
+    const chat = this.chat(sid);
+    const runId = randomId('run', 10);
+    const controller = new AbortController();
+    const startedAt = Date.now();
+    let steps = 0;
+    let toolCount = 0;
+    let usage = { input: 0, output: 0 };
+    let lastAssistant = null;
+    this.opencodeRuns.set(sid, { controller, runId });
+
+    const finishMessage = () => {
+      if (!lastAssistant) return;
+      const updated = {
+        ...lastAssistant,
+        runMs: Date.now() - startedAt,
+        steps,
+        toolCount,
+        usage,
+      };
+      this.core.state.set(`thread/msg/${updated.id}`, updated);
+      chat.emit({ type: 'message.updated', message: updated });
+    };
+
+    try {
+      const result = await this.core.opencode.run({
+        taskId: sid,
+        workdir: session.workdir,
+        sessionId: session.workerSessionId || '',
+        title: session.title,
+        prompt,
+        files,
+        auto: true,
+        signal: controller.signal,
+        onEvent: (event) => {
+          const part = event?.part || {};
+          if (event?.type === 'text' && typeof part.text === 'string' && part.text.trim()) {
+            lastAssistant = this.appendOpenCodeMessage(sid, {
+              role: 'assistant',
+              kind: 'text',
+              text: part.text,
+            }, runId);
+          } else if (event?.type === 'tool_use') {
+            toolCount += 1;
+            const state = part.state || {};
+            const tool = String(part.tool || 'tool');
+            const time = state.time || {};
+            this.appendOpenCodeMessage(sid, {
+              role: 'tool',
+              kind: 'tool',
+              tool,
+              args: state.input || {},
+              ok: state.status === 'completed',
+              ms: time.end && time.start ? Number(time.end) - Number(time.start) : null,
+              result: {
+                output: String(state.output || '').slice(0, 6000),
+                title: String(state.title || '').slice(0, 200),
+              },
+              text: state.status === 'completed'
+                ? String(state.title || state.output || `${tool} 完成`).slice(0, 240)
+                : String(state.error || state.output || `${tool} 失败`).slice(0, 240),
+            }, runId);
+          } else if (event?.type === 'step_finish') {
+            steps += 1;
+            if (part.tokens) {
+              usage.input += Number(part.tokens.input) || 0;
+              usage.output += Number(part.tokens.output) || 0;
+            }
+          } else if (event?.type === 'error') {
+            const text = String(part.error?.message || part.message || event.message || 'OpenCode 出错');
+            this.appendOpenCodeMessage(sid, { role: 'assistant', kind: 'error', text }, runId);
+          }
+        },
+      });
+
+      if (result.sessionId) {
+        updateSession(this.core, sid, { workerSessionId: result.sessionId });
+      }
+      if (result.stopped || controller.signal.aborted) {
+        updateSession(this.core, sid, { status: 'cancelled', lastLine: '已停止' });
+        this.emitUpdated(sid);
+        return;
+      }
+      // 有排队消息：同一 OpenCode session 继续，不提前提交验收。
+      const queue = this.opencodeQueue.get(sid) || [];
+      if (result.ok && queue.length) {
+        const next = queue.shift();
+        if (queue.length) this.opencodeQueue.set(sid, queue);
+        else this.opencodeQueue.delete(sid);
+        finishMessage();
+        await this.runOpenCode(sid, next.text, next.attachments?.files || []);
+        return;
+      }
+      finishMessage();
+      bumpRound(this.core, sid);
+      if (result.ok) {
+        this.submitForReview(sid, result.lastText || 'OpenCode 已完成', []);
+      } else {
+        this.failTask(sid, result.error || result.lastText || 'OpenCode 执行失败');
+      }
+    } catch (err) {
+      finishMessage();
+      this.failTask(sid, `OpenCode 启动失败：${err.message}`);
+    } finally {
+      this.opencodeRuns.delete(sid);
+    }
+  }
+
+
   /** 一轮结束后继续下一轮；由 scheduleContinue 调用。 */
   continueTask(sid, note = '') {
     const session = readSession(this.core, sid);
@@ -244,6 +424,9 @@ export class SessionService {
     if (session.rounds >= session.maxRounds) {
       this.failTask(sid, `已跑满 ${session.maxRounds} 轮，等你决定`);
       return false;
+    }
+    if (session.worker === 'opencode' && this.core.opencode?.available()) {
+      return this.sendOpenCodeTurn(sid, buildOpenCodeContinuePrompt(session, note));
     }
     const chat = this.chat(sid);
     if (chat.active) return false;
@@ -276,9 +459,12 @@ export class SessionService {
   }
 
   /** 往会话里塞一句话（不打断当前步）。 */
-  message(sid, text) {
+  message(sid, text, attachments = {}) {
     const session = readSession(this.core, sid);
     if (!session) return false;
+    if (session.worker === 'opencode' && this.core.opencode?.available()) {
+      return this.sendOpenCodeTurn(sid, String(text).slice(0, 4000), attachments);
+    }
     const chat = this.chat(sid);
     if (chat.active) {
       // 正在跑：只写历史，下一步会读到。
@@ -301,6 +487,9 @@ export class SessionService {
   deliver(sid, text) {
     const session = readSession(this.core, sid);
     if (!session) return false;
+    if (session.worker === 'opencode' && this.core.opencode?.available()) {
+      return this.sendOpenCodeTurn(sid, String(text).slice(0, 4000));
+    }
     const chat = this.chat(sid);
     if (chat.active) {
       chat.append({
@@ -322,6 +511,12 @@ export class SessionService {
     const timer = this.continueTimers.get(sid);
     if (timer) clearTimeout(timer);
     this.continueTimers.delete(sid);
+    this.opencodeQueue.delete(sid);
+    const run = this.opencodeRuns.get(sid);
+    if (run) {
+      run.controller.abort();
+      return true;
+    }
     const chat = this.chats.get(sid);
     if (!chat) return false;
     return chat.stop();
@@ -693,6 +888,31 @@ function safeFolderName(value) {
     .slice(0, 40)
     .replace(/[. ]+$/g, '');
   return name || '任务';
+}
+
+function buildOpenCodePrompt(session) {
+  return [
+    '你是 NutBot 派出的执行 Agent，在真实项目目录里完成任务。',
+    `任务：${session.title}`,
+    `目标：${session.objective}`,
+    session.acceptance ? `验收标准：${session.acceptance}` : '',
+    session.workdir ? `工作目录：${session.workdir}` : '',
+    session.device ? `目标设备：${session.device}` : '',
+    '直接动手，不要只给方案。先读项目，再改，改完运行测试/构建/类型检查；失败就修到通过。',
+    '只改和任务相关的文件，不要修改工作目录外的文件。',
+    '完成后用一段话总结：改了哪些文件、运行了什么命令、结果是什么、还有什么风险。',
+  ].filter(Boolean).join('\n');
+}
+
+function buildOpenCodeContinuePrompt(session, note = '') {
+  return [
+    `继续任务《${session.title}》。`,
+    `目标：${session.objective}`,
+    session.acceptance ? `验收标准：${session.acceptance}` : '',
+    session.lastLine ? `最近进展：${session.lastLine}` : '',
+    note ? `主助理指示：${note}` : '继续推进，完成后总结改动和验证结果。',
+    '不要重复已经完成的工作；如果缺少证据，补跑测试/构建并给出结果。',
+  ].filter(Boolean).join('\n');
 }
 
 function buildTaskPrompt(session) {

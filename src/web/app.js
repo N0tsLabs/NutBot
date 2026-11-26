@@ -1921,6 +1921,10 @@ async function refreshSessions() {
       state.chat.pending = false;
       updateChatChrome();
     }
+  } else {
+    const task = (data.tasks || []).find((item) => item.id === state.chat.sessionId);
+    state.chat.pending = task?.status === 'running';
+    updateChatChrome();
   }
   renderSessionList();
   updateThreadHead();
@@ -2439,6 +2443,8 @@ function updateThreadHead() {
     ),
     h('div', { class: 'thread-facts' },
       h('span', {}, '状态 ', h('b', {}, label)),
+      session.worker ? h('span', {}, '执行 ', h('b', {}, session.worker === 'opencode' ? 'OpenCode' : session.worker)) : null,
+      session.workerSessionId ? h('span', {}, 'OpenCode 会话 ', h('b', { class: 'mono' }, session.workerSessionId)) : null,
       h('span', {}, '目标 ', h('b', {}, session.objective || '—')),
       session.acceptance ? h('span', {}, '验收 ', h('b', {}, session.acceptance)) : null,
       h('span', {}, '预算 ', h('b', {}, `${session.rounds}/${session.maxRounds} 轮`)),
@@ -2751,6 +2757,11 @@ async function sendChat() {
       return;
     }
     state.chat.runId = result.runId;
+    if (state.chat.sessionId !== 'main') {
+      state.chat.pending = false;
+      state.chat.runId = null;
+      updateChatChrome();
+    }
     await refreshChat();
   } catch (err) {
     state.chat.pending = false;
@@ -4725,6 +4736,39 @@ const views = {
           },
         );
         return makeCard(browser);
+      })(),
+
+      h('div', { class: 'section-title' }, h('h2', {}, '执行引擎')),
+      (() => {
+        const makeCard = (status) => h('div', { class: 'card', style: 'display:grid;gap:10px' },
+          h('div', { class: 'row', style: 'gap:10px;flex-wrap:wrap' },
+            h('span', { class: 'browser-state ' + (status.installed ? 'ok' : 'off') },
+              h('span', { class: 'dot' }),
+              status.installed ? `OpenCode${status.version ? ` ${status.version}` : ''} 可用` : '未检测到 OpenCode CLI',
+            ),
+            h('span', { class: 'spacer' }),
+            h('button', {
+              class: 'ghost sm',
+              onclick: async (event) => {
+                const button = event.currentTarget;
+                button.disabled = true;
+                button.textContent = '检测中…';
+                try {
+                  const next = await api('/api/opencode/status');
+                  button.closest('.card')?.replaceWith(makeCard(next));
+                } catch (err) {
+                  button.disabled = false;
+                  button.textContent = '重新检测';
+                  toast(err.message, true);
+                }
+              },
+            }, '重新检测'),
+          ),
+          h('div', { class: 'hint-box' }, status.installed
+            ? '代码/项目类任务可以交给 OpenCode 执行。消息、工具调用、待决策和验收仍然保存在 NutBot；同一个 OpenCode 会话也能在对应项目的 OpenCode 里看到。'
+            : '安装 OpenCode CLI 后，代码/项目类任务可以交给它执行；NutBot 仍负责会话记录和验收。'),
+        );
+        return makeCard(config.opencode || {});
       })(),
 
       h('div', { class: 'section-title' }, h('h2', {}, '语音')),

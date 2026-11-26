@@ -975,7 +975,8 @@ export function createAssistantTools({ core, sessionId = 'main', workspace = '' 
         + '传 device 绑定一台设备；传 devices:["A","B"] 会一次开多个任务并行做。'
         + '只有当这件事预计要调很多次工具、需要写文件/跑命令、可能持续几分钟，'
         + '或者和当前话题无关时才用。一句话能答的不要开。'
-        + '开完立刻返回，任务在后台自己跑；结果会通过会话事件回来，不要用 wait_tasks 阻塞当前对话。',
+        + '开完立刻返回，任务在后台自己跑；结果会通过会话事件回来，不要用 wait_tasks 阻塞当前对话。'
+        + (core.opencode?.available?.() ? ' 代码/项目任务优先传 worker:"opencode"，用成熟编码 Agent 执行。' : ''),
       approval: false,
       parameters: {
         type: 'object',
@@ -984,6 +985,7 @@ export function createAssistantTools({ core, sessionId = 'main', workspace = '' 
           objective: { type: 'string', description: '要做到什么，写清楚' },
           acceptance: { type: 'string', description: '怎么算做完（可验证的标准）' },
           workdir: { type: 'string', description: '任务的工作目录（可选）' },
+          worker: { type: 'string', enum: ['opencode'], description: '执行引擎；代码/项目任务可用 opencode，不传用内置执行器' },
           device: { type: 'string', description: '绑定一台设备（名称或 ID）' },
           devices: { type: 'array', items: { type: 'string' }, description: '一次绑定多台设备，每台开一个任务并行做' },
           parallel: { type: 'boolean', description: '多设备时是否并行，默认 true；false 表示排队串行' },
@@ -1010,6 +1012,7 @@ export function createAssistantTools({ core, sessionId = 'main', workspace = '' 
           objective: args.objective,
           acceptance: args.acceptance,
           workdir: args.workdir || core.state?.get?.('config/workspace', '') || join(core.appDir || process.cwd(), 'work'),
+          worker: args.worker === 'opencode' ? 'opencode' : '',
           device,
           maxRounds: args.maxRounds,
           owner: 'assistant',
@@ -1085,6 +1088,7 @@ export function createAssistantTools({ core, sessionId = 'main', workspace = '' 
             rounds: `${task.rounds}/${task.maxRounds}`,
             last: task.lastLine,
             device: task.device,
+            worker: task.worker || 'builtin',
             pendingEvents: pending.filter((event) => event.sessionId === task.id).length,
           })),
         };
@@ -1145,6 +1149,8 @@ export function createAssistantTools({ core, sessionId = 'main', workspace = '' 
             acceptance: task.acceptance,
             acceptanceChecks: task.acceptanceChecks || [],
             todos: core.state.get(`chat/todo/${task.id}`, []),
+            worker: task.worker || 'builtin',
+            workerSessionId: task.workerSessionId || '',
           },
           events: events.map((event) => ({ type: event.type, summary: event.summary, at: event.at, consumed: event.consumed })),
           messages: messages.map((message) => ({

@@ -37,6 +37,8 @@ function normalizeSession(value, sid) {
     acceptanceChecks: Array.isArray(value.acceptanceChecks) ? value.acceptanceChecks.slice(0, 20) : [],
     serialGroup: String(value.serialGroup || ''),
     serialIndex: Number.isFinite(value.serialIndex) ? Number(value.serialIndex) : 0,
+    worker: value.worker === 'opencode' ? 'opencode' : '',
+    workerSessionId: String(value.workerSessionId || ''),
     workdir: String(value.workdir || ''),
     device: String(value.device || ''),
     notify: value.notify !== false,
@@ -162,6 +164,8 @@ export function createTask(core, input = {}) {  const objective = String(input.o
     serialGroup: String(input.serialGroup || ''),
     serialIndex: Number(input.serialIndex) || 0,
     workdir: String(input.workdir || '').slice(0, 400),
+    worker: input.worker === 'opencode' ? 'opencode' : '',
+    workerSessionId: '',
     device: String(input.device || '').slice(0, 120),
     notify: input.notify !== false,
     unread: 0,
@@ -189,6 +193,7 @@ export function updateSession(core, sid, patch = {}) {
   if (patch.maxRounds !== undefined) next.maxRounds = Math.min(120, Math.max(1, Number(patch.maxRounds) || next.maxRounds));
   if (patch.notify !== undefined) next.notify = Boolean(patch.notify);
   if (patch.device !== undefined) next.device = String(patch.device).slice(0, 120);
+  if (patch.workerSessionId !== undefined) next.workerSessionId = String(patch.workerSessionId || '').slice(0, 120);
   if (patch.acceptanceChecks !== undefined) {
     next.acceptanceChecks = Array.isArray(patch.acceptanceChecks)
       ? patch.acceptanceChecks.slice(0, 20).map((item) => ({

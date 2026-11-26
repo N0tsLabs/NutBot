@@ -1,0 +1,55 @@
+# OpenCode Worker 接入
+
+> 2026-11-26。主助理保持不变；OpenCode 作为可选的任务执行引擎。
+
+## 目标
+
+- 助理不亲自写代码/跑长任务，只负责分派、追问、验收和汇报。
+- OpenCode 在自己的 session 里执行，NutBot 保存完整过程。
+- 任务记录、验收、待决策仍由 NutBot 管理。
+- 以后可以替换成 Claude Code / Codex / 其它 Worker，不改变主助理。
+
+## 接法
+
+`src/harness/opencode.js` 负责启动本机 OpenCode CLI：
+
+```bash
+opencode run --format json [--session <id>] [--file <path>] --auto "<prompt>"
+```
+
+- cwd 使用任务工作区。
+- 输出逐行 JSON，再翻译成 NutBot 任务消息：
+  - `text` → assistant 消息
+  - `tool_use` → tool 消息（保留 name/input/output）
+  - `step_finish` → 步数 / token
+- 首次运行从事件里拿 `sessionID`，存到任务的 `workerSessionId`。
+- 后续追问用同一个 `--session`，所以 OpenCode 侧上下文连续。
+
+## 两种沟通方式
+
+1. **通过主助理**：用户和助理说，助理 `spawn_task({ worker: "opencode" })`。
+2. **直接打开任务**：用户点任务会话，消息会走 `core.sessions.message` → OpenCode 的同一个 session。
+
+两种方式共用同一个任务档案，不会出现两套记录。
+
+## 已支持
+
+- 任务结束后自动提交 NutBot 验收（不直接算完成）
+- 用户在任务里继续发文字：排队或直接续跑
+- 中断：`/api/chat/stop` → 杀掉当前 OpenCode 进程，任务标记取消
+- 附件：图片/文件先落到任务工作区 `.n0ts-attachments/`，再用 `--file` 传给 OpenCode
+- 任务详情显示执行引擎、OpenCode session ID、可展开的工具流水
+
+## OpenCode 侧能看到吗
+
+能，但取决于用的是哪份数据目录：
+
+- 当前实现优先用桌面版自带 CLI，使用 OpenCode 默认数据目录；在对应项目目录运行 `opencode session list` 可以看到同一个 session。
+- 如果换成独立 `XDG_DATA_HOME` 的 sidecar，OpenCode 默认 UI 不会自动列出它；需要用 `opencode attach <url>` 或通过导出文件查看。
+
+## 局限
+
+- 目前用 `--auto`，权限由 OpenCode 自己的规则控制；还没有把 OpenCode 的每个 permission/question 事件映射成 NutBot 的待决策卡。
+- OpenCode 的隐藏推理不会同步，只能保存可见消息、工具调用、结果和文件变化。
+- 任务工作区限制由 OpenCode 执行，不是 OS 级沙盒。
+- 需要安装可用的 OpenCode CLI；Windows 桌面版自带 CLI 会被优先使用。
