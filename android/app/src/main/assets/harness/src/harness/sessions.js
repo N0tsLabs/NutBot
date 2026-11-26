@@ -48,6 +48,21 @@ function normalizeSession(value, sid) {
     parentId: value.parentId || MAIN_SESSION,
     createdAt: value.createdAt || new Date().toISOString(),
     updatedAt: value.updatedAt || new Date().toISOString(),
+    ...(value.decision && typeof value.decision === 'object'
+      ? {
+        decision: {
+          question: String(value.decision.question || '').slice(0, 300),
+          detail: String(value.decision.detail || '').slice(0, 1000),
+          options: Array.isArray(value.decision.options)
+            ? value.decision.options.slice(0, 6).map((option) => ({
+              label: String(option?.label || '').slice(0, 120),
+              detail: String(option?.detail || '').slice(0, 300),
+            })).filter((option) => option.label)
+            : [],
+          at: value.decision.at || value.updatedAt || new Date().toISOString(),
+        },
+      }
+      : {}),
   };
 }
 
@@ -86,6 +101,11 @@ export function listSessions(core) {
   const items = core.state
     .memory
     .list({ prefix: SESSION_PREFIX, limit: 500 })
+    .filter((entry) => {
+      const id = entry.key.slice(SESSION_PREFIX.length);
+      // session/ 下还有 session/todo/... 这类附属 key，不能当成会话。
+      return id === MAIN_SESSION || id.startsWith('task_');
+    })
     .map((entry) => normalizeSession(entry.value, entry.key.slice(SESSION_PREFIX.length)));
   const main = items.find((item) => item.id === MAIN_SESSION) || null;
   const tasks = items
@@ -157,7 +177,7 @@ export function createTask(core, input = {}) {  const objective = String(input.o
 export function updateSession(core, sid, patch = {}) {
   const session = readSession(core, sid);
   if (!session) throw badInput('会话不存在');
-  const next = { ...session };
+  const next = /** @type {any} */ ({ ...session });
   if (patch.status !== undefined) {
     if (!SESSION_STATES.includes(patch.status)) throw badInput(`不支持的状态：${patch.status}`);
     next.status = patch.status;
@@ -178,6 +198,28 @@ export function updateSession(core, sid, patch = {}) {
         at: item?.at || new Date().toISOString(),
       })).filter((item) => item.item)
       : [];
+  }
+  if (patch.decision !== undefined) {
+    if (patch.decision === null) {
+      delete next.decision;
+    } else {
+      const raw = patch.decision || {};
+      const options = Array.isArray(raw.options)
+        ? raw.options.slice(0, 6).map((option) => {
+          if (typeof option === 'string') return { label: option.slice(0, 120), detail: '' };
+          return {
+            label: String(option?.label || option?.title || '').slice(0, 120),
+            detail: String(option?.detail || option?.desc || '').slice(0, 300),
+          };
+        }).filter((option) => option.label)
+        : [];
+      next.decision = {
+        question: String(raw.question || '').slice(0, 300),
+        detail: String(raw.detail || '').slice(0, 1000),
+        options,
+        at: raw.at || new Date().toISOString(),
+      };
+    }
   }
   if (patch.archived !== undefined) next.archived = Boolean(patch.archived);
   return saveSession(core, next);

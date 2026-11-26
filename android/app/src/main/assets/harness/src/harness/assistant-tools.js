@@ -704,7 +704,7 @@ export function createAssistantTools({ core, sessionId = 'main', workspace = '' 
             ? item.status
             : 'pending',
         })).filter((item) => item.content);
-        core.state.set(`session/todo/${sessionId}`, todos);
+        core.state.set(`chat/todo/${sessionId}`, todos);
         const count = (status) => todos.filter((item) => item.status === status).length;
         return {
           ok: true,
@@ -1026,24 +1026,44 @@ export function createAssistantTools({ core, sessionId = 'main', workspace = '' 
     report_progress: {
       description:
         '任务会话里用：上报阶段进展，或表示需要用户/主助理决定。'
-        + 'type=progress 只记录；type=needs_decision 会停下并点亮主会话；type=blocked 表示做不下去。',
+        + 'type=progress 只记录；type=needs_decision 会停下并把问题放到主界面的待处理区；type=blocked 表示做不下去。'
+        + '需要用户拍板时，必须用 options 给 2-4 个具体选择，不要只把问题丢出去。',
       approval: false,
       parameters: {
         type: 'object',
         properties: {
           type: { type: 'string', enum: ['progress', 'needs_decision', 'blocked'] },
-          summary: { type: 'string', description: '一句话说明进展或卡点' },
-          detail: { type: 'string', description: '可选的补充信息' },
+          summary: { type: 'string', description: '一句话说明进展、要用户决定的问题或卡点' },
+          detail: { type: 'string', description: '可选的背景：为什么卡住、各方案影响' },
+          options: {
+            type: 'array',
+            description: '需要用户决定时给出的具体选项，2-4 个',
+            items: {
+              type: 'object',
+              properties: {
+                label: { type: 'string', description: '选项标题，例如“改用 8081”' },
+                detail: { type: 'string', description: '这个选项的影响或代价' },
+              },
+              required: ['label'],
+            },
+          },
         },
         required: ['type', 'summary'],
         additionalProperties: false,
       },
       async run(args = {}) {
         if (!inTask) throw new N0tsError('report_progress 只能在任务会话里用', { code: 'tool_wrong_session', status: 400 });
+        const options = Array.isArray(args.options)
+          ? args.options.slice(0, 4).map((option) => ({
+            label: String(option?.label || '').slice(0, 120),
+            detail: String(option?.detail || '').slice(0, 300),
+          })).filter((option) => option.label)
+          : [];
         const event = core.sessions.reportProgress(sessionId, {
           type: args.type,
           summary: args.summary,
           data: args.detail ? { detail: String(args.detail).slice(0, 500) } : undefined,
+          options,
         });
         return { ok: true, event };
       },
@@ -1124,7 +1144,7 @@ export function createAssistantTools({ core, sessionId = 'main', workspace = '' 
             objective: task.objective,
             acceptance: task.acceptance,
             acceptanceChecks: task.acceptanceChecks || [],
-            todos: core.state.get(`session/todo/${task.id}`, []),
+            todos: core.state.get(`chat/todo/${task.id}`, []),
           },
           events: events.map((event) => ({ type: event.type, summary: event.summary, at: event.at, consumed: event.consumed })),
           messages: messages.map((message) => ({

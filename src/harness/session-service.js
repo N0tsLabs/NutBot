@@ -226,7 +226,7 @@ export class SessionService {
     }
     const chat = this.chat(sid);
     if (chat.active) return false;
-    updateSession(this.core, sid, { status: 'running' });
+    updateSession(this.core, sid, { status: 'running', decision: null });
     this.emitUpdated(sid);
     const prompt = buildTaskPrompt(session);
     void chat.send({ text: prompt, internal: true }).catch((err) => {
@@ -247,7 +247,7 @@ export class SessionService {
     }
     const chat = this.chat(sid);
     if (chat.active) return false;
-    updateSession(this.core, sid, { status: 'running' });
+    updateSession(this.core, sid, { status: 'running', decision: null });
     this.emitUpdated(sid);
     const text = buildContinuePrompt(session, note);
     void chat.send({ text, internal: true }).catch((err) => {
@@ -429,6 +429,7 @@ export class SessionService {
       status: 'waiting',
       unread: (session.unread || 0) + 1,
       lastLine: summary,
+      decision: { question: summary, detail: '', options: [], at: new Date().toISOString() },
     });
     this.appendEvent(sid, { type: 'needs_decision', summary });
     this.emitUpdated(sid);
@@ -441,22 +442,30 @@ export class SessionService {
     const session = readSession(this.core, sid);
     if (!session || session.status !== 'waiting') return;
     if (!String(session.lastLine || '').startsWith('要权限')) return;
-    updateSession(this.core, sid, { status: 'running', lastLine: '审批已处理，继续' });
+    updateSession(this.core, sid, { status: 'running', lastLine: '审批已处理，继续', decision: null });
     this.emitUpdated(sid);
   }
 
   /**
    * 任务主动上报阶段进展或待决策。
    * @param {string} sid
-   * @param {{ type?: string, summary?: string, data?: any }} [progress]
+   * @param {{ type?: string, summary?: string, data?: any, options?: any[] }} [progress]
    */
   reportProgress(sid, progress = {}) {
-    const { type = 'progress', summary = '', data } = progress;
+    const { type = 'progress', summary = '', data, options } = progress;
     const session = readSession(this.core, sid);
     if (!session) throw new Error('会话不存在');
     const eventType = ['progress', 'needs_decision', 'blocked'].includes(type) ? type : 'progress';
     const text = String(summary || '').slice(0, 300);
-    const event = this.appendEvent(sid, { type: eventType, summary: text, data });
+    const payload = {
+      ...(data && typeof data === 'object' ? data : {}),
+      ...(Array.isArray(options) && options.length ? { options } : {}),
+    };
+    const event = this.appendEvent(sid, {
+      type: eventType,
+      summary: text,
+      ...(Object.keys(payload).length ? { data: payload } : {}),
+    });
     if (eventType === 'progress') {
       updateSession(this.core, sid, { lastLine: text || session.lastLine });
       this.emitUpdated(sid);
@@ -466,10 +475,34 @@ export class SessionService {
       status: eventType === 'blocked' ? 'blocked' : 'waiting',
       unread: (session.unread || 0) + 1,
       lastLine: text || (eventType === 'blocked' ? '任务卡住了' : '需要你决定'),
+      decision: {
+        question: text || (eventType === 'blocked' ? '任务卡住了，怎么处理？' : '需要你决定'),
+        detail: String(data?.detail || '').slice(0, 1000),
+        options: Array.isArray(options) ? options : [],
+        at: event.at,
+      },
     });
     this.emitUpdated(sid);
     this.notifyMain(updated, { error: text });
     return event;
+  }
+
+  /** 用户对「待决策/错误」会话的直接回复：消费事件、恢复 running，并把选择交给任务。 */
+  reply(sid, text = '') {
+    const session = readSession(this.core, sid);
+    if (!session) throw new Error('会话不存在');
+    const content = String(text || '').trim();
+    if (!content) throw new Error('要回复什么');
+    this.consumeEvents(sid);
+    const updated = updateSession(this.core, sid, {
+      status: 'running',
+      unread: 0,
+      lastLine: content.slice(0, 120),
+      decision: null,
+    });
+    this.emitUpdated(sid);
+    this.message(sid, `[用户决定] ${content}`);
+    return updated;
   }
 
   /** 任务做完，提交主助理验收（不是直接 done）。 */
@@ -482,6 +515,7 @@ export class SessionService {
       unread: (session.unread || 0) + 1,
       lastLine: summary,
       acceptanceChecks: checks,
+      decision: null,
     });
     this.appendEvent(sid, {
       type: 'done',
@@ -501,6 +535,7 @@ export class SessionService {
       status: 'blocked',
       unread: (session.unread || 0) + 1,
       lastLine: summary,
+      decision: null,
     });
     this.appendEvent(sid, { type: 'blocked', summary });
     this.emitUpdated(sid);
@@ -541,6 +576,7 @@ export class SessionService {
         unread: 0,
         lastLine: String(note || passed).slice(0, 200),
         acceptanceChecks: effectiveChecks,
+        decision: null,
       });
       this.appendEvent(sid, { type: 'progress', summary: `验收通过：${note || passed}`, consumed: true });
       this.emitUpdated(sid);
@@ -560,6 +596,7 @@ export class SessionService {
         lastLine: `打回：${reason}`,
         maxRounds,
         acceptanceChecks: effectiveChecks,
+        decision: null,
       });
       this.appendEvent(sid, { type: 'progress', summary: `主助理打回：${reason}`, consumed: true });
       this.emitUpdated(sid);
@@ -572,7 +609,7 @@ export class SessionService {
       const maxRounds = task.rounds >= task.maxRounds
         ? Math.min(120, task.maxRounds + 5)
         : task.maxRounds;
-      updateSession(this.core, sid, { status: 'running', unread: 0, maxRounds, lastLine: reason || task.lastLine });
+      updateSession(this.core, sid, { status: 'running', unread: 0, maxRounds, lastLine: reason || task.lastLine, decision: null });
       this.emitUpdated(sid);
       this.deliver(sid, reason
         ? `[主助理指示] ${reason}。继续推进，完成后调用 finish_task 提交验收。`
@@ -675,6 +712,7 @@ function buildTaskPrompt(session) {
     '- 每次改完跑测试/构建/类型检查；失败读错误、修、再跑，直到通过。',
     '- 只改和任务相关的代码，保持项目风格；不要顺手重构或删无关文件。',
     '- 不要跑一两步就停；持续做到目标完成，或确实需要用户决定。',
+    '需要用户拍板时调用 report_progress(type=needs_decision)：summary 写问题，detail 写背景，options 给 2-4 个具体选项（label + detail），然后停下。',
     '完成后调用 finish_task（status=done）提交验收；checks 必须逐条覆盖验收清单，ok 表示是否通过，evidence 写具体命令/输出/文件路径。',
     '做不下去调用 finish_task（status=blocked）说明卡在哪。',
   ]
@@ -691,7 +729,7 @@ function buildContinuePrompt(session, note = '') {
     session.lastLine ? `最近进展：${session.lastLine}` : '',
     note ? `主助理指示：${note}` : '',
     '先看当前计划和最近结果，做下一步；改完要验证，不要只写代码。',
-    '有阶段成果调用 report_progress；需要用户决定调用 report_progress(needs_decision) 后停下；做完调用 finish_task 提交验收。',
+    '有阶段成果调用 report_progress；需要用户决定调用 report_progress(needs_decision)，带上 2-4 个 options 后停下；做完调用 finish_task 提交验收。',
   ]
     .filter(Boolean)
     .join('\n');

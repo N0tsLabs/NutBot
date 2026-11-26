@@ -1431,7 +1431,25 @@ function phoneResult({ core, body }) {
 
 function listSessionsApi({ core }) {
   assertInitialized(core);
-  return { ok: true, ...core.sessions.list() };
+  const data = core.sessions.list();
+  // 老任务的决策信息只存在事件里；这里补一份到 task 上，前端不用再逐会话拉事件。
+  const tasks = (data.tasks || []).map((task) => {
+    if (!['waiting', 'blocked'].includes(task.status) || task.decision) return task;
+    const event = core.sessions.events(task.id, { limit: 20 })
+      .filter((item) => !item.consumed && ['needs_decision', 'blocked'].includes(item.type))
+      .at(-1);
+    if (!event) return task;
+    return {
+      ...task,
+      decision: {
+        question: event.summary || task.lastLine || '',
+        detail: String(event.data?.detail || ''),
+        options: Array.isArray(event.data?.options) ? event.data.options : [],
+        at: event.at,
+      },
+    };
+  });
+  return { ok: true, ...data, tasks };
 }
 
 function createSessionApi({ core, body }) {
@@ -1453,6 +1471,9 @@ function updateSessionApi({ core, body }) {
   if (!sid || !core.sessions.get(sid)) throw notFound('会话不存在');
   const action = String(body?.action || 'update');
   if (action === 'read') return { ok: true, session: core.sessions.markRead(sid) };
+  if (action === 'reply') {
+    return { ok: true, session: core.sessions.reply(sid, String(body?.text || '')) };
+  }
   if (action === 'start') {
     const started = core.sessions.start(sid);
     return { ok: true, started, session: core.sessions.get(sid) };

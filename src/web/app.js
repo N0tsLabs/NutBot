@@ -325,6 +325,10 @@ const state = {
     streaming: '',
     pendingImages: [],
     pendingFiles: [],
+    pendingOpenId: '',
+    pendingPick: {},
+    pendingDraft: {},
+    pendingCollapsed: false,
     approvalMode: localStorage.getItem('n0ts.approvalMode') || 'ask',
     planMode: false,
     goal: null,
@@ -1939,41 +1943,272 @@ function currentSession() {
 const SESSION_STATUS = {
   idle: ['排队', 'idle'],
   running: ['进行中', 'run'],
-  waiting: ['等你决定', 'wait'],
+  waiting: ['待决策', 'wait'],
   review: ['待验收', 'wait'],
   done: ['已完成', 'done'],
-  blocked: ['卡住了', 'bad'],
+  blocked: ['错误', 'bad'],
   cancelled: ['已取消', 'bad'],
 };
 
 /**
- * 顶部会话标签：主会话固定在最左，任务在可横向滚动的一条里；
- * 点谁只高亮谁，不改变顺序（按创建时间排）。
+ * 顶部会话条：一个图标 + 当前会话名；所有会话放到弹框里，不再横向铺开。
  */
 function renderSessionList() {
-  const box = $('#session-tabs');
-  if (!box) return;
-  const main = state.chat.sessions.main;
-  const tasks = state.chat.sessions.tasks.filter((task) => !task.archived);
+  const session = currentSession() || state.chat.sessions.main;
+  const name = $('#current-session-name');
+  if (name) name.textContent = session?.title || '主会话';
+  const tag = $('#current-session-tag');
+  if (tag) {
+    if (!session || session.id === 'main') {
+      tag.classList.add('hidden');
+      tag.textContent = '';
+    } else {
+      const [label] = SESSION_STATUS[session.status] || ['进行中', 'run'];
+      const cls = session.status === 'blocked' ? 'error'
+        : session.status === 'waiting' ? 'wait'
+          : session.status === 'review' ? 'review'
+            : session.status === 'done' ? 'done'
+              : 'running';
+      tag.className = `task-tag ${cls}`;
+      tag.textContent = label;
+      tag.classList.remove('hidden');
+    }
+  }
+  renderPendingActions();
+}
 
-  const tab = (session, { pin = false } = {}) => {
-    const tone = pin ? 'pin' : (SESSION_STATUS[session.status] || ['', 'idle'])[1];
-    return h('button', {
-      class: `tab${state.chat.sessionId === session.id ? ' active' : ''}`,
-      title: pin ? '主会话' : `${session.title} · ${(SESSION_STATUS[session.status] || ['', ''])[0]}`,
-      onclick: () => switchSession(session.id),
+/** 输入框上方只放现在需要用户处理的事：待决策 / 错误。 */
+function pendingTasks() {
+  return (state.chat.sessions.tasks || [])
+    .filter((task) => !task.archived && ['waiting', 'blocked'].includes(task.status))
+    .sort((a, b) => {
+      const rank = (task) => (task.status === 'waiting' ? 0 : 1);
+      return rank(a) - rank(b) || String(b.updatedAt || b.createdAt || '').localeCompare(String(a.updatedAt || a.createdAt || ''));
+    });
+}
+
+function renderPendingActions(force = false) {
+  const box = $('#pending-actions');
+  if (!box) return;
+  const tasks = pendingTasks();
+  if (!tasks.length) {
+    box.classList.add('hidden');
+    box.replaceChildren();
+    box.dataset.sig = '';
+    if (state.chat.pendingOpenId) state.chat.pendingOpenId = '';
+    return;
+  }
+  if (!tasks.some((task) => task.id === state.chat.pendingOpenId)) {
+    state.chat.pendingOpenId = '';
+  }
+  const signature = [
+    ...tasks.map((task) => `${task.id}:${task.status}:${JSON.stringify(task.decision || {})}:${task.lastLine || ''}`),
+    state.chat.pendingOpenId,
+    state.chat.pendingCollapsed,
+    JSON.stringify(state.chat.pendingPick),
+  ].join('~');
+  if (!force && box.dataset.sig === signature) return;
+  box.dataset.sig = signature;
+  box.classList.remove('hidden');
+  box.classList.toggle('collapsed', Boolean(state.chat.pendingCollapsed));
+  box.replaceChildren(
+    h('div', { class: 'pending-actions-head' },
+      h('span', { class: 'pending-actions-title' }, '需要你处理'),
+      h('span', { class: 'pending-actions-count' }, String(tasks.length)),
+      h('span', { class: 'pending-actions-hint' }, '只显示需要你现在决定的事'),
+      h('button', {
+        class: 'pending-actions-toggle',
+        onclick: () => {
+          state.chat.pendingCollapsed = !state.chat.pendingCollapsed;
+          renderPendingActions(true);
+        },
+      }, state.chat.pendingCollapsed ? '展开' : '收起'),
+    ),
+    h('div', { class: 'pending-actions-list' }, ...tasks.map((task) => pendingActionNode(task))),
+  );
+}
+
+function pendingActionNode(task) {
+  const isError = task.status === 'blocked';
+  const open = state.chat.pendingOpenId === task.id;
+  const kindLabel = isError ? '错误' : '待决策';
+  const decision = task.decision || {};
+  const question = String(decision.question || task.lastLine || (isError ? '任务卡住了' : '需要你决定')).slice(0, 300);
+  const detail = String(decision.detail || task.lastLine || '').slice(0, 1000);
+  const options = (Array.isArray(decision.options) ? decision.options : []).slice(0, 6).map((option) => {
+    if (typeof option === 'string') return { label: option, detail: '' };
+    return {
+      label: String(option?.label || option?.title || '').slice(0, 120),
+      detail: String(option?.detail || option?.desc || '').slice(0, 300),
+    };
+  }).filter((option) => option.label);
+  const picked = Math.min(Math.max(Number(state.chat.pendingPick[task.id]) || 0, 0), Math.max(0, options.length - 1));
+
+  const row = h('button', {
+    class: 'pending-action-row',
+    onclick: () => {
+      state.chat.pendingOpenId = open ? '' : task.id;
+      renderPendingActions(true);
     },
-    h('span', { class: `dot ${tone}` }),
-    h('span', { class: 'tab-title' }, session.title || '未命名任务'),
-    session.unread ? h('span', { class: 'tab-unread' }, String(session.unread)) : null,
-    );
+  },
+  h('span', { class: `task-tag ${isError ? 'error' : 'wait'}` }, kindLabel),
+  h('span', { class: 'pending-action-title' }, task.title || '未命名任务'),
+  h('span', { class: 'pending-action-question' }, question),
+  h('span', { class: 'pending-action-chev' }, '⌄'),
+  );
+
+  const children = [row];
+  if (open) {
+    const optionNodes = options.map((option, index) => h('button', {
+      class: `pending-option${index === picked ? ' selected' : ''}`,
+      onclick: () => {
+        state.chat.pendingPick[task.id] = index;
+        renderPendingActions(true);
+      },
+    },
+    h('span', { class: 'radio' }),
+    h('span', { class: 'copy' },
+      h('span', { class: 'name' }, option.label),
+      option.detail ? h('span', { class: 'desc' }, option.detail) : null,
+    ),
+    ));
+    const note = h('textarea', {
+      placeholder: options.length ? '补充说明（可选）' : '直接说怎么处理（可选）',
+      value: state.chat.pendingDraft[task.id] || '',
+      oninput: (event) => { state.chat.pendingDraft[task.id] = event.target.value; },
+    });
+    const confirm = h('button', {
+      class: 'primary sm',
+      onclick: async (event) => {
+        const button = event.currentTarget;
+        button.disabled = true;
+        const parts = [];
+        if (options.length) parts.push(`选择：${options[picked]?.label || options[0].label}`);
+        const text = String(note.value || '').trim();
+        if (text) parts.push(`补充：${text}`);
+        if (!parts.length) parts.push(isError ? '请继续处理这个错误' : '按你的建议继续');
+        try {
+          await api('/api/sessions/update', {
+            method: 'POST',
+            body: { sid: task.id, action: 'reply', text: parts.join('\n') },
+          });
+          delete state.chat.pendingDraft[task.id];
+          delete state.chat.pendingPick[task.id];
+          state.chat.pendingOpenId = '';
+          toast(`已让《${task.title || '任务'}》继续`);
+          await refreshSessions();
+          if (state.chat.sessionId === task.id) await refreshChat(task.id).catch(() => {});
+        } catch (err) {
+          toast(err.message, true);
+          button.disabled = false;
+        }
+      },
+    }, isError ? '按这个处理' : '确认并继续');
+
+    children.push(h('div', { class: 'pending-action-detail' },
+      detail ? h('p', { class: 'pending-action-text' }, detail) : null,
+      optionNodes.length ? h('div', { class: 'pending-options' }, ...optionNodes) : null,
+      note,
+      h('div', { class: 'pending-action-foot' },
+        h('button', {
+          class: 'ghost sm',
+          onclick: () => {
+            state.chat.pendingOpenId = '';
+            renderPendingActions(true);
+          },
+        }, '先放着'),
+        confirm,
+      ),
+    ));
+  }
+  return h('div', { class: `pending-action${open ? ' open' : ''}` }, ...children);
+}
+
+/** 所有会话弹框：搜索、分组、点击进入。 */
+function openSessionPicker() {
+  void openSessionPickerAsync();
+}
+
+async function openSessionPickerAsync() {
+  if (!state.chat.loaded || !state.chat.sessions.tasks.length) {
+    await refreshSessions().catch(() => {});
+  }
+  const all = [state.chat.sessions.main, ...(state.chat.sessions.tasks || [])].filter(Boolean);
+  const currentId = state.chat.sessionId;
+  let query = '';
+  const list = h('div', { class: 'session-picker-list' });
+  const search = h('input', {
+    placeholder: '搜索会话…',
+    oninput: (event) => { query = event.target.value.trim().toLowerCase(); renderList(); },
+  });
+  const tags = (session) => {
+    if (session.archived) return ['已归档', 'archived'];
+    if (session.id === currentId) return ['当前', 'running'];
+    if (session.id === 'main') return ['主会话', 'running'];
+    if (session.status === 'waiting') return ['待决策', 'wait'];
+    if (session.status === 'blocked') return ['错误', 'error'];
+    if (session.status === 'review') return ['待验收', 'review'];
+    if (session.status === 'done') return ['已完成', 'done'];
+    if (session.status === 'cancelled') return ['已取消', 'archived'];
+    if (session.status === 'running') return ['进行中', 'running'];
+    return ['排队', 'running'];
   };
 
-  const children = [];
-  if (main) children.push(tab(main, { pin: true }));
-  box.replaceChildren(...children);
-  const strip = $('#session-strip');
-  if (strip) strip.replaceChildren(...tasks.map((task) => tab(task)));
+  function renderList() {
+    const matched = all.filter((session) => {
+      if (!query) return true;
+      return `${session.title || ''} ${session.lastLine || ''} ${session.objective || ''}`.toLowerCase().includes(query);
+    });
+    const groups = [
+      ['当前', (session) => session.id === currentId],
+      ['主会话', (session) => session.id === 'main' && session.id !== currentId],
+      ['需要处理', (session) => session.id !== currentId && session.id !== 'main' && !session.archived && ['waiting', 'blocked'].includes(session.status)],
+      ['进行中', (session) => session.id !== currentId && session.id !== 'main' && !session.archived && ['running', 'idle'].includes(session.status)],
+      ['待验收', (session) => session.id !== currentId && session.id !== 'main' && !session.archived && session.status === 'review'],
+      ['已结束', (session) => session.id !== currentId && session.id !== 'main' && !session.archived && ['done', 'cancelled'].includes(session.status)],
+      ['已归档', (session) => session.archived],
+    ];
+    const nodes = [];
+    for (const [label, filter] of groups) {
+      const items = matched.filter(filter);
+      if (!items.length) continue;
+      nodes.push(h('div', { class: 'session-picker-group' }, label));
+      items.forEach((session) => {
+        const [tagLabel, tone] = tags(session);
+        nodes.push(h('button', {
+          class: `session-picker-row${session.id === currentId ? ' current' : ''}`,
+          onclick: () => {
+            closeModal();
+            if (session.id !== currentId) void switchSession(session.id);
+          },
+        },
+        h('span', { class: `task-tag ${tone}` }, tagLabel),
+        h('span', { class: 'copy' },
+          h('span', { class: 'name' }, session.title || '未命名任务'),
+          h('span', { class: 'last' }, session.lastLine || session.objective || '没有更多信息'),
+        ),
+        h('span', { class: 'time' }, session.updatedAt || session.createdAt ? fmtTime(session.updatedAt || session.createdAt).split(' ').pop().slice(0, 5) : ''),
+        ));
+      });
+    }
+    list.replaceChildren(...(nodes.length ? nodes : [h('div', { class: 'session-picker-empty' }, '没有找到匹配的会话')]));
+  }
+
+  openModal(h('div', { class: 'session-picker' },
+    h('div', { class: 'session-picker-head' },
+      h('h3', {}, '所有会话'),
+      h('span', { class: 'muted' }, `${all.length} 个`),
+      h('span', { class: 'spacer' }),
+      h('button', { class: 'ghost sm', onclick: closeModal }, '关闭'),
+    ),
+    h('div', { class: 'session-picker-search' },
+      h('span', { class: 'glyph' }, '⌕'),
+      search,
+    ),
+    list,
+  ), { className: 'session-picker-modal' });
+  renderList();
+  setTimeout(() => search.focus(), 30);
 }
 
 /** 会话管理弹窗：搜索、批量归档/删除、归档区还原。 */
@@ -2195,21 +2430,21 @@ function updateThreadHead() {
     return;
   }
   head.classList.remove('hidden');
-  const [label, tone] = SESSION_STATUS[session.status] || ['', 'idle'];
+  const [label] = SESSION_STATUS[session.status] || ['', 'idle'];
+  const ended = ['done', 'cancelled'].includes(session.status);
   head.replaceChildren(
     h('div', { class: 'thread-main' },
       h('button', { class: 'thread-back', onclick: () => switchSession('main') }, '← 主会话'),
-      h('h2', { class: 'thread-title' }, session.title),
-      h('span', { class: `chip ${tone}` }, label),
     ),
     h('div', { class: 'thread-actions' },
       session.status === 'running' ? h('button', { class: 'ghost sm', onclick: () => stopTask(session.id) }, '暂停') : null,
       session.status === 'waiting' || session.status === 'blocked' || session.status === 'cancelled'
         ? h('button', { class: 'ghost sm', onclick: () => resumeTask(session.id) }, '继续')
         : null,
-      h('button', { class: 'ghost sm', onclick: () => cancelTask(session.id) }, '取消任务'),
+      ended ? null : h('button', { class: 'ghost sm', onclick: () => cancelTask(session.id) }, '取消任务'),
     ),
     h('div', { class: 'thread-facts' },
+      h('span', {}, '状态 ', h('b', {}, label)),
       h('span', {}, '目标 ', h('b', {}, session.objective || '—')),
       session.acceptance ? h('span', {}, '验收 ', h('b', {}, session.acceptance)) : null,
       h('span', {}, '预算 ', h('b', {}, `${session.rounds}/${session.maxRounds} 轮`)),
@@ -3252,11 +3487,17 @@ const views = {
     }, 40);
 
     return h('div', { class: 'chat-wrap' },
-      h('div', { class: 'session-tabs-bar' },
-        h('button', { class: 'tab-icon mobile-only', title: '菜单', onclick: openMobileSidebar }, '☰'),
-        h('div', { id: 'session-tabs', class: 'session-tabs pinned' }),
-        h('div', { id: 'session-strip', class: 'session-strip' }),
-        h('button', { class: 'tab-icon', title: '查看全部会话', onclick: () => openSessionManager() }, '👁'),
+      h('div', { class: 'chat-topline' },
+        h('button', {
+          class: 'session-picker-btn',
+          title: '所有会话',
+          onclick: () => openSessionPicker(),
+        },
+        h('span', { class: 'glyph' }, '☰'),
+        h('span', { id: 'current-session-name', class: 'name' }, (currentSession() || state.chat.sessions.main)?.title || '主会话'),
+        ),
+        h('span', { id: 'current-session-tag', class: 'task-tag hidden' }),
+        h('span', { class: 'spacer' }),
         h('button', { class: 'tab-add', title: '开一个任务', onclick: () => openTaskDialog() }, '＋'),
       ),
       h('div', { id: 'thread-head', class: 'thread-head hidden' }),
@@ -3273,6 +3514,7 @@ const views = {
             .finally(() => { state.chat.loadingOlder = false; });
         },
       }, chatNodes()),
+      h('div', { id: 'pending-actions', class: 'pending-actions hidden' }),
       h('div', {
         class: 'chat-composer card',
         ondragover: (event) => event.preventDefault(),

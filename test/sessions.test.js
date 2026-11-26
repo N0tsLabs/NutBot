@@ -212,6 +212,36 @@ test('验收清单：缺项不能 accept，补齐后才通过', async () => {
   assert.equal(accepted.task.acceptanceChecks.length, 2);
 });
 
+test('会话列表：忽略 session/todo 这类附属 key', () => {
+  const core = stubCore();
+  core.state.set('session/todo/task_fake', [{ content: 'x', status: 'pending' }]);
+  const { tasks } = listSessions(core);
+  assert.equal(tasks.some((task) => task.id.includes('todo/')), false);
+});
+
+test('会话：待决策选项落到会话，用户回复后清掉并继续', () => {
+  const core = stubCore();
+  const task = core.sessions.createTask({ title: '决策测试', objective: '选一个端口', start: false });
+  const event = core.sessions.reportProgress(task.id, {
+    type: 'needs_decision',
+    summary: '8080 被占用，怎么处理？',
+    detail: '换端口不影响现有服务。',
+    options: [
+      { label: '改用 8081', detail: '最快' },
+      { label: '停掉占用进程', detail: '会中断服务' },
+    ],
+  });
+  assert.equal(event.type, 'needs_decision');
+  const waiting = readSession(core, task.id);
+  assert.equal(waiting.status, 'waiting');
+  assert.equal(waiting.decision.question, '8080 被占用，怎么处理？');
+  assert.deepEqual(waiting.decision.options.map((option) => option.label), ['改用 8081', '停掉占用进程']);
+
+  const running = core.sessions.reply(task.id, '选择：改用 8081\n补充：尽快');
+  assert.equal(running.status, 'running');
+  assert.equal(running.decision, undefined);
+});
+
 test('会话：finish_task 只能任务会话用', async () => {
   const core = stubCore();
   const mainTools = core.sessions.main.tools;

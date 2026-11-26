@@ -394,7 +394,7 @@ export class ChatService {
 
   /** 当前会话的待办清单；todo_write 维护，每轮都带上，压缩后也不容易丢。 */
   todoPrompt() {
-    const todos = this.core.state.get(`session/todo/${this.sessionId}`, null);
+    const todos = this.core.state.get(`chat/todo/${this.sessionId}`, null);
     if (!Array.isArray(todos) || !todos.length) return '';
     const mark = { pending: '[ ]', in_progress: '[>]', completed: '[x]', cancelled: '[-]' };
     return `当前计划：\n${todos
@@ -500,7 +500,7 @@ export class ChatService {
         task.device ? `目标设备：${task.device}。带 device 参数的工具默认落到这台设备，除非任务明确要求另一台。` : '',
         '专注这件任务；不要顺手做别的无关事情。',
         '每完成一个阶段调用 report_progress（type=progress）上报一句。',
-        '需要用户决定时调用 report_progress（type=needs_decision）说明，然后停下，不要自己猜。',
+        '需要用户决定时调用 report_progress（type=needs_decision）：summary 写清楚要选什么，detail 写背景，options 给 2-4 个具体选项（label + detail），然后停下，不要自己猜。',
         '完成后调用 finish_task（status=done），checks 必须逐条覆盖验收清单并写 evidence；主助理验收通过才算完成。',
       ].filter(Boolean).join('\n');
     }
