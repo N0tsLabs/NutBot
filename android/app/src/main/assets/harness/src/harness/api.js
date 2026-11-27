@@ -1283,6 +1283,8 @@ async function phonePanel({ core, body }) {
         text: message.text || '',
         at: message.at,
         images: Array.isArray(message.images) ? message.images : [],
+        tool: message.tool || '',
+        runId: message.runId || '',
         runMs: message.runMs ?? null,
       })),
     };

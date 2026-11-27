@@ -1169,6 +1169,72 @@ function normalizeChatMessages(messages = []) {
   return [...byId.values()];
 }
 
+/** 历史里被拆出来的短碎片（例如单独的 "done" / ")"）并回上一条，避免出现一排空气泡。 */
+function collapseAssistantFragments(messages = []) {
+  const list = [...messages];
+  const out = [];
+  let sealed = false;
+  let sealedMessage = null;
+  const flushSealed = () => {
+    if (!sealedMessage) return;
+    out.push(sealedMessage);
+    sealedMessage = null;
+  };
+  for (let index = 0; index < list.length; index += 1) {
+    const message = list[index];
+    if (message?.role === 'user') {
+      flushSealed();
+      sealed = false;
+    }
+    if (message?.role === 'tool' && message.tool === 'finish_task') {
+      flushSealed();
+      sealed = true;
+      out.push({ ...message });
+      continue;
+    }
+    // finish_task 之后模型偶尔还会补几句话：合成一个气泡，既保留内容又不要一串碎片。
+    if (sealed && message?.role === 'assistant') {
+      const text = String(message.text || '').trim();
+      if (!sealedMessage) {
+        sealedMessage = { ...message, text };
+      } else {
+        sealedMessage.text = `${sealedMessage.text}\n${text}`.trim();
+        for (const key of ['runMs', 'steps', 'toolCount', 'usage', 'model']) {
+          if (message[key] != null) sealedMessage[key] = message[key];
+        }
+      }
+      continue;
+    }
+    if (sealed) {
+      flushSealed();
+      sealed = false;
+    }
+    const text = String(message?.text || '').trim();
+    const visible = text.replace(/[\s\p{P}\p{S}]/gu, '');
+    const fragment = message?.role === 'assistant'
+      && message.kind !== 'error'
+      && !text.startsWith('```')
+      && visible.length === 0;
+    const previous = out[out.length - 1];
+    if (fragment && previous?.role === 'assistant' && previous.kind !== 'error' && !String(previous.text || '').startsWith('```')) {
+      previous.text = `${previous.text}\n${text}`.trim();
+      for (const key of ['runMs', 'steps', 'toolCount', 'usage', 'model']) {
+        if (message[key] != null) previous[key] = message[key];
+      }
+      continue;
+    }
+    // 碎片前面是工具消息时，并到紧跟其后的 assistant 上，别让它单独占一行。
+    const next = list[index + 1];
+    if (fragment && next?.role === 'assistant' && next.kind !== 'error' && !String(next.text || '').startsWith('```')) {
+      list[index + 1] = { ...next, text: `${text}\n${next.text || ''}`.trim() };
+      continue;
+    }
+    out.push({ ...message });
+  }
+  flushSealed();
+  return out;
+}
+
 function upsertChatMessage(message) {
   if (!message?.id) return;
   const index = state.chat.messages.findIndex((item) => item.id === message.id);
@@ -1941,7 +2007,7 @@ async function refreshChat(sid = state.chat.sessionId) {
   ]);
   // 慢请求回来时如果已经切了会话/有更新的请求，丢掉旧结果。
   if (seq !== chatLoadSeq || sid !== state.chat.sessionId) return;
-  state.chat.messages = normalizeChatMessages(data.messages || []);
+  state.chat.messages = collapseAssistantFragments(normalizeChatMessages(data.messages || []));
   state.chat.hasMore = Boolean(data.hasMore);
   state.chat.loaded = true;
   const known = new Set(state.chat.approvals.map((item) => item.id));

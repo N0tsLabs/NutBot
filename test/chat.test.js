@@ -197,6 +197,27 @@ test('对话：最终回复拆成多条短消息，只有最后一条显示时�
   t.diagnostic(`assistant parts: ${replies.length}`);
 });
 
+test('对话：短碎片不单独成气泡', async (t) => {
+  const { core, entries } = stubCore();
+  const service = new ChatService({
+    core,
+    replyDelayMs: 0,
+    chatFn: async () => ({ text: '先说明一下。\ndone\n)', toolCalls: [], raw: null }),
+  });
+  await service.send({ text: '测试碎片' });
+  assert.ok(await waitFor(() => entries.filter((entry) => entry.value?.role === 'assistant').length >= 1));
+  const byId = new Map();
+  for (const entry of entries) {
+    if (entry.value?.role === 'assistant') byId.set(entry.value.id, entry.value);
+  }
+  const replies = [...byId.values()];
+  assert.equal(replies.length, 2);
+  assert.equal(replies[0].text, '先说明一下。');
+  assert.equal(replies[1].text, 'done\n)');
+  assert.equal(replies[1].compact, undefined);
+  t.diagnostic(`assistant parts: ${replies.length}`);
+});
+
 test('对话：工具失败会作为错误结果回传', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'n0ts-chat-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));

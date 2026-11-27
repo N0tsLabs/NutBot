@@ -1014,6 +1014,7 @@ export class ChatService {
     }
     const schemas = toolSchemas(tools);
     let calls = 0;
+    let finished = false;
 
     // 流式：模型每吐出一句，就落成一条独立消息（界面上一句一个气泡）。
     let streamPending = '';
@@ -1022,8 +1023,42 @@ export class ChatService {
     let lastAssistant = null;
     const emitPart = (value, { final = false, usage: use = null, model: usedModel = model } = {}) => {
       const pieces = splitChatText(String(value || '').trim());
+      // 只有标点/几个字的碎片不要单独成气泡（例如模型末尾的 "done" / "）"）。
+      const isFragment = (piece) => {
+        const value = String(piece).trim();
+        if (value.startsWith('```')) return false;
+        const visible = value.replace(/```[\s\S]*?```/g, '').replace(/[\s\p{P}\p{S}]/gu, '');
+        return visible.length === 0;
+      };
+      const mergeLast = (piece, isFinal) => {
+        if (!lastAssistant) return false;
+        const updated = {
+          ...lastAssistant,
+          text: `${lastAssistant.text}\n${piece}`.trim(),
+          ...(isFinal
+            ? {
+                usage: use || null,
+                model: usedModel,
+                runMs: Date.now() - runStartedAt,
+                steps,
+                toolCount: calls,
+              }
+            : {}),
+        };
+        if (isFinal) delete updated.compact;
+        this.core.state.set(`thread/msg/${updated.id}`, updated);
+        this.core.sessions?.touch(this.sessionId, { lastLine: updated.text.slice(0, 120) });
+        lastAssistant = updated;
+        saidAnything = true;
+        this.emit({ type: 'message.updated', message: updated });
+        return true;
+      };
       pieces.forEach((piece, index) => {
         const isLast = final && index === pieces.length - 1;
+        if (lastAssistant && isFragment(piece) && !String(lastAssistant.text || '').startsWith('```')) {
+          mergeLast(piece, isLast);
+          return;
+        }
         const assistantMessage = this.append({
           id: randomId('msg', 12),
           role: 'assistant',
@@ -1162,6 +1197,7 @@ export class ChatService {
             result = { error: err.message };
           }
           const safeResult = result && typeof result === 'object' ? { ...result } : { value: result };
+          if (call.name === 'finish_task' && ok && safeResult?.ok !== false) finished = true;
           if (typeof safeResult.text === 'string') safeResult.text = clamp(safeResult.text);
           // 截图这类工具会把图片一起回传：图只进模型上下文，不进 op log。
           const attachImage = typeof safeResult.dataUrl === 'string' && /^data:image\//.test(safeResult.dataUrl)
@@ -1220,6 +1256,16 @@ export class ChatService {
             const outcome = await executeCall(call);
             convo.push(...outcome.entries);
           }
+        }
+        if (finished) {
+          // finish_task 之后不要再让模型补一段话；验收信息已经在工具的 note 里。
+          finalizeLast(reply.usage, reply.model || model);
+          this.lastRunToolCalls = calls;
+          this.emit({ type: 'run.end', runId, ok: true, steps, tools: calls, usage });
+          void this.memory
+            .extract({ userText: text, assistantText: String(reply.text || '').trim(), runId })
+            .catch(() => {});
+          return;
         }
         continue;
       }
