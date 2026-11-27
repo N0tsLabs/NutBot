@@ -9,10 +9,27 @@
  *   - 截图走 screencap 落盘再 pull，比 APK 慢一点。
  */
 import { execFile } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 const MAX_BUFFER = 32 * 1024 * 1024;
+
+/** 优先用 Android SDK 里的 platform-tools adb：PATH 里常有旧版，会把新版 server 顶掉、每次重启 server。 */
+function defaultAdbPath() {
+  if (process.platform !== 'win32') return 'adb';
+  const candidates = [
+    process.env.ANDROID_HOME,
+    process.env.ANDROID_SDK_ROOT,
+    process.env.LOCALAPPDATA ? join(process.env.LOCALAPPDATA, 'Android', 'Sdk') : '',
+    'C:\\Android\\sdk',
+  ];
+  for (const root of candidates) {
+    if (!root) continue;
+    const file = join(root, 'platform-tools', 'adb.exe');
+    if (existsSync(file)) return file;
+  }
+  return 'adb';
+}
 
 function run(adb, args, options = {}) {
   return new Promise((resolve, reject) => {
@@ -100,16 +117,20 @@ export function isAppAllowed(policy, pkg) {
 
 export class AdbPhone {
   constructor(options = {}) {
-    this.adb = options.adbPath || process.env.ADB_PATH || 'adb';
+    this.adb = options.adbPath || process.env.ADB_PATH || defaultAdbPath();
     this.core = options.core;
     this.logger = options.logger || null;
     this.serial = options.serial || '';
     this.cache = { at: 0, info: null };
+    this.verifiedAt = 0;
+    this.propsAt = 0;
+    this.lastTree = null;
   }
 
   /** 检测设备状态：connected / unauthorized / offline / none。 */
   async detect() {
     if (Date.now() - this.cache.at < 3000 && this.cache.info) return this.cache.info;
+    const previous = this.cache.info;
     let out = '';
     try {
       out = text(await run(this.adb, ['devices', '-l']));
@@ -147,11 +168,18 @@ export class AdbPhone {
     };
     if (info.connected) {
       this.serial = serial;
-      try {
-        info.android = text(await run(this.adb, ['-s', serial, 'shell', 'getprop', 'ro.build.version.release'], { timeoutMs: 8000 }));
-        info.model = text(await run(this.adb, ['-s', serial, 'shell', 'getprop', 'ro.product.model'], { timeoutMs: 8000 })) || info.model;
-      } catch {
-        /* 取不到型号不影响使用 */
+      // 型号/系统版本几分钟内不会变；不要每个动作都跑两次 getprop。
+      if (previous?.connected && previous.serial === serial && previous.model && Date.now() - this.propsAt < 5 * 60_000) {
+        info.model = previous.model;
+        info.android = previous.android;
+      } else {
+        try {
+          info.android = text(await run(this.adb, ['-s', serial, 'shell', 'getprop', 'ro.build.version.release'], { timeoutMs: 8000 }));
+          info.model = text(await run(this.adb, ['-s', serial, 'shell', 'getprop', 'ro.product.model'], { timeoutMs: 8000 })) || info.model;
+          this.propsAt = Date.now();
+        } catch {
+          /* 取不到型号不影响使用 */
+        }
       }
     }
     this.cache = { at: Date.now(), info };
@@ -159,6 +187,10 @@ export class AdbPhone {
   }
 
   async ensure() {
+    // 动作之间不要每次都重新枚举设备：20 秒内复用上次连接结果。
+    if (this.serial && this.cache.info?.connected && Date.now() - this.verifiedAt < 20_000) {
+      return this.cache.info;
+    }
     const info = await this.detect();
     if (!info.connected) {
       const reason = info.state === 'unauthorized'
@@ -166,45 +198,60 @@ export class AdbPhone {
         : '没有通过 USB 连接的安卓手机';
       throw new Error(reason);
     }
+    this.verifiedAt = Date.now();
     return info;
   }
 
   commands(args, timeoutMs) {
-    return run(this.adb, ['-s', this.serial, ...args], { timeoutMs });
+    return run(this.adb, ['-s', this.serial, ...args], { timeoutMs }).catch((err) => {
+      if (/device (offline|not found)|no devices|unauthorized/i.test(err.message)) {
+        this.cache = { at: 0, info: null };
+        this.verifiedAt = 0;
+      }
+      throw err;
+    });
   }
 
-  async tree(maxNodes = 80) {
+  async tree(maxNodes = 80, options = {}) {
     await this.ensure();
-    await this.commands(['shell', 'uiautomator', 'dump', '/sdcard/nutbot-ui.xml'], 25_000);
-    const xml = text(await this.commands(['exec-out', 'cat', '/sdcard/nutbot-ui.xml']));
+    if (options.cacheMs && this.lastTree && Date.now() - this.lastTree.at < options.cacheMs) {
+      return this.lastTree.data;
+    }
+    // 一次 adb 调用里完成 dump + cat，比两次往返快一倍。
+    const xml = text(await this.commands([
+      'shell',
+      'uiautomator dump /sdcard/nutbot-ui.xml >/dev/null 2>&1; cat /sdcard/nutbot-ui.xml',
+    ], 25_000));
+    if (!xml.includes('<hierarchy')) throw new Error('读取界面失败：uiautomator 没有返回内容');
     const pkg = (xml.match(/package="([^"]+)"/) || [])[1] || '';
     const nodes = parseUiDump(xml, maxNodes);
     const obstacle = detectObstacle(nodes);
-    return { package: pkg, nodes, ...(obstacle ? { obstacle } : {}) };
+    const data = { package: pkg, nodes, ...(obstacle ? { obstacle } : {}) };
+    this.lastTree = { at: Date.now(), data };
+    return data;
   }
 
   async screenshot() {
-    await this.ensure();
-    const info = await this.detect();
+    const info = await this.ensure();
     const dir = this.core?.paths?.uploadsDir || join(process.cwd(), 'release');
     mkdirSync(dir, { recursive: true });
-    const remote = '/sdcard/nutbot-shot.png';
     const local = join(dir, `phone-${Date.now()}.png`);
-    await this.commands(['shell', 'screencap', '-p', remote], 25_000);
-    await this.commands(['pull', remote, local], 25_000);
-    await this.commands(['shell', 'rm', '-f', remote]).catch(() => {});
-    if (!existsSync(local)) throw new Error('截图失败');
-    const buffer = readFileSync(local);
+    // exec-out 直接拿二进制，省掉 screencap 写盘 + pull + rm 三次 adb 往返。
+    const buffer = await this.commands(['exec-out', 'screencap', '-p'], 25_000);
+    if (!buffer.length) throw new Error('截图失败');
+    writeFileSync(local, buffer);
     // 图太大就只给路径，避免把几十 MB 的 base64 塞进模型上下文。
     const dataUrl = buffer.length <= 1_500_000 ? `data:image/png;base64,${buffer.toString('base64')}` : '';
     return { path: local, bytes: buffer.length, model: info.model || '', dataUrl };
   }
 
   async click(args = {}) {
-    await this.ensure();
     const textValue = String(args.text || '').trim();
     if (textValue) {
-      const { nodes } = await this.tree(200);
+      // 刚读过的树直接复用，避免「读树 → 点文字」连续两次 dump。
+      const cached = this.lastTree && Date.now() - this.lastTree.at < 2000 ? this.lastTree.data : null;
+      const tree = cached || await this.tree(200);
+      const nodes = tree.nodes || [];
       // 精确 > 前缀 > 包含；同样匹配时优先可点击的节点。
       // （否则「允许」会先命中「要允许 NutBot …」这种标题，点了没反应。）
       const score = (node) => {
@@ -269,8 +316,9 @@ export class AdbPhone {
 
   async tapPoint(x, y, by) {
     await this.commands(['shell', 'input', 'tap', String(x), String(y)]);
-    const settle = await this.waitStable();
-    return { tapped: true, x, y, by, stable: settle.stable, waitedMs: settle.waitedMs };
+    this.lastTree = null;
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    return { tapped: true, x, y, by, stable: true, waitedMs: 300 };
   }
 
   async type(input = {}) {
@@ -280,6 +328,7 @@ export class AdbPhone {
     const encoded = value.replace(/ /g, '%s');
     await this.commands(['shell', 'input', 'text', encoded]);
     if (input.submit) await this.commands(['shell', 'input', 'keyevent', '66']);
+    this.lastTree = null;
     return { typed: true, asciiOnly: /^[\x20-\x7E]*$/.test(value) };
   }
 
@@ -289,8 +338,9 @@ export class AdbPhone {
       String(Number(args.fromX) || 0), String(Number(args.fromY) || 0),
       String(Number(args.toX) || 0), String(Number(args.toY) || 0),
       String(Number(args.durationMs) || 300)]);
-    const settle = await this.waitStable();
-    return { swiped: true, stable: settle.stable, waitedMs: settle.waitedMs };
+    this.lastTree = null;
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    return { swiped: true, stable: true, waitedMs: 400 };
   }
 
   /** 亮屏 + 解锁（截图前用，否则截出来是全黑的）。 */
@@ -311,8 +361,9 @@ export class AdbPhone {
     const map = { back: '4', home: '3', recents: '187', wakeup: '224', power: '26', sleep: '223' };
     const code = map[args.key] || '4';
     await this.commands(['shell', 'input', 'keyevent', code]);
-    const settle = await this.waitStable();
-    return { ok: true, key: args.key || 'back', stable: settle.stable, waitedMs: settle.waitedMs };
+    this.lastTree = null;
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    return { ok: true, key: args.key || 'back', stable: true, waitedMs: 300 };
   }
 
   async launch(args = {}) {
@@ -321,7 +372,8 @@ export class AdbPhone {
     if (!query) throw new Error('要指定应用名或包名');
     if (query.includes('.')) {
       await this.commands(['shell', 'monkey', '-p', query, '-c', 'android.intent.category.LAUNCHER', '1'], 15_000);
-      await this.waitStable({ timeoutMs: 8000 });
+      this.lastTree = null;
+      await new Promise((resolve) => setTimeout(resolve, 800));
       return { package: query };
     }
     const out = text(await this.commands(['shell', 'pm', 'list', 'packages', '3']));
@@ -329,6 +381,8 @@ export class AdbPhone {
     const guess = packages.find((pkg) => pkg.toLowerCase().includes(query.toLowerCase()));
     if (!guess) throw new Error(`没找到包名包含「${query}」的应用，请直接给包名`);
     await this.commands(['shell', 'monkey', '-p', guess, '-c', 'android.intent.category.LAUNCHER', '1'], 15_000);
+    this.lastTree = null;
+    await new Promise((resolve) => setTimeout(resolve, 800));
     return { package: guess };
   }
 

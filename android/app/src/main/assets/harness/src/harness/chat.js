@@ -88,6 +88,26 @@ async function withToolTimeout(name, promise, limits = /** @type {Record<string,
   }
 }
 
+/** 用户点停止时不要等工具自己跑完：立刻让这一轮结束（底层命令会在后台收尾）。 */
+function abortable(promise, signal) {
+  if (!signal) return promise;
+  if (signal.aborted) return Promise.reject(new N0tsError('已停止', { code: 'chat_aborted', status: 499 }));
+  return new Promise((resolve, reject) => {
+    const onAbort = () => reject(new N0tsError('已停止', { code: 'chat_aborted', status: 499 }));
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener('abort', onAbort);
+        resolve(value);
+      },
+      (error) => {
+        signal.removeEventListener('abort', onAbort);
+        reject(error);
+      },
+    );
+  });
+}
+
 /** 重复调用提醒阈值：同一工具 + 同一参数连续第 3/5/8 次时提醒一次。 */
 const REPEAT_THRESHOLDS = [3, 5, 8];
 
@@ -741,12 +761,18 @@ export class ChatService {
   }
 
   stop() {
-    if (!this.active) return false;
-    this.active.abort.abort();
-    for (const resolve of [...this.pendingApprovals.values()]) resolve({ approved: false, scope: 'once' });
-    this.pendingMeta.clear();
-    this.pendingApprovals.clear();
-    return true;
+    let stopped = false;
+    if (this.active) {
+      this.active.abort.abort();
+      stopped = true;
+    }
+    if (this.pendingApprovals.size) {
+      for (const resolve of [...this.pendingApprovals.values()]) resolve({ approved: false, scope: 'once' });
+      this.pendingMeta.clear();
+      this.pendingApprovals.clear();
+      stopped = true;
+    }
+    return stopped;
   }
 
   /**
@@ -1130,7 +1156,7 @@ export class ChatService {
             }
             // 批准后重新广播一次，界面继续显示「正在做什么」。
             this.emit({ type: 'tool.start', runId, name: call.name, args });
-            result = await withToolTimeout(call.name, tool.run(args, { approved }), this.toolTimeouts);
+            result = await abortable(withToolTimeout(call.name, tool.run(args, { approved }), this.toolTimeouts), signal);
           } catch (err) {
             ok = false;
             result = { error: err.message };

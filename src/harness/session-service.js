@@ -224,7 +224,7 @@ export class SessionService {
   start(sid, options = {}) {
     const session = readSession(this.core, sid);
     if (!session) return false;
-    if (['done', 'cancelled', 'blocked', 'review'].includes(session.status)) return false;
+    if (['done', 'review'].includes(session.status)) return false;
     if (session.rounds >= session.maxRounds) {
       this.failTask(sid, `已跑满 ${session.maxRounds} 轮，等你决定`);
       return false;

@@ -28,6 +28,7 @@ export class PhoneBridge {
     /** 可选：用 adb 直接驱动一台真机（没装 APK 时也能用）。 */
     this.adb = options.adb || null;
     this.adbSnapshot = null;
+    this.adbCheckedAt = 0;
     /** phoneId -> { id, name, model, token, capabilities, lastSeen } */
     this.phones = new Map();
     /** phoneId -> 命令队列 */
@@ -275,13 +276,15 @@ export class PhoneBridge {
   }
 
   /** 刷新 adb 直连状态（USB 调试），给状态接口和工具用。 */
-  async refreshAdb() {
+  async refreshAdb(force = false) {
     if (!this.adb) return null;
+    if (!force && this.adbSnapshot && Date.now() - this.adbCheckedAt < 10_000) return this.adbSnapshot;
     try {
       this.adbSnapshot = await this.adb.detect();
     } catch (err) {
       this.adbSnapshot = { connected: false, state: 'error', error: err.message };
     }
+    this.adbCheckedAt = Date.now();
     return this.adbSnapshot;
   }
 

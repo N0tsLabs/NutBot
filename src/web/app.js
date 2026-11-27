@@ -1588,7 +1588,7 @@ function chatNodes() {
       h('div', { class: 'chat-bubble streaming' }, state.chat.streaming),
     ), 'state:streaming', 'streaming'));
   }
-  if (state.chat.pending && !state.chat.streaming && !state.chat.activity && !state.chat.approvals.length) {
+  if (chatBusy() && !state.chat.streaming && !state.chat.activity && !state.chat.approvals.length) {
     nodes.push(keyed(h('div', { class: 'chat-msg assistant' },
       h('div', { class: 'chat-bubble typing', title: '正在回复' },
         h('span', { class: 'typing-dots' }, h('i'), h('i'), h('i')),
@@ -1701,7 +1701,7 @@ function renderChatList(options = {}) {
 
   if (options.keepPosition) {
     list.scrollTop = previousTop + (list.scrollHeight - previousHeight);
-  } else if (nearBottom) {
+  } else if (nearBottom || options.autoScroll === true) {
     list.scrollTop = list.scrollHeight;
   }
   state.chat.nodeCache = nextCache;
@@ -1735,18 +1735,18 @@ function updateChatChrome() {
   const send = $('#chat-send');
   const status = $('#chat-status');
   const clear = $('#chat-clear');
-  if (stop) stop.classList.toggle('hidden', !state.chat.pending);
+  const busy = chatBusy();
+  if (stop) stop.classList.toggle('hidden', !busy);
   // 回复中也可以发送：发送会打断当前回合，基于上下文开下一轮。
   if (send) {
     send.disabled = false;
-    send.title = state.chat.pending ? '发送并打断当前回复（Enter）' : '发送（Enter）';
+    send.title = busy ? '发送并打断当前回复（Enter）' : '发送（Enter）';
   }
-  if (clear) clear.disabled = state.chat.pending || !state.chat.messages.length;
-  if (status) status.textContent = state.chat.pending
-    ? '正在回复…（可直接发消息打断）'
-    : state.chat.outboxCount
-      ? `服务器暂时不可达，${state.chat.outboxCount} 条消息待发送`
-      : '';
+  if (clear) clear.disabled = busy || !state.chat.messages.length;
+  // 不在输入框旁堆提示文字；停止按钮本身已经表达状态。
+  if (status) status.textContent = state.chat.outboxCount
+    ? `服务器暂时不可达，${state.chat.outboxCount} 条消息待发送`
+    : '';
   updateGoalBar();
   updateChatMeta();
 }
@@ -1940,6 +1940,10 @@ async function refreshSessions() {
   } else {
     const task = (data.tasks || []).find((item) => item.id === state.chat.sessionId);
     state.chat.pending = task?.status === 'running';
+    if (!state.chat.pending) {
+      state.chat.activity = '';
+      state.chat.streaming = '';
+    }
     updateChatChrome();
   }
   renderSessionList();
@@ -1952,6 +1956,12 @@ function currentSession() {
     return state.chat.sessions.main || { id: 'main', title: '主会话', kind: 'main', status: 'idle' };
   }
   return state.chat.sessions.tasks.find((task) => task.id === state.chat.sessionId) || null;
+}
+
+/** 是否还在干活：事件可能断一拍，会话状态 running 也要算，避免动画闪没。 */
+function chatBusy() {
+  if (state.chat.pending) return true;
+  return currentSession()?.status === 'running';
 }
 
 const SESSION_STATUS = {
@@ -2880,9 +2890,25 @@ async function exportChat() {
 }
 
 async function stopChat() {
+  const sid = state.chat.sessionId || 'main';
+  // 先给界面反馈，不要等后台把卡住的工具收完。
+  state.chat.activity = '正在停止…';
+  updateChatChrome();
+  scheduleChatRender();
   try {
-    await api('/api/chat/stop', { method: 'POST', body: { sid: state.chat.sessionId } });
+    const result = await api('/api/chat/stop', { method: 'POST', body: { sid } });
+    state.chat.pending = false;
+    state.chat.streaming = '';
+    state.chat.activity = '';
+    updateChatChrome();
+    scheduleChatRender();
+    toast(result?.stopped ? '已停止' : '当前没有在跑的任务');
+    await refreshSessions().catch(() => {});
+    if (state.route === 'assistant') await refreshChat().catch(() => {});
   } catch (err) {
+    state.chat.activity = '';
+    updateChatChrome();
+    scheduleChatRender();
     toast(err.message, true);
   }
 }

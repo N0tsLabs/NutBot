@@ -1666,7 +1666,17 @@ function chatStop({ core, body }) {
   assertInitialized(core);
   if (core.mode === 'client') return proxyChat(core, 'POST', '/api/chat/stop', body || {});
   const sid = String(body?.sid || 'main');
-  return { ok: true, stopped: core.sessions.stop(sid) };
+  const stopped = core.sessions.stop(sid);
+  if (stopped) return { ok: true, stopped: true };
+  if (sid !== 'main') {
+    const session = core.sessions.get(sid);
+    if (session && ['running', 'waiting', 'idle'].includes(session.status)) {
+      // 工具卡住/两轮之间没有 active 回调时，也把任务标记为已取消，避免按钮看起来没反应。
+      core.sessions.touch(sid, { status: 'cancelled', lastLine: '已停止', decision: null });
+      return { ok: true, stopped: true };
+    }
+  }
+  return { ok: true, stopped: false };
 }
 
 function chatApprove({ core, body }) {
