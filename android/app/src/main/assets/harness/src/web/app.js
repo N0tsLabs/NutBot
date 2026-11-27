@@ -879,8 +879,38 @@ async function refreshSkills() {
   }
 }
 
-/** 左下角「在线设备」：本机 + 已配对电脑 + 已绑定手机。 */
-function renderOnlineDevices() {
+/** 输入框上方：后台还在跑的任务，点一下直接切过去。 */
+function renderRunningTasks() {
+  const box = $('#running-tasks');
+  if (!box) return;
+  const current = state.chat.sessionId || 'main';
+  const tasks = (state.chat.sessions?.tasks || [])
+    .filter((task) => task.status === 'running' && !task.archived && task.id !== current);
+  if (!tasks.length) {
+    box.classList.add('hidden');
+    box.replaceChildren();
+    return;
+  }
+  const shown = tasks.slice(0, 8);
+  const extra = tasks.length - shown.length;
+  box.classList.remove('hidden');
+  box.replaceChildren(...[
+    h('span', { class: 'running-label' }, '后台运行'),
+    ...shown.map((task) => h('button', {
+      class: 'running-chip',
+      title: task.title,
+      onclick: () => switchSession(task.id),
+    },
+      h('span', { class: 'running-dot' }),
+      h('span', { class: 'running-name' }, task.title),
+    )),
+    extra > 0
+      ? h('span', { class: 'running-more', title: tasks.slice(8).map((task) => task.title).join('\n') }, `+${extra}`)
+      : null,
+  ].filter(Boolean));
+}
+
+/** 左下角「在线设备」：本机 + 已配对电脑 + 已绑定手机。 */function renderOnlineDevices() {
   const box = $('#online-list');
   if (!box) return;
   const selfDevice = (state.devices || []).find((device) => device.self);
@@ -1947,6 +1977,7 @@ async function refreshSessions() {
     updateChatChrome();
   }
   renderSessionList();
+  renderRunningTasks();
   updateThreadHead();
   updateChatMeta();
 }
@@ -2437,6 +2468,7 @@ async function switchSession(sid) {
   updateChatChrome();
   renderChatList();
   renderSessionList();
+  renderRunningTasks();
   updateThreadHead();
   try {
     await refreshChat(sid);
@@ -3618,6 +3650,7 @@ const views = {
         },
       }, chatNodes()),
       h('div', { id: 'pending-actions', class: 'pending-actions hidden' }),
+      h('div', { id: 'running-tasks', class: 'running-tasks hidden' }),
       h('div', {
         class: 'chat-composer card',
         ondragover: (event) => event.preventDefault(),
