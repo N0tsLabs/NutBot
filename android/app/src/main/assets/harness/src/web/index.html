@@ -46,16 +46,15 @@
             <strong id="brand-name">坚果助手</strong>
             <span id="brand-sub" class="muted small">N0tsBot</span>
           </div>
+          <button id="sidebar-collapse" class="sidebar-collapse" type="button" title="折叠 / 展开侧边栏">«</button>
         </div>
 
         <nav id="nav" class="nav-vertical">
-          <button data-route="assistant"><span>◈</span>对话</button>
-        <button data-route="channels"><span>⇄</span>渠道</button>
-          <button data-route="devices"><span>⌘</span>设备</button>
-          <button data-route="memory"><span>◍</span>记忆</button>
-          <button data-route="models"><span>◎</span>模型</button>
-          <button data-route="automation"><span>⏱</span>自动化</button>
-          <button data-route="settings"><span>⚙</span>设置</button>
+          <button data-route="assistant" title="对话"><span>◈</span><span class="nav-label">对话</span><span class="nav-badge hidden" id="nav-badge-chat"></span></button>
+          <button data-route="automation" title="自动化"><span>⏱</span><span class="nav-label">自动化</span></button>
+          <button data-route="memory" title="记忆"><span>◍</span><span class="nav-label">记忆</span></button>
+          <button data-route="connect" title="连接"><span>⇄</span><span class="nav-label">连接</span><span class="nav-badge hidden" id="nav-badge-connect"></span></button>
+          <button data-route="settings" title="设置"><span>⚙</span><span class="nav-label">设置</span></button>
         </nav>
 
         <div class="sidebar-foot">
@@ -63,16 +62,12 @@
             <span class="theme-icon" id="theme-icon">☾</span>
             <span id="theme-label">深色</span>
           </button>
-          <div class="online-devices" id="online-devices">
-            <div class="online-head">
-              <span>在线设备</span>
-              <button class="online-more" id="online-more" type="button" title="管理设备">设备 ›</button>
-            </div>
-            <div class="online-list" id="online-list">
-              <div class="muted small">检测中…</div>
-            </div>
-          </div>
-          <div class="conn" id="conn"><i></i><span>连接中</span></div>
+          <button id="device-summary" class="device-summary" type="button" title="管理设备">
+            <span class="dot on" id="device-summary-dot"></span>
+            <span id="device-summary-text">设备检测中…</span>
+            <span class="spacer"></span>
+            <span class="device-summary-arrow">›</span>
+          </button>
         </div>
       </aside>
 

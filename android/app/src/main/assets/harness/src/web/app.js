@@ -23,22 +23,21 @@ const SCHEDULE_STATUS = {
 };
 const ROUTES = [
   ['assistant', '对话'],
-  ['channels', '渠道'],
-  ['devices', '设备'],
-  ['memory', '记忆'],
-  ['models', '模型'],
   ['automation', '自动化'],
+  ['memory', '记忆'],
+  ['connect', '连接'],
   ['settings', '设置'],
 ];
 
 const PAGE_META = {
   assistant: ['对话', '和它说一句话，它自己决定做什么'],
-  channels: ['渠道', '把助手接进 QQ、飞书、企业微信、Telegram'],
-  devices: ['设备', '同一台电脑只显示一次；地址 + 密码加入后共用同一个助手'],
+  connect: ['连接', '设备与渠道：把手机、电脑和 IM 接进来'],
   memory: ['记忆', '它记住的关于你的事，所有设备同步'],
-  models: ['模型', '选择供应商、填入 Key，或完全自定义'],
   automation: ['自动化', '定时任务、技能与 MCP 配置'],
-  settings: ['设置', '人格、语音与工作区'],
+  settings: ['设置', '助理、安全、备份与关于'],
+  devices: ['设备', '当前接入的设备与在线状态'],
+  channels: ['渠道', '把助手接进 QQ、飞书、企业微信、Telegram'],
+  models: ['模型', '选择供应商、填入 Key，或完全自定义'],
 };
 
 const PROFILE_QUESTIONS = {
@@ -319,6 +318,8 @@ const state = {
   tasksLoading: false,
   memoryQuery: '',
   modelQuery: '',
+  connectTab: 'devices',
+  settingsTab: 'common',
   automationTab: 'schedules',
   openTask: null,
   es: null,
@@ -375,6 +376,24 @@ function toggleTheme() {
 
 applyTheme(localStorage.getItem(THEME_KEY) || 'dark', false);
 $('#theme-toggle')?.addEventListener('click', toggleTheme);
+
+const SIDEBAR_KEY = 'n0ts.sidebarCollapsed';
+function applySidebarCollapsed(collapsed, persist = true) {
+  const app = $('#app');
+  if (!app) return;
+  app.classList.toggle('sidebar-collapsed', Boolean(collapsed));
+  const button = $('#sidebar-collapse');
+  if (button) {
+    button.textContent = collapsed ? '»' : '«';
+    button.title = collapsed ? '展开侧边栏' : '折叠侧边栏';
+  }
+  if (persist) localStorage.setItem(SIDEBAR_KEY, collapsed ? '1' : '0');
+}
+function toggleSidebar() {
+  applySidebarCollapsed(!$('#app')?.classList.contains('sidebar-collapsed'));
+}
+$('#sidebar-collapse')?.addEventListener('click', toggleSidebar);
+applySidebarCollapsed(localStorage.getItem(SIDEBAR_KEY) === '1', false);
 
 /* --------------------------------- DOM --------------------------------- */
 
@@ -920,29 +939,36 @@ function renderRunningTasks() {
   ].filter(Boolean));
 }
 
-/** 左下角「在线设备」：本机 + 已配对电脑 + 已绑定手机。 */function renderOnlineDevices() {
-  const box = $('#online-list');
-  if (!box) return;
-  const selfDevice = (state.devices || []).find((device) => device.self);
-  const self = selfDevice && selfDevice.role !== 'server'
-    ? { kind: 'self', name: selfDevice.name, online: true, meta: '本机' }
-    : null;
-  const peers = (state.devices || []).filter((device) => !device.self && device.role !== 'server');
-  const items = [
-    self,
-    ...peers.map((device) => ({
-      kind: 'peer',
-      name: device.name,
-      online: Boolean(device.online),
-      meta: String(device.platform || '').toLowerCase() === 'android' ? '手机' : '电脑',
-    })),
-  ].filter(Boolean);
-
-  box.replaceChildren(...items.map((item) => h('div', { class: `online-item${item.online ? '' : ' off'}` },
-    h('span', { class: `dot ${item.kind === 'self' ? 'self' : item.online ? 'on' : 'off'}` }),
-    h('span', { class: 'online-name' }, item.name),
-    h('span', { class: 'online-meta' }, item.meta),
-  )));
+/** 左下角设备摘要：只显示数量，点击进入设备页。 */
+function renderOnlineDevices() {
+  const text = $('#device-summary-text');
+  const dot = $('#device-summary-dot');
+  const button = $('#device-summary');
+  if (!text || !dot) return;
+  if (state.conn?.online === false) {
+    text.textContent = '连接断开';
+    dot.className = 'dot off';
+    if (button) button.title = '和大脑的连接已断开，点击查看设备';
+    return;
+  }
+  const devices = state.devices || [];
+  const online = devices.filter((device) => device.online !== false);
+  const total = devices.length;
+  if (!total) {
+    text.textContent = '设备检测中…';
+    dot.className = 'dot off';
+    if (button) button.title = '正在读取设备列表';
+    return;
+  }
+  text.textContent = online.length === total
+    ? `${online.length} 台设备在线`
+    : `${online.length}/${total} 台在线`;
+  dot.className = `dot ${online.length ? 'on' : 'off'}`;
+  if (button) {
+    button.title = online.length
+      ? `在线：${online.map((device) => device.name).join('、')}`
+      : '没有在线设备，点击查看';
+  }
 }
 
 /** 拉一次在线设备（电脑），给左下角用。 */
@@ -960,6 +986,16 @@ async function refreshOnlineDevices() {
   renderOnlineDevices();
 }
 
+/** 侧边栏角标：只显示需要用户处理的会话。 */
+function renderNavBadges() {
+  const badge = $('#nav-badge-chat');
+  if (!badge) return;
+  const tasks = state.chat.sessions?.tasks || [];
+  const count = tasks.filter((task) => !task.archived && ['waiting', 'blocked', 'review'].includes(task.status)).length;
+  badge.textContent = count ? String(count) : '';
+  badge.classList.toggle('hidden', !count);
+}
+
 function renderChrome() {
   const harness = state.bootstrap?.harness;
   // 产品名固定「坚果助手」；助手自己的名字（人格）放在副标题里，避免混淆。
@@ -975,9 +1011,15 @@ function renderChrome() {
   $('#page-sub').textContent = subtitle;
   // 助手页不需要顶栏（左上角已经有软件信息），把空间还给对话。
   document.body.dataset.route = state.route;
+  const navActive = ['devices', 'channels'].includes(state.route)
+    ? 'connect'
+    : state.route === 'models'
+      ? 'settings'
+      : state.route;
   for (const button of document.querySelectorAll('#nav button')) {
-    button.classList.toggle('active', button.dataset.route === state.route);
+    button.classList.toggle('active', button.dataset.route === navActive);
   }
+  renderNavBadges();
   if (state.route !== 'assistant') document.getElementById('approval-layer')?.classList.add('hidden');
 }
 
@@ -987,7 +1029,7 @@ function connectEvents() {
   state.es?.close();
   const source = new EventSource(`/api/events?token=${encodeURIComponent(state.token)}`);
   state.es = source;
-  source.addEventListener('hello', () => setConn(true, '实时同步'));
+  source.addEventListener('hello', () => setConn(true, '已连接'));
   source.addEventListener('task.updated', (event) => {
     const task = JSON.parse(event.data);
     if (state.openTask?.id === task.id) updateOpenTaskStatus(task);
@@ -1100,9 +1142,8 @@ function scheduleTaskRefresh() {
 }
 
 function setConn(online, text) {
-  const node = $('#conn');
-  node.className = `conn ${online ? 'on' : 'off'}`;
-  node.querySelector('span').textContent = text;
+  state.conn = { online: Boolean(online), text: String(text || '') };
+  renderOnlineDevices();
 }
 
 /* --------------------------------- 路由 --------------------------------- */
@@ -1117,8 +1158,17 @@ function closeMobileSidebar() {
   $('#sidebar-backdrop')?.classList.add('hidden');
 }
 
+function normalizeRoute(route) {
+  if (route === 'devices' || route === 'channels') {
+    state.connectTab = route === 'channels' ? 'channels' : 'devices';
+    return 'connect';
+  }
+  if (route === 'models') return 'models';
+  return ROUTES.some(([id]) => id === route) ? route : 'assistant';
+}
+
 function navigate(route, options = {}) {
-  if (!ROUTES.some(([id]) => id === route)) route = 'assistant';
+  route = normalizeRoute(route);
   state.route = route;
   if (options.push !== false) location.hash = route;
   closeMobileSidebar();
@@ -2054,6 +2104,7 @@ async function refreshSessions() {
   }
   renderSessionList();
   renderRunningTasks();
+  renderNavBadges();
   updateThreadHead();
   updateChatMeta();
 }
@@ -3896,9 +3947,8 @@ const views = {
       title: '工具权限',
       value: state.chat.approvalMode,
       options: [
-        { value: 'ask', label: '需要批准' },
-        { value: 'auto', label: '完全权限' },
-      ],
+        { value: 'ask', label: '批准' },
+        { value: 'auto', label: '完全权限' },      ],
       onChange: (value) => {
         state.chat.approvalMode = value;
         localStorage.setItem('n0ts.approvalMode', value);
@@ -4087,6 +4137,18 @@ const views = {
         h('div', { id: 'goal-bar', class: 'goal-bar hidden' }, ''),
       ),
     );
+  },
+
+  async connect() {
+    const tab = state.connectTab || 'devices';
+    const tabs = h('div', { class: 'tabs' },
+      [['devices', '设备'], ['channels', '渠道']].map(([id, label]) => h('button', {
+        class: tab === id ? 'active' : '',
+        onclick: () => { state.connectTab = id; render(); },
+      }, label)),
+    );
+    const body = tab === 'channels' ? await views.channels() : await views.devices();
+    return h('div', { class: 'connect-view' }, tabs, body);
   },
 
   async channels() {
@@ -5266,13 +5328,32 @@ const views = {
       }).catch(() => {});
     }
 
+    const settingsTab = state.settingsTab || 'common';
+    const only = (name, value) => (settingsTab === name ? value : null);
+    const settingsTabs = [
+      ['common', '常用'],
+      ['assistant', '助理'],
+      ['connect', '连接与引擎'],
+      ['voice', '语音'],
+      ['security', '安全'],
+      ['backup', '备份与诊断'],
+      ['about', '关于'],
+    ];
+    const settingsTabBar = h('div', { class: 'tabs settings-tabs' },
+      ...settingsTabs.map(([id, label]) => h('button', {
+        class: settingsTab === id ? 'active' : '',
+        onclick: () => { state.settingsTab = id; render({ silent: true }); },
+      }, label)),
+    );
+
     return h(
       'div',
       {},
-      desktop
+      settingsTabBar,
+      only('common', desktop
         ? h('div', { class: 'section-title' }, h('h2', {}, '启动'))
-        : null,
-      desktop
+        : null),
+      only('common', desktop
         ? h('div', { class: 'card', style: 'display:grid;gap:10px' },
             h('label', { class: 'row', style: 'gap:10px' },
               autoLaunch,
@@ -5282,10 +5363,10 @@ const views = {
               ),
             ),
           )
-        : null,
-      androidSettingsCard(),
-      h('div', { class: 'section-title' }, h('h2', {}, '安全与工作区')),
-      h('div', { class: 'card', style: 'display:grid;gap:12px' },
+        : null),
+      only('common', androidSettingsCard()),
+      only('common', h('div', { class: 'section-title' }, h('h2', {}, '安全与工作区'))),
+      only('common', h('div', { class: 'card', style: 'display:grid;gap:12px' },
         h('div', { class: 'field' }, h('span', {}, '默认工作区'), workspaceInput,
           h('div', { class: 'muted small' }, `留空就用 ${config.workspaceDefault || '软件目录下的 work'}；软件产生的文件优先放软件目录。`)),
         h('label', { class: 'row', style: 'gap:10px' },
@@ -5298,7 +5379,8 @@ const views = {
         h('div', { class: 'row', style: 'justify-content:flex-end' },
           h('button', { class: 'primary', onclick: (event) => saveSafety(event.currentTarget) }, '保存'),
         ),
-      ),
+      )),
+      only('assistant', [
       h('div', { class: 'section-title' }, h('h2', {}, '你的助理')),
       h(
         'div',
@@ -5320,7 +5402,20 @@ const views = {
         h('div', { class: 'row' }, h('button', { class: 'primary', onclick: saveHarness }, '保存并同步')),
       ),
       h('p', { class: 'muted small' }, '这些内容存在共享状态里：在任意一台设备修改，几秒内所有设备都会变成同一个助手。'),
+      ]),
 
+      only('connect', [
+      h('div', { class: 'section-title' }, h('h2', {}, '模型')),
+      h('div', { class: 'card', style: 'display:flex;align-items:center;gap:12px;flex-wrap:wrap' },
+        h('div', { style: 'flex:1;min-width:200px' },
+          h('div', { style: 'font-weight:600' }, '模型与供应商'),
+          h('div', { class: 'muted small' }, '配置 API Key、默认模型、收藏供应商。聊天输入框里也可以直接快切。'),
+        ),
+        h('button', { class: 'primary sm', onclick: () => navigate('models') }, '管理模型'),
+      ),
+      ]),
+
+      only('connect', [
       h('div', { class: 'section-title' }, h('h2', {}, '浏览器')),
       (() => {
         // 只换这一张卡片：不要因为检测浏览器把整页（包括正在填的表单）重渲染。
@@ -5355,7 +5450,9 @@ const views = {
         );
         return makeCard(browser);
       })(),
+      ]),
 
+      only('connect', [
       h('div', { class: 'section-title' }, h('h2', {}, '执行引擎')),
       (() => {
         const makeCard = (status) => {
@@ -5421,7 +5518,9 @@ const views = {
         };
         return makeCard(config.opencode || {});
       })(),
+      ]),
 
+      only('assistant', [
       h('div', { class: 'section-title' }, h('h2', {}, '主动聊天')),
       (() => {
         const proactive = config.proactive || {};
@@ -5470,7 +5569,9 @@ const views = {
           h('div', { class: 'hint-box' }, '免打扰时段里即使定时任务触发也不会发消息；只在服务器或集群里一台设备上执行。'),
         );
       })(),
+      ]),
 
+      only('voice', [
       h('div', { class: 'section-title' }, h('h2', {}, '语音')),
       h('div', { class: 'card', style: 'display:grid;gap:12px' },
         h('div', { class: 'row', style: 'gap:10px' },
@@ -5512,7 +5613,9 @@ const views = {
           }, '保存语音设置'),
         ),
       ),
+      ]),
 
+      only('security', [
       h('details', { class: 'harness-advanced', style: 'margin-top:14px' },
         h('summary', {}, '高级：执行策略'),
         h(
@@ -5541,7 +5644,9 @@ const views = {
           h('div', { class: 'row' }, h('button', { class: 'primary', onclick: saveAgent }, '保存模板')),
         ),
       ),
+      ]),
 
+      only('common', [
       h('div', { class: 'section-title' }, h('h2', {}, '本机')),
       h(
         'div',
@@ -5565,25 +5670,39 @@ const views = {
         ),
       ),
       h('div', { class: 'hint-box' }, 'harness.json 里的共享密钥是这个 Harness 的钥匙，不要提交到 Git、不要发给别人。'),
+      ]),
 
+      only('backup', [
       h('div', { class: 'section-title' }, h('h2', {}, '备份')),
       backupCard(),
+      ]),
 
+      only('backup', [
       h('div', { class: 'section-title' }, h('h2', {}, '诊断')),
       diagnoseCard(),
+      ]),
 
+      only('connect', [
       h('div', { class: 'section-title' }, h('h2', {}, '手机连接')),
       phoneCard(),
+      ]),
 
+      only('security', [
       h('div', { class: 'section-title' }, h('h2', {}, '安全审计')),
       auditCard(),
+      ]),
 
+      only('backup', [
       h('div', { class: 'section-title' }, h('h2', {}, '用量')),
       usageCard(),
+      ]),
 
+      only('backup', [
       h('div', { class: 'section-title' }, h('h2', {}, '软件更新')),
       updateCard(),
+      ]),
 
+      only('about', [
       h('div', { class: 'section-title' }, h('h2', {}, '关于')),
       h('div', { class: 'card about-card' },
         h('div', { class: 'about-row' }, h('span', {}, '产品'), h('strong', {}, 'NutBot（坚果助手）')),
@@ -5606,6 +5725,7 @@ const views = {
           }, '复制版本信息'),
         ),
       ),
+      ]),
     );
   },
 };
@@ -6970,15 +7090,12 @@ async function finishWizard() {
 
 window.addEventListener('hashchange', () => {
   let route = location.hash.slice(1) || 'assistant';
-  if (!ROUTES.some(([id]) => id === route)) {
-    route = 'assistant';
-    history.replaceState(null, '', '#assistant');
-  }
+  route = normalizeRoute(route);
   if (route !== state.route) navigate(route, { push: false });
 });
 
 // 左下角「设备 ›」：只绑一次，跳到设备页
-document.getElementById('online-more')?.addEventListener('click', () => { location.hash = '#devices'; });
+document.getElementById('device-summary')?.addEventListener('click', () => { location.hash = '#connect'; });
 
 // 手机端侧栏：和桌面一样的导航，只是收成抽屉。
 document.getElementById('mobile-menu')?.addEventListener('click', openMobileSidebar);
