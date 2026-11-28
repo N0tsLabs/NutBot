@@ -3757,6 +3757,7 @@ const views = {
     let selected = state.channelPlatform || 'qq';
     const listBox = h('div', { class: 'channel-list' });
     const panelBox = h('div', { class: 'channel-panel' });
+    const setPanel = (...nodes) => panelBox.replaceChildren(...nodes.flat(Infinity).filter(Boolean));
     const configOf = (id) => existing.find((item) => (item.platform || '') === id) || (id === 'webhook' ? existing.find((item) => item.transport === 'webhook') : null);
 
     const renderList = () => {
@@ -3903,21 +3904,21 @@ const views = {
             class: 'ghost',
             onclick: () => {
               const scanBox = h('div', { class: 'channel-scan' });
-              panelBox.replaceChildren(head, scanBox, manual, hint);
+              setPanel(head, scanBox, manual, hint);
               beginChannelScan(item.id, scanBox);
             },
           }, '重新扫码（更换机器人）');
-          panelBox.replaceChildren(head, statusBox, manual, h('div', { class: 'row' }, rescan), hint);
+          setPanel(head, statusBox, manual, h('div', { class: 'row' }, rescan), hint);
           return;
         }
         const scanBox = h('div', { class: 'channel-scan' });
-        panelBox.replaceChildren(head, scanBox, manual, hint);
+        setPanel(head, scanBox, manual, hint);
         // 等节点挂到 DOM 再发起（首次渲染时 panel 还是游离的）
         setTimeout(() => beginChannelScan(item.id, scanBox), 50);
         return;
       }
 
-      panelBox.replaceChildren(
+      setPanel(
         head,
         ...rows,
         field('绑定设备（IM 只由它连接）', device.el),
