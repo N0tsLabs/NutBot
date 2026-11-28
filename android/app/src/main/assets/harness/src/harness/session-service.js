@@ -100,6 +100,32 @@ export class SessionService {
     return pendingSessionEvents(this.core, limit);
   }
 
+  /** 超过 maxAgeMs 的待决策自动转成「已过期」，避免旧任务永远挂在待处理区。 */
+  expireDecisions(maxAgeMs = 24 * 60 * 60 * 1000) {
+    const now = Date.now();
+    let expired = 0;
+    for (const task of this.list().tasks) {
+      if (task.archived || !task.decision?.at) continue;
+      if (now - Date.parse(task.decision.at) < maxAgeMs) continue;
+      updateSession(this.core, task.id, {
+        status: 'blocked',
+        decision: null,
+        lastLine: '待决策已过期，可继续或取消',
+      });
+      this.appendEvent(task.id, { type: 'failed', summary: '待决策已过期' });
+      this.emitUpdated(task.id);
+      expired += 1;
+    }
+    return expired;
+  }
+
+  /** 列表接口会频繁调用，10 分钟内只扫一次。 */
+  maybeExpireDecisions() {
+    if (Date.now() - (this.lastExpireAt || 0) < 10 * 60 * 1000) return 0;
+    this.lastExpireAt = Date.now();
+    return this.expireDecisions();
+  }
+
   consumeEvents(sid) {
     const events = listSessionEvents(this.core, { sid, unconsumedOnly: true, limit: 200 });
     return consumeSessionEvents(this.core, events);

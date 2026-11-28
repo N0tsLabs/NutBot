@@ -6,7 +6,7 @@
  *   /peer/*  设备之间，HMAC 签名。
  * 两边共用一个端口，但鉴权模型完全独立。
  */
-import { createReadStream, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { createReadStream, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, extname, join, normalize, resolve } from 'node:path';
 import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
@@ -17,7 +17,7 @@ import { parseCron, nextRun } from '../core/cron.js';
 import { extractToken, initSse, sendJson, writeSse } from './http.js';
 import { assertInitialized } from './core.js';
 import { logFilePath } from '../core/logger.js';
-import { exportHarness } from '../core/backup.js';
+import { exportHarness, importHarness } from '../core/backup.js';
 import { detectRecognizers } from './voice/presets.js';
 import { RateLimiter } from '../core/rate-limit.js';
 import { buildManualFact } from '../memory/remember.js';
@@ -76,6 +76,7 @@ export function createApi(core) {
     ['PUT', '/api/config', 'admin', updateConfig],
 
     ['GET', '/api/devices', 'admin', listDevices],
+    ['GET', '/api/fs/dirs', 'admin', listDirs],
     ['GET', '/api/discovery', 'admin', listNearby],
     ['PATCH', '/api/devices/:id', 'admin', updateDevice],
     ['DELETE', '/api/devices/:id', 'admin', removeDevice],
@@ -116,6 +117,7 @@ export function createApi(core) {
     ['POST', '/api/mcp/call', 'admin', mcpCall],
 
     ['GET', '/api/audit', 'admin', listAudit],
+    ['GET', '/api/usage', 'admin', usageStats],
     ['GET', '/api/models', 'admin', listModels],
     ['GET', '/api/chat/messages', 'admin', chatMessages],
     ['GET', '/api/sessions', 'admin', listSessionsApi],
@@ -185,6 +187,7 @@ export function createApi(core) {
     ['GET', '/api/queue', 'admin', listQueue],
     ['DELETE', '/api/queue/:id', 'admin', deleteQueueItem],
     ['POST', '/api/backup', 'admin', createBackup],
+    ['POST', '/api/backup/restore', 'admin', restoreBackup],
     ['GET', '/api/backup/settings', 'admin', backupSettings],
     ['PUT', '/api/backup/settings', 'admin', updateBackupSettings],
     ['GET', '/api/events', 'admin', events],
@@ -533,6 +536,9 @@ function updateConfig({ core, body }) {
   if (body?.autoApprove !== undefined) {
     core.state.set('config/autoApprove', Boolean(body.autoApprove));
   }
+  if (body?.proactive && typeof body.proactive === 'object') {
+    core.state.updateProactive(body.proactive);
+  }
   core.kick();
   const storedWorkspace = String(core.state.get('config/workspace', '') || '').trim();
   const workspaceDefault = join(core.appDir || process.cwd(), 'work');
@@ -544,6 +550,7 @@ function updateConfig({ core, body }) {
     workspaceDefault,
     workspaceIsDefault: !storedWorkspace,
     autoApprove: core.state.get('config/autoApprove', false) === true,
+    proactive: core.state.proactive(),
     opencode: core.opencode?.status?.() || { installed: false, binary: '', version: '', active: 0 },
   };
 }
@@ -563,6 +570,37 @@ async function listDevices({ core }) {
 function listNearby({ core }) {
   assertInitialized(core);
   return { ok: true, devices: core.discovery?.peers() || [] };
+}
+
+/** 目录选择器：只列目录，不读文件；给任务工作区用。 */
+function listDirs({ core, url }) {
+  assertInitialized(core);
+  const home = core.home || process.cwd();
+  const workDefault = join(core.appDir || process.cwd(), 'work');
+  const raw = String(url.searchParams.get('path') || '').trim();
+  let target = raw ? resolve(raw) : (existsSync(workDefault) ? resolve(workDefault) : resolve(home));
+  try {
+    if (!statSync(target).isDirectory()) target = dirname(target);
+  } catch {
+    target = resolve(home);
+  }
+  let entries = [];
+  try {
+    entries = readdirSync(target, { withFileTypes: true })
+      .filter((entry) => entry.isDirectory() && !entry.name.startsWith('.'))
+      .map((entry) => ({ name: entry.name, path: join(target, entry.name) }))
+      .sort((left, right) => left.name.localeCompare(right.name, 'zh-CN'))
+      .slice(0, 300);
+  } catch (err) {
+    throw badRequest(`读取目录失败：${err.message}`);
+  }
+  const parent = dirname(target);
+  return {
+    ok: true,
+    path: target,
+    parent: parent === target ? '' : parent,
+    dirs: entries,
+  };
 }
 
 function updateDevice({ core, params, body }) {
@@ -857,11 +895,12 @@ function runMemoryTidy({ core }) {
 }
 
 /** 诊断：一句话说清「现在是什么状态、哪里坏了」。 */
-function diagnose({ core }) {
+async function diagnose({ core }) {
   assertInitialized(core);
   const memory = core.memory.stats();
   const models = core.state.models();
-  const devices = core.peers?.peers?.() || [];
+  const cluster = await core.cluster().catch(() => ({ devices: [] }));
+  const devices = cluster.devices || [];
   const online = devices.filter((device) => device.online !== false).length;
   const logFile = logFilePath();
   const nodeMajor = Number(process.versions.node.split('.')[0]);
@@ -1130,8 +1169,9 @@ function phoneConnect({ core }) {
   };
 }
 
-function phoneStatus({ core }) {
+async function phoneStatus({ core }) {
   assertInitialized(core);
+  await core.phone?.refreshAdb?.().catch(() => null);
   return { ok: true, ...core.phone.status(), policy: phonePolicy(core) };
 }
 
@@ -1456,6 +1496,7 @@ function listApprovalsApi({ core }) {
 
 function listSessionsApi({ core }) {
   assertInitialized(core);
+  core.sessions?.maybeExpireDecisions?.();
   const data = core.sessions.list();
   const opencodeReady = Boolean(core.opencode?.available?.());
   // 老任务的决策信息只存在事件里；这里补一份到 task 上，前端不用再逐会话拉事件。
@@ -1489,6 +1530,8 @@ function createSessionApi({ core, body }) {
     workdir: body?.workdir,
     maxRounds: body?.maxRounds,
     owner: 'user',
+    worker: body?.worker === 'opencode' ? 'opencode' : '',
+    autoApprove: body?.autoApprove === true,
   });
   return { ok: true, session };
 }
@@ -1516,6 +1559,17 @@ function updateSessionApi({ core, body }) {
   if (action === 'stop') {
     core.sessions.stop(sid);
     return { ok: true, session: core.sessions.touch(sid, { status: 'cancelled', lastLine: '已取消' }) };
+  }
+  if (action === 'ignore') {
+    core.sessions.stop(sid);
+    return {
+      ok: true,
+      session: core.sessions.touch(sid, {
+        status: 'blocked',
+        lastLine: '已忽略这条待决策，可继续或取消',
+        decision: null,
+      }),
+    };
   }
   if (action === 'archive') {
     core.sessions.stop(sid);
@@ -2303,6 +2357,42 @@ function listAudit({ core, url }) {
   return { ok: true, entries: core.audit.tail(Number(url.searchParams.get('limit')) || 100) };
 }
 
+/** 本机累计用量：按已保存消息里的 usage 汇总，不包含供应商后台的隐藏成本。 */
+function usageStats({ core }) {
+  assertInitialized(core);
+  const entries = core.memory?.list?.({ prefix: 'thread/msg/', limit: 100_000 }) || [];
+  let input = 0;
+  let output = 0;
+  let messages = 0;
+  const models = new Map();
+  for (const entry of entries) {
+    const message = entry?.value;
+    const usage = message?.usage;
+    if (!usage) continue;
+    const inTokens = Number(usage.input ?? usage.prompt_tokens ?? 0) || 0;
+    const outTokens = Number(usage.output ?? usage.completion_tokens ?? 0) || 0;
+    input += inTokens;
+    output += outTokens;
+    messages += 1;
+    const model = String(message.model || 'unknown');
+    const current = models.get(model) || { input: 0, output: 0, messages: 0 };
+    current.input += inTokens;
+    current.output += outTokens;
+    current.messages += 1;
+    models.set(model, current);
+  }
+  return {
+    ok: true,
+    input,
+    output,
+    messages,
+    models: [...models.entries()]
+      .map(([model, value]) => ({ model, ...value }))
+      .sort((left, right) => (right.input + right.output) - (left.input + left.output))
+      .slice(0, 10),
+  };
+}
+
 async function getBlob({ core, params, res }) {
   assertInitialized(core);
   let buffer;
@@ -2354,8 +2444,22 @@ function createBackup({ core, body }) {
   return { ok: true, path: out, manifest };
 }
 
-function backupSettings({ core }) {
+function restoreBackup({ core, body }) {
   assertInitialized(core);
+  const target = String(body?.path || '').trim();
+  const item = (core.backups?.list() || []).find((entry) => entry.path === target);
+  if (!item) throw badRequest('只能恢复备份列表里的目录');
+  const manifest = importHarness({ from: item.path, home: core.home, force: true });
+  core.audit.append({ actor: 'local', action: 'backup.restore', target: item.path });
+  return {
+    ok: true,
+    manifest,
+    restartRequired: true,
+    note: '恢复完成。请重启 NutBot，让恢复的数据生效。',
+  };
+}
+
+function backupSettings({ core }) {  assertInitialized(core);
   return { ok: true, settings: core.backups.settings(), backups: core.backups.list() };
 }
 

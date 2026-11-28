@@ -11,6 +11,16 @@ const STATUS_LABEL = {
   rejected: '已拦截',
 };
 const TERMINAL = ['succeeded', 'failed', 'canceled', 'timeout', 'rejected'];
+const SCHEDULE_STATUS = {
+  ran: '已触发',
+  queued: '已排队',
+  running: '执行中',
+  succeeded: '成功',
+  failed: '失败',
+  timeout: '超时',
+  rejected: '已拦截',
+  canceled: '已取消',
+};
 const ROUTES = [
   ['assistant', '对话'],
   ['channels', '渠道'],
@@ -2238,6 +2248,22 @@ function pendingActionNode(task) {
       h('div', { class: 'pending-action-foot' },
         h('button', {
           class: 'ghost sm',
+          onclick: async (event) => {
+            const button = event.currentTarget;
+            button.disabled = true;
+            try {
+              await api('/api/sessions/update', { method: 'POST', body: { sid: task.id, action: 'ignore' } });
+              state.chat.pendingOpenId = '';
+              toast(`已忽略《${task.title || '任务'}》的这条待决策`);
+              await refreshSessions();
+            } catch (err) {
+              toast(err.message, true);
+              button.disabled = false;
+            }
+          },
+        }, '忽略'),
+        h('button', {
+          class: 'ghost sm',
           onclick: () => {
             state.chat.pendingOpenId = '';
             renderPendingActions(true);
@@ -2259,7 +2285,7 @@ async function openSessionPickerAsync() {
   if (!state.chat.loaded || !state.chat.sessions.tasks.length) {
     await refreshSessions().catch(() => {});
   }
-  const all = [state.chat.sessions.main, ...(state.chat.sessions.tasks || [])].filter(Boolean);
+  const all = [state.chat.sessions.main, ...(state.chat.sessions.tasks || []).filter((task) => !task.archived)].filter(Boolean);
   const currentId = state.chat.sessionId;
   let query = '';
   const list = h('div', { class: 'session-picker-list' });
@@ -2325,6 +2351,7 @@ async function openSessionPickerAsync() {
       h('h3', {}, '所有会话'),
       h('span', { class: 'muted' }, `${all.length} 个`),
       h('span', { class: 'spacer' }),
+      h('button', { class: 'ghost sm', onclick: () => { closeModal(); openSessionManager(); } }, '管理'),
       h('button', { class: 'ghost sm', onclick: closeModal }, '关闭'),
     ),
     h('div', { class: 'session-picker-search' },
@@ -2337,11 +2364,69 @@ async function openSessionPickerAsync() {
   setTimeout(() => search.focus(), 30);
 }
 
+/** 全局搜索：会话 + 记忆。 */
+function openGlobalSearch() {
+  let query = '';
+  const results = h('div', { class: 'global-search-results' });
+  const input = h('input', { placeholder: '搜索会话、任务、记忆…' });
+  const run = debounce(async () => {
+    const term = query.trim();
+    if (!term) {
+      results.replaceChildren(h('div', { class: 'muted small' }, '输入关键词开始搜索'));
+      return;
+    }
+    const needle = term.toLowerCase();
+    const sessions = [state.chat.sessions.main, ...(state.chat.sessions.tasks || [])]
+      .filter(Boolean)
+      .filter((session) => !session.archived)
+      .filter((session) => `${session.title || ''} ${session.lastLine || ''} ${session.objective || ''}`.toLowerCase().includes(needle))
+      .slice(0, 8);
+    const memory = await api(`/api/memory?q=${encodeURIComponent(term)}&limit=8`)
+      .then((data) => data.items || [])
+      .catch(() => []);
+    const nodes = [];
+    if (sessions.length) {
+      nodes.push(h('div', { class: 'global-search-group' }, '会话'));
+      const rows = sessions.map((session) => h('button', {
+        class: 'global-search-item',
+        onclick: () => { closeModal(); void switchSession(session.id); },
+      },
+      h('span', { class: `dot ${(SESSION_STATUS[session.status] || ['', 'idle'])[1]}` }),
+      h('span', { class: 'global-search-name' }, session.title || '未命名任务'),
+      h('span', { class: 'global-search-meta' }, session.lastLine || session.objective || '')));
+      nodes.push(...rows);
+    }
+    if (memory.length) {
+      nodes.push(h('div', { class: 'global-search-group' }, '记忆'));
+      const rows = memory.map((item) => h('button', {
+        class: 'global-search-item',
+        onclick: () => {
+          closeModal();
+          state.memoryQuery = term;
+          location.hash = '#memory';
+        },
+      },
+      h('span', { class: 'global-search-name' }, item.key),
+      h('span', { class: 'global-search-meta' }, String(item.value?.text || item.value || '').slice(0, 80))));
+      nodes.push(...rows);
+    }
+    results.replaceChildren(...(nodes.length ? nodes : [h('div', { class: 'muted small' }, '没有找到匹配内容')]));
+  }, 260);
+  input.addEventListener('input', () => { query = input.value; run(); });
+  run();
+  openModal(h('div', { class: 'global-search' },
+    h('div', { class: 'modal-head' }, h('h3', {}, '搜索'), h('span', { class: 'spacer' }), h('button', { class: 'ghost sm', onclick: closeModal }, '关闭')),
+    h('div', { class: 'modal-body' }, input, results),
+  ), { className: 'global-search-modal' });
+  setTimeout(() => input.focus(), 30);
+}
+
 /** 会话管理弹窗：搜索、批量归档/删除、归档区还原。 */
 function openSessionManager() {
   const tasks = state.chat.sessions.tasks;
   let query = '';
   let showArchived = false;
+  let statusFilter = 'all';
   const selected = new Set();
   const list = h('div', { class: 'session-manager-list' });
   const search = h('input', {
@@ -2350,6 +2435,20 @@ function openSessionManager() {
     oninput: (event) => { query = event.target.value.trim().toLowerCase(); renderList(); },
   });
   const footer = h('div', { class: 'session-manager-foot' });
+  const statusFilters = [
+    ['all', '全部', () => true],
+    ['running', '进行中', (task) => ['running', 'idle'].includes(task.status)],
+    ['pending', '待处理', (task) => ['waiting', 'blocked'].includes(task.status)],
+    ['review', '待验收', (task) => task.status === 'review'],
+    ['done', '已结束', (task) => ['done', 'cancelled'].includes(task.status)],
+  ];
+  const filterBar = h('div', { class: 'session-manager-filters' });
+  const renderFilters = () => {
+    filterBar.replaceChildren(...statusFilters.map(([value, label, match]) => h('button', {
+      class: `chip-filter${statusFilter === value ? ' active' : ''}`,
+      onclick: () => { statusFilter = value; renderFilters(); renderList(); },
+    }, label, h('span', { class: 'chip-filter-count' }, String(tasks.filter((task) => !task.archived && match(task)).length)))));
+  };
   const confirmDelete = (count, onYes) => {
     void confirmDialog({
       title: '彻底删除会话',
@@ -2376,11 +2475,14 @@ function openSessionManager() {
 
   const filtered = () => tasks.filter((task) => {
     if (Boolean(task.archived) !== showArchived) return false;
+    const match = statusFilters.find(([value]) => value === statusFilter)?.[2] || (() => true);
+    if (!match(task)) return false;
     if (!query) return true;
     return `${task.title} ${task.lastLine} ${task.objective}`.toLowerCase().includes(query);
   });
 
   function renderList() {
+    renderFilters();
     const items = filtered();
     if (!items.length) {
       list.replaceChildren(h('div', { class: 'session-manager-empty' }, showArchived ? '归档里是空的' : '还没有任务'));
@@ -2471,6 +2573,19 @@ function openSessionManager() {
         },
       }, '批量删除'));
     }
+    if (!showArchived) {
+      const finished = tasks.filter((task) => !task.archived && ['done', 'cancelled'].includes(task.status));
+      if (finished.length) {
+        parts.push(h('button', {
+          class: 'ghost sm',
+          onclick: (event) => {
+            event.preventDefault();
+            act('archive', finished.map((task) => task.id), `已归档 ${finished.length} 个已结束任务`);
+            selected.clear();
+          },
+        }, `归档已结束 ${finished.length}`));
+      }
+    }
     footer.replaceChildren(...parts);
   }
 
@@ -2510,6 +2625,7 @@ function openSessionManager() {
     h('div', { class: 'modal-body' },
       h('div', { class: 'session-manager-top' }, search),
       tabsRow,
+      filterBar,
       list,
     ),
     h('div', { class: 'modal-foot' },
@@ -2663,22 +2779,101 @@ async function cancelTask(sid) {
   }
 }
 
+/** 目录选择：只列文件夹，避免用户手打路径。 */
+function openDirPicker(startPath, onPick) {
+  // 桌面版直接调系统目录选择框，不覆盖当前任务弹窗。
+  if (window.n0tsDesktop?.selectFolder) {
+    Promise.resolve(window.n0tsDesktop.selectFolder(startPath || ''))
+      .then((picked) => { if (picked) onPick(picked); })
+      .catch((err) => toast(err.message, true));
+    return;
+  }
+  let current = String(startPath || '').trim();
+  const pathLabel = h('div', { class: 'mono small dir-picker-path' }, current || '默认工作区');
+  const list = h('div', { class: 'dir-picker-list' });
+  const load = async (path) => {
+    try {
+      const data = await api(`/api/fs/dirs?path=${encodeURIComponent(path || '')}`);
+      current = data.path;
+      pathLabel.textContent = current;
+      const nodes = [];
+      if (data.parent) {
+        nodes.push(h('button', { class: 'dir-picker-row', onclick: () => load(data.parent) }, '⬆ 上一级'));
+      }
+      nodes.push(...(data.dirs || []).map((dir) => h('button', {
+        class: 'dir-picker-row',
+        onclick: () => load(dir.path),
+      }, `📁 ${dir.name}`)));
+      if (!data.dirs?.length) nodes.push(h('div', { class: 'muted small', style: 'padding:8px' }, '这个目录下没有子文件夹'));
+      list.replaceChildren(...nodes);
+    } catch (err) {
+      toast(err.message, true);
+    }
+  };
+  openModal(h('div', { class: 'dir-picker' },
+    h('div', { class: 'modal-head' }, h('h3', {}, '选择工作目录')),
+    h('div', { class: 'modal-body' },
+      pathLabel,
+      list,
+    ),
+    h('div', { class: 'modal-foot' },
+      h('button', { class: 'ghost', onclick: closeModal }, '取消'),
+      h('button', { class: 'primary', onclick: () => { onPick(current); closeModal(); } }, '选择这个目录'),
+    ),
+  ), { className: 'dir-picker-modal' });
+  void load(current);
+}
+
 /** 手动开一个任务（也可以直接跟助理说，让它开）。 */
-function openTaskDialog() {
+function openTaskDialog(prefill = {}) {
   const title = h('input', { placeholder: '写发布说明' });
   const objective = h('textarea', { rows: '3', placeholder: '要做到什么，写清楚' });
   const acceptance = h('input', { placeholder: '怎么算做完（可选）' });
   const workdir = h('input', { placeholder: '工作目录（可选）' });
+  title.value = prefill.title || '';
+  objective.value = prefill.objective || '';
+  acceptance.value = prefill.acceptance || '';
+  workdir.value = prefill.workdir || '';
+  const engine = h('select', {},
+    h('option', { value: '' }, '自动选择（推荐）'),
+    h('option', { value: 'builtin' }, '内置执行器'),
+    h('option', { value: 'opencode' }, 'OpenCode（未安装时自动回退）'),
+  );
+  engine.value = prefill.engine || '';
+  const templates = [
+    { label: '修 bug', title: '修复 bug', objective: '定位并修复这个 bug，先复现，再做最小修改，改完运行相关测试。', acceptance: '1) 问题能复现并已修复；2) 相关测试通过；3) 只改必要文件。' },
+    { label: '写功能', title: '实现功能', objective: '实现这个功能，保持现有代码风格，补上必要的测试和错误处理。', acceptance: '1) 功能可用；2) 测试通过；3) 没有无关改动。' },
+    { label: '做调研', title: '调研', objective: '调研这个主题，给出结论、依据和可执行建议，不确定的地方要标明。', acceptance: '1) 结论明确；2) 有来源/证据；3) 给出下一步建议。' },
+    { label: '整理文件', title: '整理文件', objective: '整理指定目录下的文件，归类、去重、命名规范，不动无关内容。', acceptance: '1) 目录结构清晰；2) 无文件丢失；3) 给出整理前后的变化。' },
+  ];
+  const templateRow = h('div', { class: 'task-templates' },
+    h('span', { class: 'muted small' }, '模板'),
+    ...templates.map((item) => h('button', {
+      class: 'chip-filter',
+      onclick: () => {
+        title.value = item.title;
+        objective.value = item.objective;
+        acceptance.value = item.acceptance;
+      },
+    }, item.label)),
+  );
   const submit = async () => {
     try {
       const data = await api('/api/sessions', {
         method: 'POST',
-        body: { title: title.value, objective: objective.value, acceptance: acceptance.value, workdir: workdir.value },
+        body: {
+          title: title.value,
+          objective: objective.value,
+          acceptance: acceptance.value,
+          workdir: workdir.value,
+          worker: engine.value === 'opencode' ? 'opencode' : '',
+          autoApprove: state.chat.approvalMode === 'auto',
+        },
       });
       closeModal();
       await refreshSessions();
       await switchSession(data.session.id);
-      toast('任务已开好，正在跑');
+      toast(engine.value === 'opencode' ? '任务已开好，交给 OpenCode' : '任务已开好，正在跑');
     } catch (err) {
       toast(err.message, true);
     }
@@ -2686,10 +2881,26 @@ function openTaskDialog() {
   openModal(h('div', {},
     h('div', { class: 'modal-head' }, h('h3', {}, '开一个任务')),
     h('div', { class: 'modal-body' },
+      templateRow,
       h('div', { class: 'field' }, h('span', {}, '任务名'), title),
       h('div', { class: 'field' }, h('span', {}, '目标'), objective),
       h('div', { class: 'field' }, h('span', {}, '验收标准'), acceptance),
-      h('div', { class: 'field' }, h('span', {}, '工作目录'), workdir),
+      h('div', { class: 'field' }, h('span', {}, '执行引擎'), engine),
+      h('div', { class: 'field' }, h('span', {}, '工作目录'),
+        h('div', { class: 'row' },
+          workdir,
+          h('button', { class: 'ghost sm', onclick: () => openDirPicker(workdir.value, (picked) => {
+            const fromPicker = Boolean(document.querySelector('.dir-picker'));
+            if (fromPicker) {
+              closeModal();
+              openTaskDialog({ title: title.value, objective: objective.value, acceptance: acceptance.value, workdir: picked, engine: engine.value });
+            } else {
+              workdir.value = picked;
+            }
+          }) }, '浏览…'),
+        ),
+      ),
+      h('div', { class: 'hint-box' }, '留空会用默认工作区。任务在后台执行，完成后回到主会话验收。'),
     ),
     h('div', { class: 'modal-foot' },
       h('button', { class: 'ghost', onclick: closeModal }, '取消'),
@@ -3087,12 +3298,31 @@ function backupCard() {
       ),
       backups.length
         ? h('div', { class: 'muted small', style: 'display:grid;gap:4px' },
-            ...backups.slice(0, 10).map((item) => h('div', { class: 'mono small', style: 'word-break:break-all' },
-              `${fmtTime(item.at)} · ${item.name}`,
+            ...backups.slice(0, 10).map((item) => h('div', { class: 'row', style: 'gap:8px;align-items:center' },
+              h('span', { class: 'mono small', style: 'word-break:break-all;flex:1 1 auto' }, `${fmtTime(item.at)} · ${item.name}`),
+              h('button', {
+                class: 'ghost sm',
+                onclick: async () => {
+                  const ok = await confirmDialog({
+                    title: '从这个备份恢复',
+                    message: `恢复 ${fmtTime(item.at)} 的备份？`,
+                    detail: '当前数据会先改名为 .bak 保留，恢复后需要重启 NutBot 才会生效。',
+                    confirmText: '恢复并重启',
+                    danger: true,
+                  });
+                  if (!ok) return;
+                  try {
+                    const result = await api('/api/backup/restore', { method: 'POST', body: { path: item.path } });
+                    toast(result.note || '恢复完成，请重启 NutBot');
+                  } catch (err) {
+                    toast(err.message, true);
+                  }
+                },
+              }, '恢复'),
             )),
           )
         : h('div', { class: 'muted small' }, '还没有备份。'),
-      h('div', { class: 'hint-box' }, '备份包含身份密钥、记忆、任务、审计和附件，等同于密码，别放公开网盘。自动备份只在服务器或 peer 集群里一台指定设备上执行。'),
+      h('div', { class: 'hint-box' }, '备份包含身份密钥、记忆、任务、审计和附件，等同于密码，别放公开网盘。自动备份只在服务器或 peer 集群里一台指定设备上执行。恢复会覆盖当前数据，重启后生效。'),
     );
   }
 
@@ -3195,6 +3425,121 @@ function diagnoseCard() {
   };
 
   renderInto();
+  return box;
+}
+
+/* --------------------------------- 手机 --------------------------------- */
+
+function phoneCard() {
+  const box = h('div', { class: 'card', style: 'display:grid;gap:10px' }, h('div', { class: 'muted small' }, '正在读取手机状态…'));
+  const render = async () => {
+    try {
+      const data = await api('/api/phone/status');
+      const adb = data.adb || {};
+      const phones = data.phones || [];
+      const onlinePhones = phones.filter((phone) => phone.online);
+      const transport = adb.connected
+        ? `USB 调试 · ${String(adb.model || '').split('\n').pop() || adb.serial || '已连接'}`
+        : onlinePhones.length
+          ? `手机 App · ${onlinePhones.map((phone) => phone.name).join('、')}`
+          : '未连接';
+      box.replaceChildren(
+        h('div', { class: 'row' },
+          h('span', { class: `dot ${adb.connected || onlinePhones.length ? 'ok' : 'off'}` }),
+          h('strong', {}, transport),
+          h('span', { class: 'spacer' }),
+          h('button', { class: 'ghost sm', onclick: render }, '重新检测'),
+        ),
+        h('div', { class: 'muted small' },
+          adb.connected
+            ? '当前走 ADB：不需要装 App，但读界面比无障碍慢；手机 App 配对后会走无障碍，通常快一个量级。'
+            : onlinePhones.length
+              ? '当前走手机 App 的无障碍通道，速度通常比 ADB 快。'
+              : '插 USB 并打开调试，或在手机上用 NutBot App 配对。'),
+        adb.connected && onlinePhones.length
+          ? h('div', { class: 'muted small' }, `同时检测到 App：${onlinePhones.map((phone) => phone.name).join('、')}；实际会优先走已配对通道。`)
+          : null,
+      );
+    } catch (err) {
+      box.replaceChildren(h('div', { class: 'muted small' }, `读取失败：${err.message}`));
+    }
+  };
+  void render();
+  return box;
+}
+
+/* -------------------------------- 审计 --------------------------------- */
+
+function auditCard() {
+  const box = h('div', { style: 'display:grid;gap:8px' }, h('div', { class: 'muted small' }, '正在读取…'));
+  const render = async () => {
+    try {
+      const data = await api('/api/audit?limit=50');
+      const entries = data.entries || [];
+      box.replaceChildren(
+        h('div', { class: 'row' },
+          h('span', { class: 'muted small' }, `最近 ${entries.length} 条操作`),
+          h('span', { class: 'spacer' }),
+          h('button', { class: 'ghost sm', onclick: render }, '刷新'),
+        ),
+        entries.length
+          ? h('div', { class: 'table-wrap' },
+              h('table', {},
+                h('thead', {}, h('tr', {}, h('th', {}, '时间'), h('th', {}, '动作'), h('th', {}, '对象'))),
+                h('tbody', {}, ...entries.map((entry) => h('tr', {},
+                  h('td', { class: 'muted small' }, fmtTime(entry.at || entry.time || '')),
+                  h('td', {}, entry.action || entry.type || ''),
+                  h('td', { class: 'muted small mono' }, String(entry.target || entry.detail?.target || '').slice(0, 80)),
+                ))),
+              ),
+            )
+          : h('div', { class: 'muted small' }, '还没有审计记录。'),
+      );
+    } catch (err) {
+      box.replaceChildren(h('div', { class: 'muted small' }, `读取失败：${err.message}`));
+    }
+  };
+  void render();
+  return h('details', { class: 'card', style: 'display:grid;gap:10px' },
+    h('summary', { style: 'cursor:pointer;font-weight:600' }, '审计日志（最近 50 条）'),
+    box,
+  );
+}
+
+/* -------------------------------- 用量 --------------------------------- */
+
+function usageCard() {
+  const box = h('div', { class: 'card', style: 'display:grid;gap:10px' }, h('div', { class: 'muted small' }, '正在汇总…'));
+  const render = async () => {
+    try {
+      const data = await api('/api/usage');
+      const total = Number(data.input || 0) + Number(data.output || 0);
+      box.replaceChildren(
+        h('div', { class: 'row' },
+          h('div', {},
+            h('div', { class: 'muted small' }, '本机累计 tokens'),
+            h('div', { style: 'font-size:18px;font-weight:650' }, total.toLocaleString('zh-CN')),
+          ),
+          h('span', { class: 'spacer' }),
+          h('button', { class: 'ghost sm', onclick: render }, '刷新'),
+        ),
+        h('div', { class: 'muted small' }, `输入 ${Number(data.input || 0).toLocaleString('zh-CN')} · 输出 ${Number(data.output || 0).toLocaleString('zh-CN')} · ${data.messages || 0} 条带用量消息`),
+        data.models?.length
+          ? h('div', { class: 'muted small', style: 'display:grid;gap:3px' },
+              ...data.models.map((item) => h('div', { class: 'row' },
+                h('span', { class: 'mono small' }, item.model),
+                h('span', { class: 'spacer' }),
+                h('span', { class: 'muted small' }, `${(Number(item.input || 0) + Number(item.output || 0)).toLocaleString('zh-CN')} tokens`),
+              )),
+            )
+          : null,
+        h('div', { class: 'muted small' }, '只统计 NutBot 保存的消息用量，不包含供应商后台的隐藏费用。'),
+      );
+    } catch (err) {
+      box.replaceChildren(h('div', { class: 'muted small' }, `读取失败：${err.message}`));
+    }
+  };
+  void render();
   return box;
 }
 
@@ -3699,6 +4044,7 @@ const views = {
         ),
         h('span', { id: 'current-session-tag', class: 'task-tag hidden' }),
         h('span', { class: 'spacer' }),
+        h('button', { class: 'tab-add', title: '全局搜索', onclick: () => openGlobalSearch() }, '⌕'),
         h('button', { class: 'tab-add', title: '开一个任务', onclick: () => openTaskDialog() }, '＋'),
       ),
       h('div', { id: 'thread-head', class: 'thread-head hidden' }),
@@ -3912,7 +4258,20 @@ const views = {
           return;
         }
         const scanBox = h('div', { class: 'channel-scan' });
-        setPanel(head, scanBox, manual, hint);
+        const prep = h('div', { class: 'hint-box' },
+          item.id === 'qq'
+            ? '扫码前准备：用有机器人管理权限的 QQ 扫码；确认后会自动拿到 AppID / Secret 并接入。'
+            : '扫码前准备：用飞书管理员账号扫码；确认后会自动创建应用并拿到 App ID / Secret。');
+        const refreshQr = h('div', { class: 'row' },
+          h('button', {
+            class: 'ghost sm',
+            onclick: () => {
+              scanBox.replaceChildren();
+              beginChannelScan(item.id, scanBox);
+            },
+          }, '刷新二维码'),
+        );
+        setPanel(head, prep, scanBox, refreshQr, manual, hint);
         // 等节点挂到 DOM 再发起（首次渲染时 panel 还是游离的）
         setTimeout(() => beginChannelScan(item.id, scanBox), 50);
         return;
@@ -4045,8 +4404,10 @@ const views = {
             },
           }, '切换为局域网模式'),
         ),
+        h('div', { class: 'hint-box', style: 'margin:0 0 10px' },
+          '主机模式：这台电脑保存共享数据、网页版和任务。联网模式：连接到另一台主机，共用同一个助理。普通使用选主机模式即可。'),
         h('div', { class: 'card', style: 'display:grid;gap:8px' },
-          h('strong', {}, '服务器模式'),
+          h('strong', {}, '主机模式（原「服务器模式」）'),
           h('div', { class: 'muted small' }, '这台设备负责保存共享状态、网页版和跨设备任务。下面是当前接入的设备。'),
           h('div', { class: 'mono small' }, state.bootstrap?.endpoint || ''),
         ),
@@ -4218,6 +4579,31 @@ const views = {
     const visibleItems = data.items.filter((item) => state.memoryQuery || /^(profile|fact|journal)\//.test(item.key));
     const memoryLabel = (key) => key.startsWith('profile/') ? '关于你' : key.startsWith('fact/') ? '事实' : key.startsWith('journal/') ? '记录' : '记忆';
     const sourceLabel = (item) => (item.value && item.value.source === 'manual' ? '手动添加' : item.deviceId === selfId ? '本机对话' : '对话');
+    const editItem = (item) => {
+      const text = h('textarea', { rows: '4' });
+      text.value = memoryEntryText(item.value);
+      const save = async (button) => {
+        button.disabled = true;
+        try {
+          await api('/api/memory', { method: 'POST', body: { key: item.key, value: text.value.trim(), tags: ['manual-edit'] } });
+          closeModal();
+          toast('记忆已更新');
+          render({ silent: true });
+        } catch (err) {
+          toast(err.message, true);
+          button.disabled = false;
+        }
+      };
+      openModal(h('div', {},
+        h('div', { class: 'modal-head' }, h('h3', {}, '编辑记忆'), h('span', { class: 'muted small mono' }, item.key)),
+        h('div', { class: 'modal-body' }, h('div', { class: 'field' }, h('span', {}, '内容'), text)),
+        h('div', { class: 'modal-foot' },
+          h('button', { class: 'ghost', onclick: closeModal }, '取消'),
+          h('button', { class: 'primary', onclick: (event) => save(event.currentTarget) }, '保存'),
+        ),
+      ));
+      text.focus();
+    };
 
     return h(
       'div',
@@ -4336,21 +4722,27 @@ const views = {
                       h('td', {}, truncate(item.type === 'list' ? (item.items || []).map((entry) => entry.text).join(' | ') : memoryEntryText(item.value), 90)),
                       h('td', { class: 'muted small' }, sourceLabel(item)),
                       h('td', { class: 'muted small' }, fmtTime(item.updatedAt)),
-                      h('td', {}, h('button', {
-                        class: 'sm danger',
-                        onclick: async () => {
-                          const ok = await confirmDialog({
-                            title: '忘记这条记忆',
-                            message: '删掉这条记忆？',
-                            detail: '所有设备都会同步删除。',
-                            confirmText: '删除',
-                            danger: true,
-                          });
-                          if (!ok) return;
-                          await api(`/api/memory?key=${encodeURIComponent(item.key)}`, { method: 'DELETE' });
-                          render({ silent: true });
-                        },
-                      }, '删除')),
+                      h('td', {},
+                        item.type === 'list' ? null : h('button', {
+                          class: 'sm ghost',
+                          onclick: () => editItem(item),
+                        }, '编辑'),
+                        h('button', {
+                          class: 'sm danger',
+                          onclick: async () => {
+                            const ok = await confirmDialog({
+                              title: '忘记这条记忆',
+                              message: '删掉这条记忆？',
+                              detail: '所有设备都会同步删除。',
+                              confirmText: '删除',
+                              danger: true,
+                            });
+                            if (!ok) return;
+                            await api(`/api/memory?key=${encodeURIComponent(item.key)}`, { method: 'DELETE' });
+                            render({ silent: true });
+                          },
+                        }, '删除'),
+                      ),
                     ),
                   ),
                 ),
@@ -4358,7 +4750,7 @@ const views = {
             )
           : h('div', { class: 'empty' }, h('span', { class: 'big' }, '◍'), state.memoryQuery ? '没有匹配的记忆' : '还没有记忆。让助手记住点什么，它会在所有设备上生效。'),
       ),
-      h('p', { class: 'muted small', style: 'margin-top:12px' }, `所有设备同步 · 共 ${data.stats.keys} 条 · 约 ${formatBytes(data.stats.approxBytes)}`),
+      h('p', { class: 'muted small', style: 'margin-top:12px' }, `所有设备同步 · 记忆事实 ${visibleItems.length} 条 · 内部状态 ${data.stats.keys} 个 · 约 ${formatBytes(data.stats.approxBytes)}`),
     );
   },
 
@@ -4370,7 +4762,31 @@ const views = {
       : '还没有选择模型';
 
     const search = debounce(() => render({ silent: true }), 280);
-    const list = catalog.providers.slice(0, 40);
+    const favorites = (() => {
+      try {
+        const saved = JSON.parse(localStorage.getItem('n0ts.modelFavorites') || '[]');
+        return Array.isArray(saved) ? saved.map(String) : [];
+      } catch {
+        return [];
+      }
+    })();
+    const onlyConfigured = localStorage.getItem('n0ts.modelConfiguredOnly') === '1';
+    const providers = catalog.providers
+      .filter((provider) => !onlyConfigured || provider.configured)
+      .sort((left, right) => Number(favorites.includes(right.id)) - Number(favorites.includes(left.id)));
+    const list = providers.slice(0, 60);
+    const toggleFavorite = (id) => {
+      const index = favorites.indexOf(id);
+      if (index >= 0) favorites.splice(index, 1);
+      else favorites.unshift(id);
+      localStorage.setItem('n0ts.modelFavorites', JSON.stringify(favorites.slice(0, 50)));
+      render({ silent: true });
+    };
+    const toggleConfigured = () => {
+      const next = localStorage.getItem('n0ts.modelConfiguredOnly') !== '1';
+      localStorage.setItem('n0ts.modelConfiguredOnly', next ? '1' : '0');
+      render({ silent: true });
+    };
 
     return h(
       'div',
@@ -4406,6 +4822,10 @@ const views = {
           },
         }),
         h('span', { class: 'muted small' }, `${catalog.total ?? list.length} 个供应商 · 目录 ${catalog.updatedAt ? catalog.updatedAt.slice(0, 10) : ''}`),
+        h('button', {
+          class: `ghost sm${onlyConfigured ? ' active' : ''}`,
+          onclick: toggleConfigured,
+        }, onlyConfigured ? '只看已配置' : '显示全部'),
       ),
       h(
         'div',
@@ -4422,6 +4842,14 @@ const views = {
                 h('div', { class: 'provider-meta' },
                   provider.configured ? h('span', { class: 'badge succeeded' }, '已配置') : null,
                   provider.hasKey ? h('span', { class: 'chip' }, provider.keyHint) : null,
+                  h('button', {
+                    class: `ghost sm${favorites.includes(provider.id) ? ' active' : ''}`,
+                    title: favorites.includes(provider.id) ? '取消收藏' : '收藏',
+                    onclick: (event) => {
+                      event.stopPropagation();
+                      toggleFavorite(provider.id);
+                    },
+                  }, favorites.includes(provider.id) ? '★' : '☆'),
                   h('span', { class: 'muted' }, '›'),
                 ),
               ),
@@ -4458,7 +4886,7 @@ const views = {
                   h('td', {}, schedule.human || schedule.cron),
                   h('td', { class: 'small' }, deviceName(schedule.deviceId)),
                   h('td', { class: 'muted small' }, fmtTime(schedule.nextRunAt)),
-                  h('td', {}, schedule.lastStatus ? badge(schedule.lastStatus) : h('span', { class: 'muted small' }, '—')),
+                  h('td', { title: schedule.lastTaskId ? `任务 ${schedule.lastTaskId}` : '' }, schedule.lastStatus ? badge(SCHEDULE_STATUS[schedule.lastStatus] || schedule.lastStatus) : h('span', { class: 'muted small' }, '—')),
                   h('td', {}, h('div', { class: 'row' },
                     h('button', { class: 'sm', onclick: async () => { await api(`/api/schedules/${schedule.id}/run`, { method: 'POST' }); toast('已触发'); render({ silent: true }); } }, '运行'),
                     h('button', { class: 'sm ghost', onclick: async () => { await api(`/api/schedules/${schedule.id}`, { method: 'PATCH', body: { enabled: !schedule.enabled } }); render({ silent: true }); } }, schedule.enabled ? '停用' : '启用'),
@@ -4863,8 +5291,8 @@ const views = {
         h('label', { class: 'row', style: 'gap:10px' },
           globalAutoApprove,
           h('div', {},
-            h('div', {}, '完全权限（所有设备）'),
-            h('div', { class: 'muted small' }, '开启后任务不再逐步问权限；删除、git reset 等危险命令仍会被策略拦截。'),
+            h('div', {}, '完全权限（所有设备的默认）'),
+            h('div', { class: 'muted small' }, '聊天输入框里的「完全权限」只对当前一轮生效；这里是所有设备、所有任务的默认值。删除、git reset 等危险命令仍会被策略拦截。'),
           ),
         ),
         h('div', { class: 'row', style: 'justify-content:flex-end' },
@@ -4994,6 +5422,55 @@ const views = {
         return makeCard(config.opencode || {});
       })(),
 
+      h('div', { class: 'section-title' }, h('h2', {}, '主动聊天')),
+      (() => {
+        const proactive = config.proactive || {};
+        const enabled = switchInput({ checked: proactive.enabled !== false });
+        const start = h('input', { type: 'time', value: proactive.quietHours?.start || '23:00' });
+        const end = h('input', { type: 'time', value: proactive.quietHours?.end || '08:00' });
+        const maxPerDay = h('input', { type: 'number', min: '1', max: '24', value: String(proactive.maxPerDay || 4) });
+        const interval = h('input', { type: 'number', min: '15', max: '1440', value: String(proactive.minIntervalMin || 90) });
+        const save = async (event) => {
+          const button = event.currentTarget;
+          button.disabled = true;
+          try {
+            await api('/api/config', {
+              method: 'PUT',
+              body: {
+                proactive: {
+                  enabled: enabled.checked,
+                  quietHours: { start: start.value, end: end.value },
+                  maxPerDay: Number(maxPerDay.value),
+                  minIntervalMin: Number(interval.value),
+                },
+              },
+            });
+            toast('主动聊天设置已保存');
+          } catch (err) {
+            toast(err.message, true);
+          } finally {
+            button.disabled = false;
+          }
+        };
+        return h('div', { class: 'card', style: 'display:grid;gap:10px' },
+          h('div', { class: 'row', style: 'gap:10px;flex-wrap:wrap' },
+            h('label', { class: 'row small', style: 'gap:8px' }, enabled, h('span', {}, '允许主动找你')),
+            h('span', { class: 'muted small' }, '免打扰'),
+            start,
+            h('span', { class: 'muted small' }, '到'),
+            end,
+          ),
+          h('div', { class: 'row', style: 'gap:10px;flex-wrap:wrap' },
+            h('span', { class: 'muted small' }, '每天最多'), maxPerDay,
+            h('span', { class: 'muted small' }, '次 · 最小间隔'), interval,
+            h('span', { class: 'muted small' }, '分钟'),
+            h('span', { class: 'spacer' }),
+            h('button', { class: 'primary sm', onclick: save }, '保存'),
+          ),
+          h('div', { class: 'hint-box' }, '免打扰时段里即使定时任务触发也不会发消息；只在服务器或集群里一台设备上执行。'),
+        );
+      })(),
+
       h('div', { class: 'section-title' }, h('h2', {}, '语音')),
       h('div', { class: 'card', style: 'display:grid;gap:12px' },
         h('div', { class: 'row', style: 'gap:10px' },
@@ -5094,6 +5571,15 @@ const views = {
 
       h('div', { class: 'section-title' }, h('h2', {}, '诊断')),
       diagnoseCard(),
+
+      h('div', { class: 'section-title' }, h('h2', {}, '手机连接')),
+      phoneCard(),
+
+      h('div', { class: 'section-title' }, h('h2', {}, '安全审计')),
+      auditCard(),
+
+      h('div', { class: 'section-title' }, h('h2', {}, '用量')),
+      usageCard(),
 
       h('div', { class: 'section-title' }, h('h2', {}, '软件更新')),
       updateCard(),

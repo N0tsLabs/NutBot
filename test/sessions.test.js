@@ -490,6 +490,24 @@ test('会话：OpenCode 不可用时 spawn_task 自动降级到内置执行器',
   assert.equal(readSession(core, result.task.id).worker, '');
 });
 
+test('会话：待决策超过 24 小时自动转为可继续', () => {
+  const core = stubCore();
+  const task = core.sessions.createTask({ title: '过期决策', objective: 'x', start: false });
+  updateSession(core, task.id, {
+    status: 'waiting',
+    decision: {
+      question: '端口用哪个？',
+      at: new Date(Date.now() - 25 * 60 * 60 * 1000).toISOString(),
+    },
+  });
+  const expired = core.sessions.expireDecisions();
+  assert.equal(expired, 1);
+  const done = readSession(core, task.id);
+  assert.equal(done.status, 'blocked');
+  assert.equal(done.decision, undefined);
+  assert.match(done.lastLine, /过期/);
+});
+
 test('会话工具：spawn / list / read / message', async () => {
   const core = stubCore();
   const mainTools = core.sessions.main.tools;

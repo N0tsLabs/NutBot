@@ -702,7 +702,7 @@ export class HarnessCore {  /**
       logger: this.logger,
       audit: this.audit,
       events: this.events,
-      runProactive: () => this.proactive.tick({ force: true, ignoreIdle: true }),
+      runProactive: () => this.proactive.tick({ ignoreIdle: true }),
     });
 
     // 自己的地址写进名册：服务器用 publicUrl，客户端用局域网地址。
