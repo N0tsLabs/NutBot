@@ -11,6 +11,24 @@ const STATUS_LABEL = {
   rejected: '已拦截',
 };
 const TERMINAL = ['succeeded', 'failed', 'canceled', 'timeout', 'rejected'];
+const MODE_LABELS = {
+  server: '主机模式',
+  client: '联网模式',
+  peer: '独立模式',
+  local: '独立模式',
+};
+function modeLabel(mode) {
+  return MODE_LABELS[String(mode || '')] || '独立模式';
+}
+const PLATFORM_LABELS = {
+  win32: 'Windows',
+  darwin: 'macOS',
+  android: 'Android',
+  linux: 'Linux',
+};
+function platformLabel(platform) {
+  return PLATFORM_LABELS[String(platform || '').toLowerCase()] || String(platform || '未知');
+}
 const SCHEDULE_STATUS = {
   ran: '已触发',
   queued: '已排队',
@@ -3390,7 +3408,7 @@ function mobileCard() {
   const link = mode === 'client' ? endpoint : (state.token ? `${endpoint}/#t=${state.token}` : endpoint);
   return h('div', { class: 'card', style: 'display:grid;gap:10px' },
     h('div', { class: 'row' },
-      h('span', { class: 'chip' }, mode === 'server' ? '服务器模式' : mode === 'client' ? '已联机' : '局域网模式'),
+      h('span', { class: 'chip' }, modeLabel(mode)),
       h('span', { class: 'muted small' }, '网页版地址'),
     ),
     h('div', { class: 'mono small', style: 'word-break:break-all;user-select:all' }, endpoint),
@@ -3405,8 +3423,8 @@ function mobileCard() {
       h('a', { class: 'ghost sm', href: endpoint, target: '_blank', rel: 'noreferrer', style: 'text-decoration:none' }, '打开网页'),
     ),
     h('div', { class: 'hint-box' }, mode === 'client'
-      ? '这是你加入的集群地址；网页版由它提供，同一网络或已部署的服务器都能打开。'
-      : '同一局域网里的手机/电脑可以直接打开这个地址；链接里含访问令牌，等于密码，别发群。'),
+      ? '这是你连接的主机地址，网页版由它提供。'
+      : '同一网络可直接打开；链接含登录令牌，请勿外发。'),
   );
 }
 
@@ -3900,7 +3918,7 @@ function openDetachDialog() {
     }
   };
   openModal(h('div', {},
-    h('div', { class: 'modal-head' }, h('h3', {}, '切换为局域网匹配')),
+    h('div', { class: 'modal-head' }, h('h3', {}, '切换为独立模式')),
     h('div', { class: 'modal-body' },
       h('div', { class: 'hint-box' }, '本机会保留现有记忆、会话和配置。重启后不再连服务器；同一局域网的设备会自动发现并直接连接，不需要密码。'),
       h('div', { class: 'field' }, h('span', {}, '加入密码（可选）'), password),
@@ -4401,13 +4419,13 @@ const views = {
         h('span', { class: `dot ${device.self ? 'self' : device.online ? 'on' : 'off'}` }),
         h('strong', {}, device.name),
         device.self ? h('span', { class: 'chip' }, '本机') : null,
-        device.role === 'server' ? h('span', { class: 'chip' }, '服务器') : null,
-        h('span', { class: `chip ${device.online ? 'done' : 'bad'}` }, device.self ? '运行中' : device.online ? '在线' : '离线'),
+        device.role === 'server' ? h('span', { class: 'chip' }, '主机') : null,
+        h('span', { class: `chip ${device.online ? 'done' : 'bad'}` }, device.self ? '在线' : device.online ? '在线' : '离线'),
       ),
       h(
         'div',
         { class: 'muted small', style: 'margin-top:8px;display:grid;gap:3px' },
-        h('span', {}, `${device.platform || 'unknown'}${device.role && device.role !== 'device' ? ` · ${device.role}` : ''}`),
+        h('span', {}, `${platformLabel(device.platform)}${device.role === 'server' ? ' · 主机' : ''}`),
         h('span', { class: 'mono' }, device.endpoint || '地址未知'),
         h('span', {}, device.self ? '这台设备' : `最后同步 ${fmtTime(device.lastSeen)}`),
         device.lastError ? h('span', { style: 'color:var(--red)' }, truncate(device.lastError, 48)) : null,
@@ -4447,46 +4465,73 @@ const views = {
     if (isServer) {
       return h('div', {},
         h('div', { class: 'section-title' }, h('h2', {}, '当前模式'), h('span', { class: 'spacer' }),
-          h('button', {
-            class: 'sm',
-            onclick: async () => {
-              const ok = await confirmDialog({
-                title: '切换为局域网模式',
-                message: '这台设备将从服务器模式切换成局域网主机。',
-                detail: '现有客户端会断开，需要重新用地址 + 密码加入。切换后重启应用生效。',
-                confirmText: '切换',
-                danger: true,
-              });
-              if (!ok) return;
-              try {
-                await api('/api/server/detach', { method: 'POST', body: {} });
-                toast('已切换，重启应用后生效');
-              } catch (err) {
-                toast(err.message, true);
-              }
-            },
-          }, '切换为局域网模式'),
-        ),
-        h('div', { class: 'hint-box', style: 'margin:0 0 10px' },
-          '主机模式：这台电脑保存共享数据、网页版和任务。联网模式：连接到另一台主机，共用同一个助理。普通使用选主机模式即可。'),
-        h('div', { class: 'card', style: 'display:grid;gap:8px' },
-          h('strong', {}, '主机模式（原「服务器模式」）'),
-          h('div', { class: 'muted small' }, '这台设备负责保存共享状态、网页版和跨设备任务。下面是当前接入的设备。'),
+          h('span', { class: 'chip done' }, '主机模式')),
+        h('div', { class: 'card', style: 'display:grid;gap:10px' },
+          h('div', { class: 'row', style: 'gap:8px;flex-wrap:wrap' },
+            h('span', { class: 'dot on' }),
+            h('strong', {}, '这台电脑是主机'),
+            h('span', { class: 'spacer' }),
+            h('button', {
+              class: 'ghost sm',
+              onclick: () => copy(state.bootstrap?.endpoint || '').then((ok) => toast(ok ? '地址已复制' : '复制失败', !ok)),
+            }, '复制地址'),
+          ),
+          h('div', { class: 'muted small' }, '其他电脑和手机连接到这里，共用同一个助理。'),
           h('div', { class: 'mono small' }, state.bootstrap?.endpoint || ''),
+          h('div', { class: 'row', style: 'gap:8px;flex-wrap:wrap' },
+            h('button', { class: 'sm ghost', onclick: openJoinPassword }, '设置加入密码'),
+            h('button', {
+              class: 'sm ghost',
+              onclick: () => window.open((state.bootstrap?.endpoint || '').replace(/\/+$/, ''), '_blank'),
+            }, '打开网页版'),
+          ),
         ),
+        h('div', { class: 'muted small', style: 'margin:0 0 10px' },
+          '添加设备：在其他电脑或手机上打开 NutBot，选择「连接到已有主机」，填上面的地址和加入密码。'),
         h('div', { class: 'section-title' }, h('h2', {}, `设备列表（${state.devices.length}）`),
           h('span', { class: 'spacer' }),
-          h('span', { class: 'muted small' }, '地址由设备心跳自动更新')),
+          h('span', { class: 'muted small' }, '地址自动更新')),
         state.devices.length
           ? h('div', { class: 'grid cards' }, ...state.devices.map(deviceCard))
           : h('div', { class: 'card empty' }, '还没有设备接入'),
         h('div', { class: 'section-title' }, h('h2', {}, '浏览器访问')),
         mobileCard(),
+        h('details', { class: 'harness-advanced', style: 'margin-top:16px' },
+          h('summary', {}, '高级：切换为独立模式'),
+          h('div', { class: 'card', style: 'display:grid;gap:10px;margin-top:10px' },
+            h('div', { class: 'muted small' },
+              '切换后本机不再作为主机，现有设备会断开；重启后生效。'),
+            h('button', {
+              class: 'sm danger',
+              onclick: async () => {
+                const ok = await confirmDialog({
+                  title: '切换为独立模式',
+                  message: '这台电脑将不再作为主机。',
+                  detail: '现有客户端会断开，需要重新用地址 + 加入密码接入。切换后重启应用生效。',
+                  confirmText: '切换',
+                  danger: true,
+                });
+                if (!ok) return;
+                try {
+                  await api('/api/server/detach', { method: 'POST', body: {} });
+                  toast('已切换为独立模式，重启应用后生效');
+                } catch (err) {
+                  toast(err.message, true);
+                }
+              },
+            }, '切换为独立模式'),
+          ),
+        ),
       );
     }
     return h(
       'div',
       {},
+      h('div', { class: 'section-title' }, h('h2', {}, '当前模式'), h('span', { class: 'spacer' }),
+        h('span', { class: 'chip' }, modeLabel(state.bootstrap?.mode))),
+      h('div', { class: 'hint-box', style: 'margin:0 0 12px' }, state.bootstrap?.mode === 'client'
+        ? '已连接到主机，共用同一个助理。'
+        : '各设备各自保存，仅在同一网络内互相同步。'),
       h(
         'div',
         { class: 'toolbar' },
@@ -4559,7 +4604,7 @@ const views = {
                 h('div', { class: 'muted small', style: 'margin-top:4px' },
                   '不需要服务器：切换后保留本机数据，同一局域网的设备会自动发现并直接连接，不需要密码。'),
               ),
-              h('button', { class: 'sm', onclick: openDetachDialog }, '切换为局域网匹配'),
+              h('button', { class: 'sm', onclick: openDetachDialog }, '切换为独立模式'),
             ),
           )
         : null,
@@ -5680,7 +5725,7 @@ const views = {
           'dl',
           { class: 'kv' },
           h('dt', {}, '设备'), h('dd', {}, `${config.local.deviceName} · ${config.local.platform}`),
-          h('dt', {}, '模式'), h('dd', {}, config.local.mode === 'server' ? '服务器' : config.local.mode === 'client' ? '客户端（已连接服务器）' : '局域网直连'),
+          h('dt', {}, '模式'), h('dd', {}, modeLabel(config.local.mode)),
           h('dt', {}, '本机地址'), h('dd', { class: 'mono' }, config.local.endpoint),
           ...(config.local.server
             ? [h('dt', {}, '服务器'), h('dd', { class: 'mono' }, config.local.server.url || `端口 ${config.local.server.port}`)]
@@ -6727,8 +6772,8 @@ function modeStep() {
       ),
     ),
     h('div', { class: 'wizard-choice' },
-      choice('✦', '本机作为主机', '这台电脑作为局域网主机，设置加入密码；其它设备用地址 + 密码加入。', 'create'),
-      choice('⇄', '加入已有集群', '加入别人的服务器或局域网主机，自动发现或填地址。', 'join'),
+      choice('✦', '创建主机（这台电脑当后端）', '这台电脑保存共享数据、网页版和任务；其它设备用地址 + 加入密码连接。', 'create'),
+      choice('⇄', '连接到已有主机', '这台电脑只作为客户端，连接到别人的主机；自动发现或填地址。', 'join'),
     ),
     h('p', { class: 'muted small' }, '加入之后，人格、配置、记忆、技能、定时任务在每台电脑上都是同一份。'),
   );
