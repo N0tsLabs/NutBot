@@ -317,6 +317,7 @@ const state = {
   skills: [],
   tasksLoading: false,
   memoryQuery: '',
+  memoryTab: 'you',
   modelQuery: '',
   connectTab: 'devices',
   settingsTab: 'common',
@@ -4144,7 +4145,7 @@ const views = {
     const tabs = h('div', { class: 'tabs' },
       [['devices', '设备'], ['channels', '渠道']].map(([id, label]) => h('button', {
         class: tab === id ? 'active' : '',
-        onclick: () => { state.connectTab = id; render(); },
+        onclick: () => { state.connectTab = id; render().then(() => { const box = document.getElementById('view'); if (box) box.scrollTop = 0; }); },
       }, label)),
     );
     const body = tab === 'channels' ? await views.channels() : await views.devices();
@@ -4667,9 +4668,23 @@ const views = {
       text.focus();
     };
 
+    const memoryTab = state.memoryTab || 'you';
+    const onlyMem = (name, value) => (memoryTab === name ? value : null);
+    const memoryTabs = h('div', { class: 'tabs' },
+      [['you', '关于你'], ['assistant', '助理'], ['rules', '规矩'], ['facts', '事实与记录']].map(([id, label]) => h('button', {
+        class: memoryTab === id ? 'active' : '',
+        onclick: () => {
+        state.memoryTab = id;
+        render({ silent: true }).then(() => { const box = document.getElementById('view'); if (box) box.scrollTop = 0; });
+      },
+      }, label)),
+    );
+
     return h(
       'div',
       {},
+      memoryTabs,
+      onlyMem('assistant', [
       h('div', { class: 'section-title' }, h('h2', {}, '关于助理'), h('span', { class: 'spacer' }),
         h('span', { class: 'muted small' }, '名字、语气和边界都随记忆同步到所有设备')),
       h('div', { class: 'card identity-card' },
@@ -4683,6 +4698,8 @@ const views = {
           h('button', { class: 'primary', onclick: (event) => saveIdentity(event.currentTarget) }, '保存身份'),
         ),
       ),
+      ]),
+      onlyMem('you', [
       h('div', { class: 'section-title' }, h('h2', {}, '关于你'), h('span', { class: 'spacer' }),
         h('span', { class: 'muted small' }, missingCount ? `还差 ${missingCount} 项` : '已经比较了解你')),
       h('div', { class: 'card' },
@@ -4703,12 +4720,16 @@ const views = {
         ),
         h('div', { class: 'hint-box', style: 'margin-top:14px' }, '会在对话中自动更新：你说过的偏好、工作、城市等会被提取到这里；也可以点「补充」手动填。'),
       ),
+      ]),
+      onlyMem('rules', [
       h('div', { class: 'section-title' }, h('h2', {}, '它要记住的规矩')),
       h('div', { class: 'card memory-rules' },
         h('div', { class: 'muted small' }, '这些要求会一直生效，每轮对话都会带上；和「关于你」的资料是两回事。'),
         rulesBox,
         h('div', { class: 'row' }, h('button', { class: 'primary', onclick: (event) => saveRules(event.currentTarget) }, '保存')),
       ),
+      ]),
+      onlyMem('facts', [
       h('div', { class: 'section-title' }, h('h2', {}, '记忆与事实')),
       h('div', { class: 'card memory-remember' },
         h('div', { class: 'memory-remember-head' },
@@ -4813,6 +4834,7 @@ const views = {
           : h('div', { class: 'empty' }, h('span', { class: 'big' }, '◍'), state.memoryQuery ? '没有匹配的记忆' : '还没有记忆。让助手记住点什么，它会在所有设备上生效。'),
       ),
       h('p', { class: 'muted small', style: 'margin-top:12px' }, `所有设备同步 · 记忆事实 ${visibleItems.length} 条 · 内部状态 ${data.stats.keys} 个 · 约 ${formatBytes(data.stats.approxBytes)}`),
+      ]),
     );
   },
 
@@ -5342,7 +5364,10 @@ const views = {
     const settingsTabBar = h('div', { class: 'tabs settings-tabs' },
       ...settingsTabs.map(([id, label]) => h('button', {
         class: settingsTab === id ? 'active' : '',
-        onclick: () => { state.settingsTab = id; render({ silent: true }); },
+        onclick: () => {
+        state.settingsTab = id;
+        render({ silent: true }).then(() => { const box = document.getElementById('view'); if (box) box.scrollTop = 0; });
+      },
       }, label)),
     );
 
