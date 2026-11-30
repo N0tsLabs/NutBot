@@ -1920,7 +1920,7 @@ function updateChatChrome() {
   if (clear) clear.disabled = busy || !state.chat.messages.length;
   // 不在输入框旁堆提示文字；停止按钮本身已经表达状态。
   if (status) status.textContent = state.chat.outboxCount
-    ? `服务器暂时不可达，${state.chat.outboxCount} 条消息待发送`
+    ? `主机暂时不可达，${state.chat.outboxCount} 条消息待发送`
     : '';
   updateGoalBar();
   updateChatMeta();
@@ -3206,7 +3206,7 @@ async function sendChat() {
       state.chat.outboxCount = result.count || 1;
       updateChatChrome();
       renderChatList();
-      toast('服务器暂时不可达，消息已排队，恢复后自动发送');
+      toast('主机暂时不可达，消息已排队，恢复后自动发送');
       return;
     }
     state.chat.runId = result.runId;
@@ -3392,7 +3392,7 @@ function backupCard() {
             )),
           )
         : h('div', { class: 'muted small' }, '还没有备份。'),
-      h('div', { class: 'hint-box' }, '备份包含身份密钥、记忆、任务、审计和附件，等同于密码，别放公开网盘。自动备份只在服务器或 peer 集群里一台指定设备上执行。恢复会覆盖当前数据，重启后生效。'),
+      h('div', { class: 'hint-box' }, '备份包含身份密钥、记忆、任务、审计和附件，等同于密码，别放公开网盘。自动备份只在主机或单机集群里一台指定设备上执行。恢复会覆盖当前数据，重启后生效。'),
     );
   }
 
@@ -3909,7 +3909,7 @@ function androidSettingsCard() {
 /** 三种运行方式的简短说明，点开才显示，不占页面。 */
 function openModeHelp() {
   const rows = [
-    ['主机模式', '这台电脑保存共享数据，其他设备连接它。适合固定一台电脑长期开着。'],
+    ['主机模式（服务器模式）', '这台电脑保存共享数据，其他设备连接它。适合固定一台电脑长期开着；“服务器模式”是同一件事的技术叫法。'],
     ['客户端模式', '这台电脑只连接已有主机，不保存共享数据。适合笔记本、手机等临时设备。'],
     ['单机模式', '不连接其他主机，只在本机使用；同一网络里也可以和其它设备互相同步。'],
   ];
@@ -3920,7 +3920,6 @@ function openModeHelp() {
         h('strong', {}, name),
         h('div', { class: 'muted small' }, desc),
       )),
-      h('div', { class: 'muted small' }, '界面统一使用「主机模式 / 客户端模式 / 单机模式」；旧文案里的「服务器模式」就是现在的主机模式。'),
     ),
     h('div', { class: 'modal-foot' }, h('button', { class: 'primary', onclick: closeModal }, '知道了')),
   ));
@@ -3940,7 +3939,7 @@ function openDetachDialog() {
   openModal(h('div', {},
     h('div', { class: 'modal-head' }, h('h3', {}, '切换为单机模式')),
     h('div', { class: 'modal-body' },
-      h('div', { class: 'hint-box' }, '本机会保留现有记忆、会话和配置。重启后不再连服务器；同一局域网的设备会自动发现并直接连接，不需要密码。'),
+      h('div', { class: 'hint-box' }, '本机会保留现有记忆、会话和配置。重启后不再连主机；同一局域网的设备会自动发现并直接连接，不需要密码。'),
       h('div', { class: 'field' }, h('span', {}, '加入密码（可选）'), password),
       h('div', { class: 'muted small' }, '留空 = 同一内网免密码匹配；填了密码则加入时必须输入，适合公网/不可信网络。'),
     ),
@@ -4486,7 +4485,7 @@ const views = {
       return h('div', {},
         h('div', { class: 'section-title' }, h('h2', {}, '运行方式'), h('span', { class: 'spacer' }),
           h('button', { class: 'ghost sm', onclick: openModeHelp }, '模式说明'),
-          h('span', { class: 'chip done' }, '主机模式')),
+          h('span', { class: 'chip done', title: '服务器模式' }, '主机模式')),
         h('div', { class: 'card', style: 'display:grid;gap:10px' },
           h('div', { class: 'row', style: 'gap:8px;flex-wrap:wrap' },
             h('span', { class: 'dot on' }),
@@ -4557,7 +4556,7 @@ const views = {
         'div',
         { class: 'toolbar' },
         h('button', { class: 'primary', onclick: openJoinPassword }, '＋ 设置加入密码'),
-        h('span', { class: 'muted small' }, '同一局域网会直接匹配，无需密码；公网/服务器才需要设置加入密码。'),
+        h('span', { class: 'muted small' }, '同一局域网会直接匹配，无需密码；公网/远程主机才需要设置加入密码。'),
       ),
       h(
         'div',
@@ -4575,7 +4574,7 @@ const views = {
           h('button', {
             class: 'sm danger',
             onclick: async () => {
-              if (state.bootstrap?.mode === 'client') return toast('请在服务器上轮换共享密钥', true);
+              if (state.bootstrap?.mode === 'client') return toast('请在主机上轮换共享密钥', true);
               const ok = await confirmDialog({
                 title: '轮换共享密钥',
                 message: '所有设备会切换到新的共享密钥。',
@@ -4605,11 +4604,11 @@ const views = {
           h(
             'div',
             {},
-            h('strong', {}, '集群加入密码'),
+            h('strong', {}, '加入密码'),
             h('div', { class: 'muted small', style: 'margin-top:4px' },
               state.bootstrap?.harness?.joinEnabled
                 ? '已设置密码。加入时必须输入密码；同一局域网也要。'
-                : '未设置密码。同一局域网的设备会自动匹配、直接连接；公网/服务器部署请设置密码。'),
+                : '未设置密码。同一局域网的设备会自动匹配、直接连接；公网/远程部署请设置密码。'),
           ),
           h('button', {
             class: 'sm',
@@ -4621,11 +4620,11 @@ const views = {
         ? h('div', { class: 'card', style: 'margin-bottom:14px' },
             h('div', { class: 'row', style: 'justify-content:space-between;align-items:flex-start;gap:12px' },
               h('div', {},
-                h('strong', {}, '局域网匹配'),
+                h('strong', {}, '切换到单机模式'),
                 h('div', { class: 'muted small', style: 'margin-top:4px' },
-                  '不需要服务器：切换后保留本机数据，同一局域网的设备会自动发现并直接连接，不需要密码。'),
+                  '切换后保留本机数据，不再连接主机；同一局域网的设备会自动发现并直接连接，不需要密码。'),
               ),
-              h('button', { class: 'sm', onclick: openDetachDialog }, '切换为单机模式'),
+              h('button', { class: 'sm', onclick: openDetachDialog }, '切换'),
             ),
           )
         : null,
@@ -5657,7 +5656,7 @@ const views = {
             h('span', { class: 'spacer' }),
             h('button', { class: 'primary sm', onclick: save }, '保存'),
           ),
-          h('div', { class: 'hint-box' }, '免打扰时段里即使定时任务触发也不会发消息；只在服务器或集群里一台设备上执行。'),
+          h('div', { class: 'hint-box' }, '免打扰时段里即使定时任务触发也不会发消息；只在主机或单机集群里一台设备上执行。'),
         );
       })(),
       ]),
@@ -5749,7 +5748,7 @@ const views = {
           h('dt', {}, '模式'), h('dd', {}, modeLabel(config.local.mode)),
           h('dt', {}, '本机地址'), h('dd', { class: 'mono' }, config.local.endpoint),
           ...(config.local.server
-            ? [h('dt', {}, '服务器'), h('dd', { class: 'mono' }, config.local.server.url || `端口 ${config.local.server.port}`)]
+            ? [h('dt', {}, '主机'), h('dd', { class: 'mono' }, config.local.server.url || `端口 ${config.local.server.port}`)]
             : []),
           h('dt', {}, '版本'), h('dd', {}, `v${state.bootstrap.version}`),
         ),
@@ -5757,7 +5756,7 @@ const views = {
           h('button', { class: 'sm ghost', onclick: () => desktop?.openPath(config.local.home) }, '打开数据目录'),
           config.local.mode !== 'client'
             ? h('button', { class: 'sm ghost', onclick: () => openJoinPassword() }, '设置加入密码')
-            : h('span', { class: 'muted small' }, '客户端模式下由服务器管理加入密码'),
+            : h('span', { class: 'muted small' }, '客户端模式下由主机管理加入密码'),
         ),
       ),
       h('div', { class: 'hint-box' }, 'harness.json 里的共享密钥是这个 Harness 的钥匙，不要提交到 Git、不要发给别人。'),
@@ -6842,7 +6841,7 @@ function wizardBody(id) {
         h('div', { id: 'wizard-nearby', class: 'nearby-list' }, h('div', { class: 'muted small' }, '正在搜索同一局域网的设备…')),
       ),
       h('div', { class: 'field' }, h('span', {}, '或者手动填写地址'), endpoint),
-      h('div', { class: 'hint-box' }, '不需要服务器也能用：两台设备都在局域网时，加入对方的 peer 设备即可直接同步数据、互相控制；加入服务器则把大脑放到服务器上。两种都用「地址 + 加入密码」。'),
+      h('div', { class: 'hint-box' }, '不需要主机也能用：两台设备都在同一局域网时，加入对方的单机设备即可直接同步数据、互相控制；加入主机则把共享数据放在主机上。两种都用「地址 + 加入密码」。'),
     ];
   }
 
@@ -7001,7 +7000,7 @@ function modelStep() {
 function confirmStep() {
   const preset = PERSONA_PRESETS[wizard.data.persona] || PERSONA_PRESETS.concise;
   const model = wizard.data.model;
-  const rows = [['方式', wizard.mode === 'create' ? '创建新 Harness' : '加入已有集群']];
+  const rows = [['方式', wizard.mode === 'create' ? '创建新主机' : '加入已有主机']];
   if (wizard.mode === 'create') {
     rows.push(['助手', wizard.data.name || '坚果'], ['称呼', wizard.data.userName || '未填写'], ['性格', preset.label]);
     rows.push(['模型', model.apiKey && model.model ? `${model.providerName || model.providerId} / ${model.model}` : '稍后配置']);
@@ -7027,9 +7026,9 @@ async function startDiscoverPolling() {
       target.replaceChildren(
         ...list.map((device) => {
           const label = device.mode === 'server'
-            ? '服务器'
+            ? '主机'
             : device.mode === 'client'
-              ? `客户端 · 大脑在 ${device.serverName || device.serverUrl || '服务器'}`
+              ? `客户端 · 大脑在 ${device.serverName || device.serverUrl || '主机'}`
               : device.joinMode === 'lan'
                 ? '局域网设备 · 免密码'
                 : '局域网设备';
@@ -7056,7 +7055,7 @@ async function startDiscoverPolling() {
                   }
                   renderWizard();
                 },
-              }, device.joinMode === 'lan' ? '直接连接' : device.mode === 'client' ? '加入其服务器' : '加入')
+              }, device.joinMode === 'lan' ? '直接连接' : device.mode === 'client' ? '加入其主机' : '加入')
               : h('span', { class: 'muted small' }, '不能直接加入'),
           );
         }),

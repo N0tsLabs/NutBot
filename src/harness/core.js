@@ -202,7 +202,7 @@ export class HarnessCore {  /**
   async initialize(options = {}) {
     if (this.initialized) throw conflict('这台设备已经属于一个 Harness');
     const mode = options.mode === 'server' ? 'server' : 'peer';
-    if (mode === 'server' && !options.password) throw badRequest('服务器模式需要设置密码');
+    if (mode === 'server' && !options.password) throw badRequest('主机模式需要设置密码');
 
     const settings = createLocalSettings({
       mode,
@@ -332,11 +332,11 @@ export class HarnessCore {  /**
   async mergeIntoServer(options = {}) {
     if (!this.initialized) return this.joinServer(options);
     if (this.mode !== 'peer') {
-      throw conflict('只有本机 peer 模式可以合并到服务器；客户端/服务器模式不需要');
+      throw conflict('只有单机模式可以合并到主机；客户端模式不需要');
     }
     const serverUrl = String(options.serverUrl || '').trim().replace(/\/+$/, '');
     const password = String(options.password || '');
-    if (!serverUrl || !password) throw badRequest('需要服务器地址和密码');
+    if (!serverUrl || !password) throw badRequest('需要主机地址和密码');
 
     const payload = await joinWithPassword({
       serverUrl,

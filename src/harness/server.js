@@ -75,7 +75,7 @@ export async function startHarness(options = {}) {
       core.setPublicUrl(options.init.publicUrl);
     }
     if (core.initialized && core.mode === 'server' && !core.settings.joinSalt) {
-      throw new N0tsError('服务器模式还没有密码，请用 --password 设置（或 --reset-password 重置）', {
+      throw new N0tsError('主机模式还没有密码，请用 --password 设置（或 --reset-password 重置）', {
         code: 'server_password_unset',
         status: 400,
       });
@@ -122,11 +122,11 @@ async function handleRequest(req, res, url, core, api) {
     if (isApi) {
       sendJson(res, 403, {
         ok: false,
-        error: { code: 'remote_ui_disabled', message: '远程网页只在服务器模式开放；单机请在软件窗口里使用' },
+        error: { code: 'remote_ui_disabled', message: '远程网页只在主机模式开放；单机请在软件窗口里使用' },
       });
     } else {
       res.writeHead(403, { 'content-type': 'text/plain; charset=utf-8' });
-      res.end('远程网页只在服务器模式开放；单机请在软件窗口里使用。');
+      res.end('远程网页只在主机模式开放；单机请在软件窗口里使用。');
     }
     return true;
   }
