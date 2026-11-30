@@ -13,12 +13,12 @@ const STATUS_LABEL = {
 const TERMINAL = ['succeeded', 'failed', 'canceled', 'timeout', 'rejected'];
 const MODE_LABELS = {
   server: '主机模式',
-  client: '联网模式',
-  peer: '独立模式',
-  local: '独立模式',
+  client: '客户端模式',
+  peer: '单机模式',
+  local: '单机模式',
 };
 function modeLabel(mode) {
-  return MODE_LABELS[String(mode || '')] || '独立模式';
+  return MODE_LABELS[String(mode || '')] || '单机模式';
 }
 const PLATFORM_LABELS = {
   win32: 'Windows',
@@ -3906,6 +3906,26 @@ function androidSettingsCard() {
 }
 
 /** 客户端切换为局域网匹配（不再连服务器）。 */
+/** 三种运行方式的简短说明，点开才显示，不占页面。 */
+function openModeHelp() {
+  const rows = [
+    ['主机模式', '这台电脑保存共享数据，其他设备连接它。适合固定一台电脑长期开着。'],
+    ['客户端模式', '这台电脑只连接已有主机，不保存共享数据。适合笔记本、手机等临时设备。'],
+    ['单机模式', '不连接其他主机，只在本机使用；同一网络里也可以和其它设备互相同步。'],
+  ];
+  openModal(h('div', {},
+    h('div', { class: 'modal-head' }, h('h3', {}, '三种运行方式')),
+    h('div', { class: 'modal-body', style: 'display:grid;gap:10px' },
+      ...rows.map(([name, desc]) => h('div', { class: 'card', style: 'display:grid;gap:4px' },
+        h('strong', {}, name),
+        h('div', { class: 'muted small' }, desc),
+      )),
+      h('div', { class: 'muted small' }, '界面统一使用「主机模式 / 客户端模式 / 单机模式」；旧文案里的「服务器模式」就是现在的主机模式。'),
+    ),
+    h('div', { class: 'modal-foot' }, h('button', { class: 'primary', onclick: closeModal }, '知道了')),
+  ));
+}
+
 function openDetachDialog() {
   const password = h('input', { type: 'password', placeholder: '可选：只有公网部署才需要' });
   const submit = async () => {
@@ -3918,7 +3938,7 @@ function openDetachDialog() {
     }
   };
   openModal(h('div', {},
-    h('div', { class: 'modal-head' }, h('h3', {}, '切换为独立模式')),
+    h('div', { class: 'modal-head' }, h('h3', {}, '切换为单机模式')),
     h('div', { class: 'modal-body' },
       h('div', { class: 'hint-box' }, '本机会保留现有记忆、会话和配置。重启后不再连服务器；同一局域网的设备会自动发现并直接连接，不需要密码。'),
       h('div', { class: 'field' }, h('span', {}, '加入密码（可选）'), password),
@@ -4425,9 +4445,9 @@ const views = {
       h(
         'div',
         { class: 'muted small', style: 'margin-top:8px;display:grid;gap:3px' },
-        h('span', {}, `${platformLabel(device.platform)}${device.role === 'server' ? ' · 主机' : ''}`),
+        h('span', {}, platformLabel(device.platform)),
         h('span', { class: 'mono' }, device.endpoint || '地址未知'),
-        h('span', {}, device.self ? '这台设备' : `最后同步 ${fmtTime(device.lastSeen)}`),
+        h('span', {}, device.self ? '本机' : `最后同步 ${fmtTime(device.lastSeen)}`),
         device.lastError ? h('span', { style: 'color:var(--red)' }, truncate(device.lastError, 48)) : null,
       ),
       device.self || device.role === 'server'
@@ -4464,7 +4484,8 @@ const views = {
 
     if (isServer) {
       return h('div', {},
-        h('div', { class: 'section-title' }, h('h2', {}, '当前模式'), h('span', { class: 'spacer' }),
+        h('div', { class: 'section-title' }, h('h2', {}, '运行方式'), h('span', { class: 'spacer' }),
+          h('button', { class: 'ghost sm', onclick: openModeHelp }, '模式说明'),
           h('span', { class: 'chip done' }, '主机模式')),
         h('div', { class: 'card', style: 'display:grid;gap:10px' },
           h('div', { class: 'row', style: 'gap:8px;flex-wrap:wrap' },
@@ -4497,7 +4518,7 @@ const views = {
         h('div', { class: 'section-title' }, h('h2', {}, '浏览器访问')),
         mobileCard(),
         h('details', { class: 'harness-advanced', style: 'margin-top:16px' },
-          h('summary', {}, '高级：切换为独立模式'),
+          h('summary', {}, '高级：切换为单机模式'),
           h('div', { class: 'card', style: 'display:grid;gap:10px;margin-top:10px' },
             h('div', { class: 'muted small' },
               '切换后本机不再作为主机，现有设备会断开；重启后生效。'),
@@ -4505,7 +4526,7 @@ const views = {
               class: 'sm danger',
               onclick: async () => {
                 const ok = await confirmDialog({
-                  title: '切换为独立模式',
+                  title: '切换为单机模式',
                   message: '这台电脑将不再作为主机。',
                   detail: '现有客户端会断开，需要重新用地址 + 加入密码接入。切换后重启应用生效。',
                   confirmText: '切换',
@@ -4514,12 +4535,12 @@ const views = {
                 if (!ok) return;
                 try {
                   await api('/api/server/detach', { method: 'POST', body: {} });
-                  toast('已切换为独立模式，重启应用后生效');
+                  toast('已切换为单机模式，重启应用后生效');
                 } catch (err) {
                   toast(err.message, true);
                 }
               },
-            }, '切换为独立模式'),
+            }, '切换为单机模式'),
           ),
         ),
       );
@@ -4527,7 +4548,7 @@ const views = {
     return h(
       'div',
       {},
-      h('div', { class: 'section-title' }, h('h2', {}, '当前模式'), h('span', { class: 'spacer' }),
+      h('div', { class: 'section-title' }, h('h2', {}, '运行方式'), h('span', { class: 'spacer' }),
         h('span', { class: 'chip' }, modeLabel(state.bootstrap?.mode))),
       h('div', { class: 'hint-box', style: 'margin:0 0 12px' }, state.bootstrap?.mode === 'client'
         ? '已连接到主机，共用同一个助理。'
@@ -4604,7 +4625,7 @@ const views = {
                 h('div', { class: 'muted small', style: 'margin-top:4px' },
                   '不需要服务器：切换后保留本机数据，同一局域网的设备会自动发现并直接连接，不需要密码。'),
               ),
-              h('button', { class: 'sm', onclick: openDetachDialog }, '切换为独立模式'),
+              h('button', { class: 'sm', onclick: openDetachDialog }, '切换为单机模式'),
             ),
           )
         : null,
@@ -6264,7 +6285,7 @@ function openJoinPassword() {
           ? '修改后，之后加入的设备需要使用新密码；已经加入的设备不受影响。'
           : '设置后，同一局域网的新设备会自动发现这台电脑；选择后输入这个密码即可加入同一个 Harness。'),
       h('div', { class: 'field' }, h('span', {}, '加入密码'), input),
-      h('div', { class: 'hint-box' }, '密码只保存 scrypt 派生值，不保存明文。服务器模式也可以直接用 `--password` 设置。'),
+      h('div', { class: 'hint-box' }, '密码只保存 scrypt 派生值，不保存明文。主机模式也可以直接用 `--password` 设置。'),
     ),
     h('div', { class: 'modal-foot' },
       h('button', { class: 'ghost', onclick: closeModal }, '取消'),
@@ -6772,7 +6793,7 @@ function modeStep() {
       ),
     ),
     h('div', { class: 'wizard-choice' },
-      choice('✦', '创建主机（这台电脑当后端）', '这台电脑保存共享数据、网页版和任务；其它设备用地址 + 加入密码连接。', 'create'),
+      choice('✦', '创建主机（这台电脑保存数据）', '这台电脑保存共享数据、网页版和任务；其它设备用地址 + 加入密码连接。', 'create'),
       choice('⇄', '连接到已有主机', '这台电脑只作为客户端，连接到别人的主机；自动发现或填地址。', 'join'),
     ),
     h('p', { class: 'muted small' }, '加入之后，人格、配置、记忆、技能、定时任务在每台电脑上都是同一份。'),
