@@ -1,0 +1,83 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="560" viewBox="0 0 1200 560" role="img" aria-label="NutBot 操作电脑和 Android 设备">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0e1014"/>
+      <stop offset="1" stop-color="#141821"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#ffb07a"/>
+      <stop offset="1" stop-color="#e8794a"/>
+    </linearGradient>
+    <filter id="shadow" x="-20%" y="-20%" width="140%" height="140%">
+      <feDropShadow dx="0" dy="12" stdDeviation="18" flood-color="#000" flood-opacity="0.35"/>
+    </filter>
+  </defs>
+
+  <rect width="1200" height="560" rx="28" fill="url(#bg)"/>
+  <text x="60" y="62" fill="#f2f4f8" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="25" font-weight="700">一个助理，操作所有设备</text>
+  <text x="60" y="94" fill="#98a2b3" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="15">电脑和 Android 都是执行端；不是只给建议，而是直接动手。</text>
+
+  <!-- Desktop -->
+  <g filter="url(#shadow)">
+    <rect x="60" y="132" width="360" height="286" rx="18" fill="#171b23" stroke="#2a303c"/>
+  </g>
+  <text x="88" y="174" fill="#f2f4f8" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="18" font-weight="650">Windows / macOS</text>
+  <text x="88" y="198" fill="#98a2b3" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="13">本机工具 · 不需要额外服务</text>
+  <g font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="13">
+    <rect x="88" y="222" width="304" height="38" rx="8" fill="#0e1117" stroke="#252b36"/>
+    <text x="102" y="246" fill="#ffb07a">$</text>
+    <text x="122" y="246" fill="#d7dce5">读取文件 / 写入文件</text>
+    <rect x="88" y="270" width="304" height="38" rx="8" fill="#0e1117" stroke="#252b36"/>
+    <text x="102" y="294" fill="#ffb07a">$</text>
+    <text x="122" y="294" fill="#d7dce5">执行命令 / 跑测试</text>
+    <rect x="88" y="318" width="304" height="38" rx="8" fill="#0e1117" stroke="#252b36"/>
+    <text x="102" y="342" fill="#ffb07a">$</text>
+    <text x="122" y="342" fill="#d7dce5">打开浏览器 / 整理资料</text>
+  </g>
+
+  <!-- Hub -->
+  <g filter="url(#shadow)">
+    <rect x="468" y="178" width="264" height="194" rx="22" fill="#171b23" stroke="#3a3028"/>
+  </g>
+  <circle cx="600" cy="232" r="30" fill="url(#accent)"/>
+  <text x="600" y="240" text-anchor="middle" fill="#1a120d" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="24" font-weight="800">N</text>
+  <text x="600" y="290" text-anchor="middle" fill="#f2f4f8" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="20" font-weight="700">NutBot</text>
+  <text x="600" y="314" text-anchor="middle" fill="#98a2b3" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="13">本地 Harness · 同一个记忆</text>
+  <text x="600" y="340" text-anchor="middle" fill="#ffb07a" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="12">可选 OpenCode / 内置执行器</text>
+
+  <!-- Phone -->
+  <g filter="url(#shadow)">
+    <rect x="812" y="112" width="324" height="390" rx="34" fill="#171b23" stroke="#2a303c"/>
+    <rect x="830" y="130" width="288" height="354" rx="24" fill="#0e1117" stroke="#252b36"/>
+  </g>
+  <text x="856" y="174" fill="#f2f4f8" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="18" font-weight="650">Android</text>
+  <text x="856" y="198" fill="#98a2b3" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="13">无障碍授权后，助理可以</text>
+  <g font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="14">
+    <rect x="856" y="220" width="236" height="42" rx="9" fill="#151a22" stroke="#252b36"/>
+    <text x="874" y="246" fill="#d7dce5">读取屏幕上的控件和文字</text>
+    <rect x="856" y="272" width="236" height="42" rx="9" fill="#151a22" stroke="#252b36"/>
+    <text x="874" y="298" fill="#d7dce5">点击按钮、滑动、返回</text>
+    <rect x="856" y="324" width="236" height="42" rx="9" fill="#151a22" stroke="#252b36"/>
+    <text x="874" y="350" fill="#d7dce5">输入文字、打开 App</text>
+    <rect x="856" y="376" width="236" height="42" rx="9" fill="#151a22" stroke="#252b36"/>
+    <text x="874" y="402" fill="#d7dce5">截图兜底，交给视觉模型</text>
+  </g>
+  <rect x="856" y="432" width="132" height="28" rx="14" fill="#2a211b" stroke="#5a3a26"/>
+  <text x="922" y="451" text-anchor="middle" fill="#ffb07a" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="12">每步可审批</text>
+
+  <!-- Arrows -->
+  <g stroke="#5b6473" stroke-width="2" fill="none" stroke-linecap="round">
+    <path d="M420 276 H468"/>
+    <path d="M732 276 H812"/>
+  </g>
+  <g fill="#5b6473">
+    <path d="M462 270 L468 276 L462 282 Z"/>
+    <path d="M806 270 L812 276 L806 282 Z"/>
+  </g>
+
+  <!-- Memory strip -->
+  <rect x="60" y="466" width="1076" height="54" rx="14" fill="#151a22" stroke="#2a303c"/>
+  <circle cx="88" cy="493" r="7" fill="#55c98b"/>
+  <text x="108" y="499" fill="#d7dce5" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="14">同一份记忆 · 所有设备实时同步 · 永久保留</text>
+  <text x="1116" y="499" text-anchor="end" fill="#98a2b3" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="12">HLC 同步 / 断点恢复</text>
+</svg>
