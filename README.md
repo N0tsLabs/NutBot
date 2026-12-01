@@ -26,7 +26,7 @@
 - **设备本地执行**：读写文件、跑命令、操作浏览器都在目标设备上完成；服务器只负责协调和转发。
 - **手机也能用**：Android App + 手机网页，支持局域网 peer、加入服务器、按住说话和前台语音唤醒。
 - **IM 渠道**：通过 webhook 或 Koishi 接入 QQ / 飞书 / 企业微信 / Telegram，任务完成和提醒主动推送。
-- **自动更新**：桌面安装版从 GitHub Releases 检查更新；服务端提供更新脚本。
+- **自动更新**：桌面便携版从 GitHub Releases 检查更新并提示下载；服务端提供更新脚本。
 - **可靠优先**：HLC 双向同步、断点恢复、模型 429/5xx 自动 fallback、工具审批、写入前记忆确认、定期备份（默认每天，保留 5 份）。
 - **安全补全**：集群加入密码、共享密钥轮换、TLS 自定义 CA 导入；任务产物可直接预览/下载。
 
@@ -71,7 +71,7 @@ node bin/n0ts.js join --server http://SERVER:17890 --password 'change-me'
 ### 打包
 
 ```bash
-npm run dist:win              # Windows 安装版 + 便携版
+npm run dist:win              # Windows 便携版
 npm run dist:mac              # macOS Intel + Apple Silicon（需要 Mac）
 npm run dist:android          # Android debug APK
 npm run dist:android:release  # Android release APK（需要 keystore）

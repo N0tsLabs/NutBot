@@ -6,7 +6,7 @@
 
 | 目标 | 推荐构建机 | 说明 |
 |---|---|---|
-| Windows exe | Windows | NSIS 安装版 + 便携版 |
+| Windows exe | Windows | 便携版单文件 |
 | macOS dmg/zip | macOS | DMG 依赖 macOS 自带的 `hdiutil`，Windows 不能直接出 DMG |
 | Android APK | Windows / macOS / Linux | 需要 JDK 21 + Android SDK 34 |
 
@@ -34,15 +34,14 @@ npm run dist:win
 产物：
 
 ```text
-release/NutBot-Setup-0.0.1.exe       # 安装版
-release/NutBot-Portable-0.0.1.exe    # 便携版
+release/NutBot-Portable-0.0.1.exe
 ```
 
 说明：
 
-- 打包前先退出正在运行的 NutBot，否则便携版 exe 可能被占用；
-- 安装版数据在 `%APPDATA%\N0tsBot`；
-- 便携版数据在 exe 同目录；
+- 只出便携版，不再生成 NSIS 安装包；
+- 打包前先退出正在运行的 NutBot，否则 exe 可能被占用；
+- 所有数据都在 exe 同目录：`harness.json`、`data/`、`logs/`、`electron/`；
 - 没配置代码签名证书时 electron-builder 会跳过签名，Windows SmartScreen 可能提示“未知发布者”；
 - 正式分发可配置 `CSC_LINK` / `CSC_KEY_PASSWORD` 做 Authenticode 签名。
 
@@ -65,7 +64,11 @@ release/NutBot-0.0.1-mac-arm64.zip
 
 Intel 和 Apple Silicon 都会出包。`.zip` 是给 `electron-updater` 自动更新用的，不要只发 `.dmg`。
 
-macOS 数据目录是 `~/Library/Application Support/N0tsBot`。未签名包可以安装使用，但 macOS 自动更新通常要求签名；个人使用建议手动下载新 DMG。
+macOS 默认把数据放在 `.app` 所在目录（`harness.json`、`data/`、`logs/`、`electron/` 会和 `.app` 同级）。如果放在 `/Applications` 这种只读目录，会回退到 `~/Library/Application Support/N0tsBot`。
+
+想保持目录干净，可以把 `NutBot.app` 放进单独的文件夹再运行，例如 `~/Applications/NutBot/NutBot.app`，数据就会落在 `~/Applications/NutBot/`。
+
+未签名包可以运行，但 macOS 自动更新通常要求签名；个人使用建议手动下载新 DMG。
 
 ### 没有 Apple 开发者证书
 
@@ -199,15 +202,15 @@ base64 -w0 android/n0tsbot-release.jks
 
 ## 5. 产物与更新
 
-`electron-updater` 需要这些文件一起上传：
+需要一起上传到 Release 的文件：
 
 ```text
-Windows:  NutBot-Setup-*.exe, latest.yml
+Windows:  NutBot-Portable-*.exe
 macOS:    NutBot-*-mac-*.dmg, NutBot-*-mac-*.zip, latest-mac.yml
 Android:  NutBot-Android-*.apk
 ```
 
-便携版不原地更新，只提示下载新 exe；安装版和 macOS 安装版走自动更新。
+Windows 便携版不原地更新，只提示下载新 exe；macOS 的 dmg/zip 在签名后可走自动更新。
 
 ## 6. 常见问题
 

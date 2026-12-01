@@ -3681,8 +3681,8 @@ function renderUpdateBox(box = $('#update-card')) {
     ),
     h('div', { class: `update-status ${available ? 'ok' : update.status === 'error' ? 'bad' : ''}` }, updateStatusText(update)),
     h('div', { class: 'muted small' }, portable
-      ? '便携版不会原地替换正在运行的 exe：下载新包后替换整个软件目录，数据会保留。'
-      : '安装版可自动下载，重启后安装；更新不会删除 data/ 和配置。'),
+      ? '下载新 exe 替换旧文件即可，数据会保留。'
+      : '可自动下载，重启后安装；更新不会删除 data/ 和配置。'),
     available && update.notes
       ? h('pre', { class: 'update-notes' }, truncate(update.notes, 1800))
       : null,

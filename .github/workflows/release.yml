@@ -26,7 +26,6 @@ jobs:
           name: windows
           path: |
             release/*.exe
-            release/latest.yml
           if-no-files-found: error
 
   macos:

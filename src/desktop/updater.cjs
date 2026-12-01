@@ -1,8 +1,8 @@
 /**
  * 桌面更新：GitHub Releases + electron-updater。
  *
- * - 安装版（NSIS）：检查、下载、退出后安装；
- * - 便携版：只检查并打开下载页，不原地替换正在运行的 exe。
+ * - Windows 便携版：只检查并打开下载页，不原地替换正在运行的 exe；
+ * - macOS dmg/zip：签名后交给 electron-updater 下载安装。
  * - 开发模式默认不检查；N0TS_UPDATE_CHECK_DEV=1 可手动测试。
  */
 const { app, shell } = require('electron');
@@ -140,7 +140,7 @@ function createUpdater({ send } = {}) {
       return broadcast({ ...base, status: 'up-to-date', message: '已经是最新版本' });
     }
     broadcast({ ...base, status: 'available', message: `发现新版本 v${latestVersion}` });
-    // 安装版让 electron-updater 也准备一次；失败时仍保留手动下载入口。
+    // 可自动安装的平台（例如 macOS）让 electron-updater 也准备一次；失败时仍保留手动下载入口。
     if (autoUpdater) {
       try {
         await autoUpdater.checkForUpdates();
@@ -154,7 +154,7 @@ function createUpdater({ send } = {}) {
   async function download() {
     if (portable || !autoUpdater) {
       if (state.releaseUrl) await shell.openExternal(state.releaseUrl);
-      return { ...state, status: 'manual', message: '便携版请下载新包替换旧目录' };
+      return { ...state, status: 'manual', message: '便携版请下载新 exe 替换旧文件' };
     }
     try {
       broadcast({ status: 'downloading', percent: 0 });

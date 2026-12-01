@@ -6,7 +6,7 @@
  * —— 也避免 Chromium 主线程和同步/任务执行抢事件循环。
  */
 const { app, BrowserWindow, Menu, Notification, Tray, dialog, ipcMain, nativeImage, shell, utilityProcess } = require('electron');
-const { cpSync, existsSync, mkdirSync, writeFileSync } = require('node:fs');
+const { cpSync, existsSync, mkdirSync, rmSync, writeFileSync } = require('node:fs');
 const { dirname, join, resolve } = require('node:path');
 const { createUpdater } = require('./updater.cjs');
 
@@ -14,20 +14,47 @@ const APP_ROOT = join(__dirname, '..', '..');
 const ASSETS = join(APP_ROOT, 'assets');
 const isDev = process.argv.includes('--dev');
 
+/** 目录可写才把数据放在这里；只读的 /Applications、Program Files 不能直接写。 */
+function canWrite(dir) {
+  if (!dir) return false;
+  try {
+    mkdirSync(dir, { recursive: true });
+    const probe = join(dir, `.n0ts-write-${process.pid}`);
+    writeFileSync(probe, '1');
+    rmSync(probe, { force: true });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /**
- * 本地版的所有数据都必须跟着软件目录走，不能落到用户资料目录。
- * - 便携版：electron-builder 会把原始 exe 目录放在 PORTABLE_EXECUTABLE_DIR
- * - 解压版 / 安装版：exe 所在目录
+ * 本地版的数据跟着「软件所在目录」走，不放到 %APPDATA%。
+ * - Windows 便携版 / 解压版：exe 所在目录
+ * - macOS：.app 所在目录（例如 ~/Applications）
+ * - Linux AppImage：AppImage 文件所在目录
  * - 开发模式：仓库根目录
+ * 如果目录只读（例如 macOS /Applications、Windows Program Files），才回退到用户数据目录。
  */
 function resolveAppHome() {
   if (process.env.N0TS_HOME) return resolve(process.env.N0TS_HOME);
-  // 便携版：数据跟着 exe 走（U 盘场景），这是它和安装版唯一的区别。
-  if (process.env.PORTABLE_EXECUTABLE_DIR) return resolve(process.env.PORTABLE_EXECUTABLE_DIR);
-  if (process.env.PORTABLE_EXECUTABLE_FILE) return dirname(resolve(process.env.PORTABLE_EXECUTABLE_FILE));
-  // 安装版/解压版：数据放到用户目录，重装或覆盖升级不会把数据一起删掉。
-  if (app.isPackaged) return join(app.getPath('appData'), 'N0tsBot');
-  return APP_ROOT;
+  if (!app.isPackaged) return APP_ROOT;
+
+  const candidates = [];
+  if (process.env.PORTABLE_EXECUTABLE_DIR) candidates.push(resolve(process.env.PORTABLE_EXECUTABLE_DIR));
+  if (process.env.PORTABLE_EXECUTABLE_FILE) candidates.push(dirname(resolve(process.env.PORTABLE_EXECUTABLE_FILE)));
+  if (process.env.APPIMAGE) candidates.push(dirname(resolve(process.env.APPIMAGE)));
+  if (process.platform === 'darwin') {
+    // app.getAppPath() = .../NutBot.app/Contents/Resources/app，上三级就是 .app。
+    const bundle = resolve(app.getAppPath(), '..', '..', '..');
+    candidates.push(dirname(bundle));
+  }
+  candidates.push(dirname(process.execPath));
+
+  for (const dir of candidates) {
+    if (canWrite(dir)) return dir;
+  }
+  return join(app.getPath('appData'), 'N0tsBot');
 }
 
 const APP_HOME = resolveAppHome();
@@ -40,14 +67,12 @@ for (const dir of [APP_HOME, join(APP_HOME, 'electron'), join(APP_HOME, 'logs'),
 }
 
 /**
- * 老版本把数据放在 exe 旁边；新版安装版放到 %APPDATA%\N0tsBot。
+ * 旧安装版把数据放在 %APPDATA%\N0tsBot；现在统一放到软件目录。
  * 第一次启动新版时把旧数据搬过来，避免「升级后助手失忆」。
  */
 function migrateLegacyHome() {
-  if (!app.isPackaged) return;
-  if (process.env.N0TS_HOME) return;
-  if (process.env.PORTABLE_EXECUTABLE_DIR || process.env.PORTABLE_EXECUTABLE_FILE) return;
-  const legacy = dirname(process.execPath);
+  if (!app.isPackaged || process.env.N0TS_HOME) return;
+  const legacy = join(app.getPath('appData'), 'N0tsBot');
   if (legacy === APP_HOME) return;
   if (existsSync(join(APP_HOME, 'harness.json'))) return;
   if (!existsSync(join(legacy, 'harness.json'))) return;
