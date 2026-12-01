@@ -37,9 +37,9 @@
     "live:lan": "node scripts/live-lan.mjs",
     "dist": "node scripts/backup-before-build.mjs && electron-builder",
     "dist:dir": "electron-builder --dir",
-    "dist:win": "node scripts/backup-before-build.mjs && electron-builder --win nsis portable",
-    "dist:mac": "node scripts/backup-before-build.mjs && electron-builder --mac",
-    "dist:mac:unsigned": "node scripts/backup-before-build.mjs && CSC_IDENTITY_AUTO_DISCOVERY=false electron-builder --mac",
+    "dist:win": "node scripts/backup-before-build.mjs && electron-builder --win nsis portable --publish never",
+    "dist:mac": "node scripts/backup-before-build.mjs && electron-builder --mac --publish never",
+    "dist:mac:unsigned": "node scripts/backup-before-build.mjs && CSC_IDENTITY_AUTO_DISCOVERY=false electron-builder --mac --publish never",
     "dist:android": "node scripts/build-android.mjs",
     "dist:android:release": "node scripts/build-android.mjs --release",
     "dist:publish": "electron-builder --win nsis portable --publish always"
