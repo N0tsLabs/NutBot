@@ -90,7 +90,7 @@
 - `PhoneConnectionService`：前台服务 + 长轮询 + 开机自启 + 无障碍自愈
 - `LocalHarness` + 内嵌 Node：手机可独立运行本地 Harness，也可加入电脑/服务器
 - `MainActivity`：聊天、设备、设置、连接页；`WebActivity`：复用 Harness Web 界面
-- 一键出包：`cd android && ./gradlew assembleDebug`（CI 会同步 assets 并编译 debug + 仪器测试）
+- 一键出包：`npm run dist:android`（内部同步 assets 并执行 Gradle；CI 会编译 debug + 仪器测试）
 - TLS：内嵌 Node 使用系统 CA + 用户导入的 PEM 根证书；设置页「自定义 CA 证书」可导入/删除，不再提供关闭校验的开关
 
 ## 编译前提

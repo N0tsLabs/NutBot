@@ -41,6 +41,11 @@ function isPortable() {
 }
 
 function pickAsset(assets = []) {
+  if (process.platform === 'darwin') {
+    const dmg = assets.filter((asset) => /\.dmg$/i.test(asset.name || ''));
+    const zip = assets.filter((asset) => /\.zip$/i.test(asset.name || ''));
+    return dmg[0] || zip[0] || assets[0] || null;
+  }
   const exe = assets.filter((asset) => /\.exe$/i.test(asset.name || ''));
   return exe.find((asset) => /portable/i.test(asset.name || ''))
     || exe.find((asset) => /setup/i.test(asset.name || ''))

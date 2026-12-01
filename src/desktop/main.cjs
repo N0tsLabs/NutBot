@@ -143,7 +143,12 @@ async function bootstrap() {
 
 function startCore(home) {
   coreProcess = utilityProcess.fork(join(__dirname, 'core-service.cjs'), [], {
-    env: { ...process.env, N0TS_HOME: home, N0TS_APP_DIR: isDev ? APP_ROOT : dirname(process.execPath) },
+    // 工作目录必须是用户可写的：macOS 的 .app 在 /Applications 下通常不可写。
+    env: {
+      ...process.env,
+      N0TS_HOME: home,
+      N0TS_APP_DIR: isDev ? APP_ROOT : process.platform === 'win32' ? dirname(process.execPath) : home,
+    },
     stdio: 'inherit',
     serviceName: 'N0tsBot Core',
   });

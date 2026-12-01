@@ -68,6 +68,17 @@ node bin/n0ts.js join --server http://SERVER:17890 --password 'change-me'
 
 主机部署、HTTPS、systemd、Docker 和限流见 [docs/server.md](docs/server.md)。
 
+### 打包
+
+```bash
+npm run dist:win              # Windows 安装版 + 便携版
+npm run dist:mac              # macOS Intel + Apple Silicon（需要 Mac）
+npm run dist:android          # Android debug APK
+npm run dist:android:release  # Android release APK（需要 keystore）
+```
+
+产物统一在 `release/`。macOS 签名、Android keystore 和 CI 三端构建见 [docs/build.md](docs/build.md)。
+
 ### Android
 
 ```bash
@@ -103,6 +114,7 @@ APK 输出在 `android/app/build/outputs/apk/`。需要 JDK 21 和 Android SDK�
 | [docs/architecture.md](docs/architecture.md) | Harness、同步、任务路由 |
 | [docs/assistant.md](docs/assistant.md) | 人格、记忆、语音、模型 |
 | [docs/mobile.md](docs/mobile.md) | 手机端与 Android |
+| [docs/build.md](docs/build.md) | Windows / macOS / Android 三端打包 |
 | [docs/security.md](docs/security.md) | 安全默认值与威胁模型 |
 | [docs/goal-complete-gaps.md](docs/goal-complete-gaps.md) | 2026-11-24 补齐缺口的目标、进度与验证 |
 | [docs/roadmap-complete.md](docs/roadmap-complete.md) | 已完成的能力清单 |

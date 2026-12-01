@@ -37,12 +37,17 @@
     "live:lan": "node scripts/live-lan.mjs",
     "dist": "node scripts/backup-before-build.mjs && electron-builder",
     "dist:dir": "electron-builder --dir",
+    "dist:win": "node scripts/backup-before-build.mjs && electron-builder --win nsis portable",
+    "dist:mac": "node scripts/backup-before-build.mjs && electron-builder --mac",
+    "dist:mac:unsigned": "node scripts/backup-before-build.mjs && CSC_IDENTITY_AUTO_DISCOVERY=false electron-builder --mac",
+    "dist:android": "node scripts/build-android.mjs",
+    "dist:android:release": "node scripts/build-android.mjs --release",
     "dist:publish": "electron-builder --win nsis portable --publish always"
   },
   "build": {
     "appId": "com.n0ts.bot",
     "productName": "坚果助手",
-    "artifactName": "坚果助手-${version}-${os}-${arch}.${ext}",
+    "artifactName": "NutBot-${version}-${os}-${arch}.${ext}",
     "files": [
       "src/**/*",
       "assets/**/*",
@@ -65,10 +70,10 @@
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
       "shortcutName": "坚果助手",
-      "artifactName": "n0tsbot-${version}-setup.${ext}"
+      "artifactName": "NutBot-Setup-${version}.${ext}"
     },
     "portable": {
-      "artifactName": "坚果助手-${version}-portable.${ext}"
+      "artifactName": "NutBot-Portable-${version}.${ext}"
     },
     "publish": [
       {
@@ -79,7 +84,20 @@
     ],
     "mac": {
       "target": [
-        "dmg"
+        {
+          "target": "dmg",
+          "arch": [
+            "x64",
+            "arm64"
+          ]
+        },
+        {
+          "target": "zip",
+          "arch": [
+            "x64",
+            "arm64"
+          ]
+        }
       ],
       "icon": "assets/icon.png",
       "category": "public.app-category.productivity"
