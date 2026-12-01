@@ -3,8 +3,9 @@
 import os
 import shutil
 
-SRC = r"D:\projects\NutBot\release\node-runtime\data\data\com.termux\files\usr"
-DST = r"D:\projects\NutBot\android\app\src\main\jniLibs\arm64-v8a"
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+SRC = os.path.join(ROOT, "release", "node-runtime", "data", "data", "com.termux", "files", "usr")
+DST = os.path.join(ROOT, "android", "app", "src", "main", "jniLibs", "arm64-v8a")
 
 RENAMES = {
     "libz.so.1": "libz.so",

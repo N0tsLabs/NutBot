@@ -167,7 +167,7 @@ A 给 B 的内容用 `ECDH(A_priv, B_pub) + HKDF(salt=harnessId)` 派生会话�
       对照实验：同一台机器上的桌面 Node 访问同一接口 200，只有手机内嵌 Node 失败
 - [x] 正确修复：启动前把 `/system/etc/security/cacerts` + conscrypt 的证书拼成 `files/runtime/home/ca-bundle.pem`（1.5MB），
       通过 `SSL_CERT_FILE` / `NODE_EXTRA_CA_CERTS` 指给 Node；关闭「信任所有证书」后 `/api/models/test` 仍 200（1380ms）
-- [x] 真机对话：「我在 Android 真机（Android）上运行。」——手机内核 + 真实模型 + 无降级证书
+- [x] 真机对话：「我在 Android 真机上运行。」——手机内核 + 真实模型 + 无降级证书
 - [x] 真机工具链：模型自主调用 phone_status → phone_tree → phone_screenshot，读出自己界面并作答
 - [x] **真实模型回复**：打开开关后 /api/models/test 200（1496ms），App 内发消息收到模型回复
 - [x] 顶栏副标题按模式显示「本机运行 / 执行在电脑上」

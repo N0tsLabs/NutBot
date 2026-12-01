@@ -1,6 +1,6 @@
 # 悬浮提示 + 辉光 + QQ 真机链路 + 工具裁剪：验收记录
 
-> 设备：Android 真机（Android，720×1440）
+> 设备：Android 真机（720×1440）
 > APK：`android/app/build/outputs/apk/debug/app-debug.apk`（2026-11-23 03:04 安装）
 > 内核：手机本地 harness `127.0.0.1:17890`
 

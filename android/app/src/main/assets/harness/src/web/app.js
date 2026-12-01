@@ -70,14 +70,14 @@ const PROFILE_QUESTIONS = {
 };
 
 const PROFILE_PLACEHOLDERS = {
-  work: '产品经理',
-  interests: '写代码、骑行',
-  hobbies: '摄影、做饭',
-  goals: '今年把产品做上线',
-  city: '北京',
+  work: '工程师',
+  interests: '写代码、阅读',
+  hobbies: '运动、音乐',
+  goals: '今年学一门新技能',
+  city: '上海',
   preferences: '回答简洁一点，先给结论',
   routines: '12 点睡、7 点起',
-  important_people: '妈妈、阿杰',
+  important_people: '家人、朋友',
 };
 
 const PROFILE_FIELDS = {
@@ -4794,7 +4794,7 @@ const views = {
       h('div', { class: 'card memory-remember' },
         h('div', { class: 'memory-remember-head' },
           h('strong', {}, '直接告诉它'),
-          h('span', { class: 'muted small' }, '比如：我喜欢简洁的回答 / 我住在北京'),
+          h('span', { class: 'muted small' }, '比如：我喜欢简洁的回答 / 我住在上海'),
         ),
         h('div', { class: 'row' },
           h('input', {

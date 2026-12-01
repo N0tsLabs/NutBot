@@ -3,7 +3,7 @@
  *
  * 用户不该看到 fact/preference.xxx 这种内部 key；这里做一次轻量归类：
  *   “我叫坚果”        → fact/person.name
- *   “我住在北京”      → fact/person.city
+ *   “我住在上海”      → fact/person.city
  *   “我喜欢简洁的回答” → fact/preference.<hash>
  *   “我生日是 3 月 5 日” → fact/person.birthday
  * 其它句子按文本指纹落到 fact/memo.<hash>，同样的话会覆盖同一条。

@@ -5,7 +5,7 @@ import shutil
 import sys
 import tarfile
 
-ROOT = r"D:\projects\NutBot"
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 RELEASE = os.path.join(ROOT, "release")
 OUT = os.path.join(RELEASE, "node-runtime")
 DEBS = os.path.join(RELEASE, "debs")

@@ -10,7 +10,7 @@ irm https://cdn.kimi.com/webbridge/install.ps1 | iex
 
 结果：
 
-- 守护进程：`C:\Users\you\.kimi-webbridge\bin\kimi-webbridge.exe`，版本 v2.0.27；
+- 守护进程：`%USERPROFILE%\.kimi-webbridge\bin\kimi-webbridge.exe`，版本 v2.0.27；
 - 监听：`127.0.0.1:10086`；
 - 浏览器扩展已连接：`extension_id=bnlffdbcfnanfbknnlaflhlhkocccckg`，版本 2.0.24；
 - 安装脚本检测到 Claude Code / OpenClaw，并尝试安装 skill；OpenClaw 的 skill 版本落后（1.11.6），与 N0tsBot 接入无关。
