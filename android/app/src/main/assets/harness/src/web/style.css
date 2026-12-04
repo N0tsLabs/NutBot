@@ -1854,3 +1854,20 @@ body.embed-chat .chat-list { padding-top: 12px; }
 .menu-select-list::-webkit-scrollbar-thumb { background: var(--line-strong); border-radius: 3px; }
 .menu-empty { padding: 10px 9px; color: var(--text-faint); font-size: 12px; text-align: center; }
 .menu-item.keyboard { background: var(--surface-3); color: var(--text); }
+/* Update available pill */
+.update-widget { padding: 0; }
+.update-widget[hidden] { display: none; }
+.update-pill {
+  width: 100%; height: 38px; padding: 0 12px;
+  display: flex; align-items: center; justify-content: center; gap: 7px;
+  border: 1px solid var(--accent); border-radius: 10px;
+  background: var(--accent-soft); color: var(--accent);
+  font-family: inherit; font-size: 12px; font-weight: 600;
+  cursor: pointer; transition: background 0.15s ease, color 0.15s ease;
+}
+.update-pill:hover { background: var(--accent); color: #fff; }
+.update-pill:disabled { opacity: 0.72; cursor: default; }
+.update-pill-icon { font-size: 14px; line-height: 1; }
+.update-pill-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sidebar-collapsed .update-pill { width: 40px; margin: 0 auto; padding: 0; }
+.sidebar-collapsed .update-pill-label { display: none; }

@@ -905,8 +905,9 @@ async function boot() {
       state.updateNotified = true;
       toast(`发现新版本 v${status.latestVersion}`);
     }
-    if (status?.status === 'downloaded') toast('更新已下载，重启后安装');
+    if (status?.status === 'downloaded') toast('更新已下载，点击侧边栏「重启安装」');
     renderUpdateBox();
+    renderUpdateBadge();
   });
   window.n0tsDesktop?.onOpenSession?.((sid) => {
     void openSessionFromOffice(sid || 'main');
@@ -1213,6 +1214,7 @@ function renderChrome() {
     button.classList.toggle('active', button.dataset.route === navActive);
   }
   renderNavBadges();
+  renderUpdateBadge();
   renderBalanceWidget();
   if (state.route === 'console') renderOfficeFooter();
   if (state.route !== 'assistant') document.getElementById('approval-layer')?.classList.add('hidden');
@@ -4437,7 +4439,7 @@ function renderUpdateBox(box = $('#update-card')) {
   } else if (update.status === 'downloaded') {
     actions.push(h('button', { class: 'primary', onclick: installUpdate }, '重启并安装'));
   } else if (available && portable) {
-    actions.push(h('button', { class: 'primary', onclick: installUpdate }, '打开下载页'));
+    actions.push(h('button', { class: 'primary', onclick: downloadUpdate }, '下载更新'));
   } else if (available) {
     actions.push(h('button', { class: 'primary', onclick: downloadUpdate }, '下载更新'));
   } else {
@@ -4469,7 +4471,7 @@ function renderUpdateBox(box = $('#update-card')) {
     ),
     h('div', { class: `update-status ${available ? 'ok' : update.status === 'error' ? 'bad' : ''}` }, updateStatusText(update)),
     h('div', { class: 'muted small' }, portable
-      ? '下载新 exe 替换旧文件即可，数据会保留。'
+      ? '下载完成后会自动替换旧 exe 并重启，data/ 和配置会保留。'
       : '可自动下载，重启后安装；更新不会删除 data/ 和配置。'),
     available && update.notes
       ? h('pre', { class: 'update-notes' }, truncate(update.notes, 1800))
@@ -4480,17 +4482,53 @@ function renderUpdateBox(box = $('#update-card')) {
   box.replaceChildren(...nodes);
 }
 
+function renderUpdateBadge() {
+  const host = $('#update-widget');
+  if (!host) return;
+  const update = state.update || {};
+  const status = update.status;
+  if (!['available', 'downloading', 'downloaded', 'installing', 'manual'].includes(status)) {
+    host.hidden = true;
+    host.replaceChildren();
+    return;
+  }
+  let label = '';
+  if (status === 'available') label = `发现新版本 v${update.latestVersion || ''} · 立即更新`;
+  else if (status === 'downloading') label = `正在下载更新 ${update.percent || 0}%`;
+  else if (status === 'downloaded') label = '更新已下载 · 重启安装';
+  else if (status === 'installing') label = '正在替换并重启…';
+  else label = '打开更新下载页';
+  const action = status === 'downloaded' || status === 'manual'
+    ? installUpdate
+    : status === 'available' ? downloadUpdate : null;
+  host.hidden = false;
+  host.replaceChildren(
+    h('button', {
+      class: 'update-pill',
+      type: 'button',
+      disabled: status === 'downloading' || status === 'installing',
+      title: label,
+      onclick: () => { if (action) void action(); },
+    },
+      h('span', { class: 'update-pill-icon' }, status === 'downloaded' ? '↻' : '↑'),
+      h('span', { class: 'update-pill-label' }, label),
+    ),
+  );
+}
+
 async function checkUpdate() {
   const desktop = window.n0tsDesktop;
   if (!desktop?.checkUpdate) return toast('网页版不支持桌面更新', true);
   state.update = { ...state.update, status: 'checking' };
   renderUpdateBox();
+  renderUpdateBadge();
   try {
     state.update = await desktop.checkUpdate();
   } catch (err) {
     state.update = { ...state.update, status: 'error', message: err.message };
   }
   renderUpdateBox();
+  renderUpdateBadge();
 }
 
 async function downloadUpdate() {
@@ -4498,6 +4536,7 @@ async function downloadUpdate() {
   if (!desktop?.downloadUpdate) return;
   state.update = { ...state.update, status: 'downloading', percent: 0 };
   renderUpdateBox();
+  renderUpdateBadge();
   try {
     const result = await desktop.downloadUpdate();
     if (result) state.update = result;
@@ -4505,6 +4544,7 @@ async function downloadUpdate() {
     state.update = { ...state.update, status: 'error', message: err.message };
   }
   renderUpdateBox();
+  renderUpdateBadge();
 }
 
 async function installUpdate() {
@@ -4517,6 +4557,7 @@ async function installUpdate() {
     toast(err.message, true);
   }
   renderUpdateBox();
+  renderUpdateBadge();
 }
 
 function browseCardView(browse, onRefresh, onConnect) {

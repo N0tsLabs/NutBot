@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
-const { compareVersions, cleanVersion, pickAsset, repoInfo } = require('../src/desktop/updater.cjs');
+const { compareVersions, cleanVersion, pickAsset, repoInfo, buildPortableInstallerScript } = require('../src/desktop/updater.cjs');
 
 test('版本比较与 v 前缀', () => {
   assert.equal(cleanVersion('v0.2.0'), '0.2.0');
@@ -23,4 +23,13 @@ test('更新资产优先便携版，其次安装版', () => {
 
 test('GitHub 仓库从 package.json 读取', () => {
   assert.equal(repoInfo(), 'N0tsLabs/N0tsBot');
+});
+
+test('便携版更新脚本：等旧进程退出、覆盖再启动', () => {
+  const script = buildPortableInstallerScript('C:\\Apps\\NutBot-Portable.exe', 'C:\\Temp\\NutBot-new.exe', 4321);
+  assert.match(script, /Get-Process -Id \$pidToWait/);
+  assert.match(script, /Copy-Item -LiteralPath \$source -Destination \$target/);
+  assert.match(script, /Start-Process -FilePath \$target/);
+  assert.match(script, /4321/);
+  assert.match(script, /C:\\Apps\\NutBot-Portable\.exe/);
 });

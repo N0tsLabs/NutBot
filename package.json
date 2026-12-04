@@ -38,7 +38,7 @@
     "live:lan": "node scripts/live-lan.mjs",
     "dist": "node scripts/backup-before-build.mjs && electron-builder",
     "dist:dir": "electron-builder --dir",
-    "dist:win": "node scripts/backup-before-build.mjs && electron-builder --win portable --publish never",
+    "dist:win": "node scripts/backup-before-build.mjs && electron-builder --win --publish never",
     "dist:mac": "node scripts/backup-before-build.mjs && electron-builder --mac --publish never",
     "dist:mac:unsigned": "node scripts/backup-before-build.mjs && CSC_IDENTITY_AUTO_DISCOVERY=false electron-builder --mac --publish never",
     "dist:android": "node scripts/build-android.mjs",
@@ -60,12 +60,26 @@
     },
     "win": {
       "target": [
-        "portable"
+        "portable",
+        "nsis"
       ],
       "icon": "assets/icon.ico"
     },
     "portable": {
       "artifactName": "NutBot-Portable-${version}.${ext}"
+    },
+    "nsis": {
+      "artifactName": "NutBot-Setup-${version}.${ext}",
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "坚果助手",
+      "installerLanguages": [
+        "zh_CN"
+      ],
+      "language": "2052"
     },
     "publish": [
       {
