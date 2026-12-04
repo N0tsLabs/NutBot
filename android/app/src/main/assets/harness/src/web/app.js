@@ -41,6 +41,7 @@ const SCHEDULE_STATUS = {
 };
 const ROUTES = [
   ['assistant', '对话'],
+  ['console', '办公室'],
   ['automation', '自动化'],
   ['memory', '记忆'],
   ['connect', '连接'],
@@ -49,6 +50,7 @@ const ROUTES = [
 
 const PAGE_META = {
   assistant: ['对话', '和它说一句话，它自己决定做什么'],
+  console: ['办公室', '所有会话的实时状态'],
   connect: ['连接', '设备与渠道：把手机、电脑和 IM 接进来'],
   memory: ['记忆', '它记住的关于你的事，所有设备同步'],
   automation: ['自动化', '定时任务、技能与 MCP 配置'],
@@ -235,6 +237,30 @@ function chevronSvg(className) {
   return svg;
 }
 
+/** 余额查询按钮的 wallet 图标。 */
+function walletSvg(className) {
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('class', className);
+  svg.setAttribute('fill', 'none');
+  svg.setAttribute('stroke', 'currentColor');
+  svg.setAttribute('stroke-width', '1.7');
+  svg.setAttribute('stroke-linecap', 'round');
+  svg.setAttribute('stroke-linejoin', 'round');
+  svg.setAttribute('aria-hidden', 'true');
+  for (const d of [
+    'M3 7h16a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h11',
+    'M3 9h18',
+    'M16 13h2',
+  ]) {
+    const path = document.createElementNS(ns, 'path');
+    path.setAttribute('d', d);
+    svg.append(path);
+  }
+  return svg;
+}
+
 function toolIcon(name) {
   if (TOOL_ICONS[name]) return TOOL_ICONS[name];
   if (name?.startsWith('mcp_')) return '🔌';
@@ -270,65 +296,12 @@ function toolDigest(name, args) {
 }
 
 /** 展开后的详细信息：参数 + 这次实际做了什么、结果是什么。 */
-function toolDetailSections(message) {
-  const args = message.args || {};
-  const result = message.result || {};
-  const sections = [{ label: '调用参数', content: JSON.stringify(args, null, 2) }];
-  const clamp = (value, max = 2000) => {
-    const text = String(value ?? '');
-    return text.length > max ? `${text.slice(0, max)}\n…（已截断）` : text;
-  };
-
-  if (!message.ok) {
-    sections.push({ label: '失败原因', content: clamp(result.error || '执行失败') });
-    return sections;
-  }
-
-  switch (message.tool) {
-    case 'run': {
-      const lines = [`命令：${args.command || ''}`, `退出码：${result.code ?? '-'}`];
-      if (result.stdout) lines.push('', '输出：', clamp(result.stdout));
-      if (result.stderr) lines.push('', '错误输出：', clamp(result.stderr));
-      sections.push({ label: '执行结果', content: lines.join('\n') });
-      break;
-    }
-    case 'read_file':
-      sections.push({ label: '读取结果', content: `路径：${args.path}\n大小：${fmtBytes(result.bytes)}\n\n${clamp(result.text)}` });
-      break;
-    case 'write_file':
-      sections.push({ label: '写入结果', content: `路径：${args.path}\n写入：${fmtBytes(result.bytes)}` });
-      break;
-    case 'copy_file':
-      sections.push({ label: '复制结果', content: `${result.from} → ${result.to}\n${args.path} → ${args.dest}\n大小：${fmtBytes(result.bytes)}` });
-      break;
-    case 'list_dir': {
-      const entries = Array.isArray(result.entries) ? result.entries : [];
-      sections.push({
-        label: `目录内容（${entries.length} 项）`,
-        content: entries.slice(0, 100).map((entry) => `${entry.type === 'dir' ? '📁' : '📄'} ${entry.name}${entry.type === 'dir' ? '/' : `  ${fmtBytes(entry.size)}`}`).join('\n') || '（空目录）',
-      });
-      break;
-    }
-    case 'list_devices': {
-      const devices = Array.isArray(result.devices) ? result.devices : [];
-      sections.push({ label: '设备列表', content: devices.map((d) => `${d.name}${d.self ? '（本机）' : ''}  ${d.online === false ? '离线' : '在线'}  ${d.endpoint || ''}`).join('\n') });
-      break;
-    }
-    case 'update_persona': {
-      const changed = Object.entries(args).filter(([, value]) => value !== undefined && value !== '').map(([key, value]) => `${key}：${String(value).slice(0, 120)}`);
-      sections.push({ label: '更新内容', content: changed.join('\n') || '（没有字段变化）' });
-      break;
-    }
-    default:
-      if (result.text) sections.push({ label: '结果', content: clamp(result.text) });
-      else sections.push({ label: '结果', content: clamp(JSON.stringify(result, null, 2)) });
-  }
-  return sections;
-}
+const EMBED_CHAT = new URLSearchParams(location.search).get('embed') === 'chat';
 
 const state = {
   token: localStorage.getItem('n0ts.token') || '',
   route: 'assistant',
+  mode: localStorage.getItem('n0ts.mode') === 'console' ? 'console' : 'software',
   bootstrap: null,
   devices: [],
   tasks: [],
@@ -355,6 +328,8 @@ const state = {
     streaming: '',
     pendingImages: [],
     pendingFiles: [],
+    replyTo: null,
+    openDetails: new Set(),
     pendingOpenId: '',
     pendingPick: {},
     pendingDraft: {},
@@ -369,6 +344,15 @@ const state = {
   },
   voice: { ptt: false, hotkey: 'Ctrl+Shift+Space' },
   update: { status: 'idle' },
+  notifyEnabled: localStorage.getItem('n0ts.notify') !== '0',
+  sessionStatus: new Map(),
+  notifiedAt: new Map(),
+  balance: { providers: [], updatedAt: '', loading: false, error: '' },
+  balanceTimer: null,
+  balanceModalOpen: false,
+  balanceNotify: localStorage.getItem('n0ts.balanceNotify') !== '0',
+  balanceSignature: '',
+  goPlan: localStorage.getItem('n0ts.goPlan') || 'go',
 };
 
 const $ = (selector, root = document) => root.querySelector(selector);
@@ -381,16 +365,29 @@ const THEME_KEY = 'n0ts.theme';
 function applyTheme(theme, persist = true) {
   const next = theme === 'light' ? 'light' : 'dark';
   document.documentElement.dataset.theme = next;
-  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', next === 'light' ? '#f5f5f7' : '#000000');
+  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', next === 'light' ? '#eae7e0' : '#131511');
   const icon = $('#theme-icon');
   const label = $('#theme-label');
   if (icon) icon.textContent = next === 'light' ? '☀' : '☾';
   if (label) label.textContent = next === 'light' ? '浅色' : '深色';
   if (persist) localStorage.setItem(THEME_KEY, next);
+  try {
+    $('.office-frame')?.contentWindow?.postMessage({ type: 'n0ts:theme', theme: next }, location.origin);
+  } catch {
+    /* iframe 未就绪 */
+  }
+}
+
+/** 主题除了本地 localStorage，还写进软件数据，换端口/重装/清缓存也能恢复。 */
+function saveThemeToServer(theme) {
+  if (theme !== 'dark' && theme !== 'light') return;
+  api('/api/config', { method: 'PUT', body: { ui: { theme } } }).catch(() => {});
 }
 
 function toggleTheme() {
-  applyTheme(document.documentElement.dataset.theme === 'light' ? 'dark' : 'light');
+  const next = document.documentElement.dataset.theme === 'light' ? 'dark' : 'light';
+  applyTheme(next);
+  saveThemeToServer(next);
 }
 
 applyTheme(localStorage.getItem(THEME_KEY) || 'dark', false);
@@ -413,6 +410,32 @@ function toggleSidebar() {
 }
 $('#sidebar-collapse')?.addEventListener('click', toggleSidebar);
 applySidebarCollapsed(localStorage.getItem(SIDEBAR_KEY) === '1', false);
+
+/* -------------------------------- 模式 --------------------------------- */
+
+const MODE_KEY = 'n0ts.mode';
+
+/** 软件模式 / 办公室模式：办公室模式整页都是办公室，不再有侧边栏。 */
+function applyMode(mode, persist = true) {
+  const next = mode === 'console' ? 'console' : 'software';
+  state.mode = next;
+  document.body.dataset.mode = next;
+  $('#app')?.setAttribute('data-mode', next);
+  if (persist) localStorage.setItem(MODE_KEY, next);
+  closeMobileSidebar();
+  const toggle = $('#console-toggle');
+  if (toggle) {
+    toggle.title = next === 'console' ? '返回软件模式' : '进入办公室模式';
+    toggle.setAttribute('aria-pressed', next === 'console' ? 'true' : 'false');
+  }
+}
+
+function toggleMode() {
+  if (state.route === 'console') navigate('assistant');
+  else navigate('console');
+}
+
+$('#console-toggle')?.addEventListener('click', toggleMode);
 
 /* --------------------------------- DOM --------------------------------- */
 
@@ -449,56 +472,135 @@ function append(node, children) {
  * 下拉选择器：不用原生 <select>，避免系统菜单和整体风格割裂。
  * 返回 { el, value, set, setOptions }，弹层向上展开（输入框在底部）。
  */
-function menuSelect({ id = '', title = '', value = '', options = [], onChange = null, className = '', align = 'left' }) {
+function menuSelect({
+  id = '',
+  title = '',
+  value = '',
+  options = [],
+  onChange = null,
+  className = '',
+  align = 'left',
+  searchable = false,
+  searchPlaceholder = '搜索…',
+}) {
   const label = h('span', { class: 'menu-select-label' });
   const caret = h('span', { class: 'menu-select-caret', 'aria-hidden': 'true' });
   const button = h('button', { type: 'button', id, class: 'menu-select-button', title, 'aria-haspopup': 'listbox' }, label, caret);
-  const popup = h('div', { class: 'menu-select-popup hidden', role: 'listbox' });
+  const popup = h('div', { class: `menu-select-popup hidden${searchable ? ' searchable' : ''}` });
+  const list = h('div', { class: 'menu-select-list', role: 'listbox' });
+  const search = searchable
+    ? h('div', { class: 'menu-search' },
+      h('input', {
+        class: 'menu-search-input',
+        type: 'search',
+        placeholder: searchPlaceholder,
+        autocomplete: 'off',
+        spellcheck: 'false',
+        oninput: (event) => {
+          query = event.currentTarget.value;
+          activeIndex = -1;
+          render();
+        },
+      }),
+    )
+    : null;
+  if (search) popup.append(search);
+  popup.append(list);
   const root = h('div', { class: `menu-select${align === 'right' ? ' align-right' : ''} ${className}` }, button, popup);
   let current = value;
   let items = options;
+  let query = '';
+  let activeIndex = -1;
   let onDoc = null;
 
   const close = () => {
     popup.classList.add('hidden');
     root.classList.remove('open');
+    query = '';
+    activeIndex = -1;
+    if (search) search.querySelector('input').value = '';
     if (onDoc) {
       document.removeEventListener('pointerdown', onDoc, true);
       onDoc = null;
     }
   };
+  const filtered = () => {
+    const tokens = query.toLowerCase().split(/\s+/).filter(Boolean);
+    if (!tokens.length) return items;
+    return items.filter((item) => {
+      const haystack = `${item.label || ''} ${item.value || ''}`.toLowerCase();
+      return tokens.every((token) => haystack.includes(token));
+    });
+  };
+  const select = (item) => {
+    if (!item) return;
+    if (item.value !== current) {
+      current = item.value;
+      render();
+      onChange?.(current);
+    }
+    close();
+  };
   const render = () => {
     const found = items.find((item) => item.value === current);
     label.textContent = found?.label || items[0]?.label || '选择';
     button.disabled = !items.length;
-    popup.replaceChildren(...items.map((item) => h('button', {
-      type: 'button',
-      role: 'option',
-      class: `menu-item${item.value === current ? ' active' : ''}`,
-      'aria-selected': String(item.value === current),
-      onclick: () => {
-        if (item.value !== current) {
-          current = item.value;
-          render();
-          onChange?.(current);
-        }
-        close();
-      },
-    }, item.label)));
+    const visible = filtered();
+    if (activeIndex >= visible.length) activeIndex = visible.length - 1;
+    list.replaceChildren(...(visible.length
+      ? visible.map((item, index) => h('button', {
+        type: 'button',
+        role: 'option',
+        class: `menu-item${item.value === current ? ' active' : ''}${index === activeIndex ? ' keyboard' : ''}`,
+        'aria-selected': String(item.value === current),
+        onclick: () => select(item),
+        onmouseenter: () => { activeIndex = index; },
+      }, item.label))
+      : [h('div', { class: 'menu-empty' }, searchable ? '没有匹配的模型' : '没有选项')]));
+  };
+
+  const open = () => {
+    root.classList.add('open');
+    popup.classList.remove('hidden');
+    query = '';
+    if (search) search.querySelector('input').value = '';
+    const visible = filtered();
+    activeIndex = Math.max(0, visible.findIndex((item) => item.value === current));
+    render();
+    onDoc = (pointer) => {
+      if (!root.contains(pointer.target)) close();
+    };
+    document.addEventListener('pointerdown', onDoc, true);
+    if (search) setTimeout(() => search.querySelector('input')?.focus(), 0);
   };
 
   button.addEventListener('click', (event) => {
     event.stopPropagation();
     if (!popup.classList.contains('hidden')) return close();
-    root.classList.add('open');
-    popup.classList.remove('hidden');
-    onDoc = (pointer) => {
-      if (!root.contains(pointer.target)) close();
-    };
-    document.addEventListener('pointerdown', onDoc, true);
+    open();
   });
   root.addEventListener('keydown', (event) => {
-    if (event.key === 'Escape') close();
+    if (event.key === 'Escape') {
+      close();
+      return;
+    }
+    if (!searchable) return;
+    const visible = filtered();
+    if (!visible.length) return;
+    if (event.key === 'ArrowDown') {
+      event.preventDefault();
+      activeIndex = (activeIndex + 1) % visible.length;
+      render();
+      list.querySelectorAll('.menu-item')[activeIndex]?.scrollIntoView({ block: 'nearest' });
+    } else if (event.key === 'ArrowUp') {
+      event.preventDefault();
+      activeIndex = (activeIndex - 1 + visible.length) % visible.length;
+      render();
+      list.querySelectorAll('.menu-item')[activeIndex]?.scrollIntoView({ block: 'nearest' });
+    } else if (event.key === 'Enter') {
+      event.preventDefault();
+      select(visible[activeIndex] || visible[0]);
+    }
   });
   render();
 
@@ -767,6 +869,10 @@ async function boot() {
     history.replaceState(null, '', `${location.pathname}${location.search}`);
   }
 
+  // 桌面端的 iframe 里拿不到 preload 注入的 token，办公室会把 token 带在地址上。
+  const queryToken = new URLSearchParams(location.search).get('token');
+  if (queryToken) state.token = queryToken;
+
   if (!window.n0tsDesktop?.token && !state.token) {
     state.token = localStorage.getItem('n0ts.token') || '';
   }
@@ -786,6 +892,11 @@ async function boot() {
     showLogin();
     return;
   }
+  if (EMBED_CHAT) {
+    document.body.classList.add('embed-chat');
+    const theme = new URLSearchParams(location.search).get('theme');
+    if (theme === 'dark' || theme === 'light') applyTheme(theme, false);
+  }
   showApp();
   await refreshAll();
   window.n0tsDesktop?.onUpdateStatus?.((status) => {
@@ -797,13 +908,31 @@ async function boot() {
     if (status?.status === 'downloaded') toast('更新已下载，重启后安装');
     renderUpdateBox();
   });
+  window.n0tsDesktop?.onOpenSession?.((sid) => {
+    void openSessionFromOffice(sid || 'main');
+  });
+  window.n0tsDesktop?.onNavigate?.((route) => {
+    if (['assistant', 'console', 'models', 'settings'].includes(route)) navigate(route);
+  });
+  window.n0tsDesktop?.onNotifyChanged?.((enabled) => {
+    state.notifyEnabled = Boolean(enabled);
+    localStorage.setItem('n0ts.notify', state.notifyEnabled ? '1' : '0');
+    toast(state.notifyEnabled ? '系统通知已开启' : '系统通知已关闭');
+    if (state.route === 'settings') render({ silent: true });
+  });
   api('/api/voice/status')
     .then((voice) => {
       if (voice?.hotkey) state.voice.hotkey = voice.hotkey;
     })
     .catch(() => {});
   connectEvents();
-  navigate(location.hash.slice(1) || 'assistant');
+  if (EMBED_CHAT) {
+    const sid = new URLSearchParams(location.search).get('sid') || 'main';
+    await openSessionFromOffice(sid);
+    try { window.parent.postMessage({ type: 'n0ts:embed-ready' }, location.origin); } catch { /* 非 iframe */ }
+    return;
+  }
+  navigate(location.hash.slice(1) || (state.mode === 'console' ? 'console' : 'assistant'));
 }
 
 function storeToken(token) {
@@ -844,8 +973,31 @@ async function refreshAll() {
     refreshSkills(),
     refreshOnlineDevices(),
     refreshOutbox(),
-    api('/api/config').then((data) => { state.workspace = data.workspace || data.workspaceDefault || ''; }).catch(() => {}),
+    refreshSessions(),
+    refreshBalance(),
+    api('/api/config').then((data) => {
+      state.workspace = data.workspace || data.workspaceDefault || '';
+      state.notifyEnabled = data?.ui?.notify !== false;
+      state.balanceNotify = data?.balanceNotify !== false;
+      state.goPlan = data?.ui?.goPlan || 'go';
+      localStorage.setItem('n0ts.notify', state.notifyEnabled ? '1' : '0');
+      localStorage.setItem('n0ts.balanceNotify', state.balanceNotify ? '1' : '0');
+      const theme = data?.ui?.theme;
+      if (theme === 'dark' || theme === 'light') {
+        applyTheme(theme);
+      } else {
+        // 老版本只存了 localStorage：第一次启动时把已有选择迁移到软件数据里。
+        const local = localStorage.getItem(THEME_KEY);
+        if (local === 'dark' || local === 'light') saveThemeToServer(local);
+      }
+    }).catch(() => {}),
   ]);
+  clearInterval(state.balanceTimer);
+  // 额度变化比任务状态频繁，页面一直开着时 10 秒刷新一次；服务端有 8 秒缓存，不会真的每 10 秒打供应商。
+  state.balanceTimer = setInterval(() => { void refreshBalance(); }, 10 * 1000);
+  const refreshBalanceOnReturn = () => { if (document.visibilityState === 'visible') void refreshBalance(true); };
+  document.addEventListener('visibilitychange', refreshBalanceOnReturn);
+  window.addEventListener('focus', refreshBalanceOnReturn);
   renderChrome();
   clearInterval(state.onlineTimer);
   state.onlineTimer = setInterval(refreshOnlineDevices, 10_000);
@@ -1007,12 +1159,34 @@ async function refreshOnlineDevices() {
 
 /** 侧边栏角标：只显示需要用户处理的会话。 */
 function renderNavBadges() {
-  const badge = $('#nav-badge-chat');
-  if (!badge) return;
   const tasks = state.chat.sessions?.tasks || [];
   const count = tasks.filter((task) => !task.archived && ['waiting', 'blocked', 'review'].includes(task.status)).length;
-  badge.textContent = count ? String(count) : '';
-  badge.classList.toggle('hidden', !count);
+  const badge = document.getElementById('nav-badge-office');
+  if (badge) {
+    badge.textContent = count ? String(count) : '';
+    badge.classList.toggle('hidden', !count);
+    badge.title = count ? `${count} 个会话待处理` : '';
+  }
+}
+
+/** 办公室底栏：软件层面的实时状态，不只显示聊天元信息。 */
+function renderOfficeFooter() {
+  const node = $('#app-status');
+  if (!node) return;
+  const tasks = (state.chat.sessions?.tasks || []).filter((task) => !task.archived);
+  const active = tasks.filter((task) => ['running', 'waiting', 'review', 'blocked'].includes(task.status));
+  const pending = tasks.filter((task) => ['waiting', 'blocked'].includes(task.status)).length;
+  const devices = state.devices || [];
+  const online = devices.filter((device) => device.online !== false).length;
+  const syncText = state.conn?.online === false ? '重连中' : '实时同步';
+  const left = h('span', { class: 'app-status-left' },
+    `办公室 · ${syncText} · ${tasks.length} 个会话 · ${active.length} 个活跃 · ${pending} 个待处理`,
+  );
+  const right = h('span', { class: 'app-status-right' },
+    h('span', { class: `dot ${online ? 'on' : 'off'}`, title: online ? '实时同步已连接' : '等待连接' }),
+    h('span', {}, `${online} 台设备在线`),
+  );
+  node.replaceChildren(left, right);
 }
 
 function renderChrome() {
@@ -1039,6 +1213,8 @@ function renderChrome() {
     button.classList.toggle('active', button.dataset.route === navActive);
   }
   renderNavBadges();
+  renderBalanceWidget();
+  if (state.route === 'console') renderOfficeFooter();
   if (state.route !== 'assistant') document.getElementById('approval-layer')?.classList.add('hidden');
 }
 
@@ -1066,6 +1242,7 @@ function connectEvents() {
   });
   source.addEventListener('state.updated', () => {
     if (['memory', 'automation', 'settings'].includes(state.route)) render({ silent: true });
+    if (state.route === 'console') scheduleSessionRefresh();
   });
   source.addEventListener('schedule.updated', () => {
     if (state.route === 'automation') render({ silent: true });
@@ -1077,6 +1254,15 @@ function connectEvents() {
     // 会话列表任何时候都更新（别的会话完成要能看见）。
     if (['session.created', 'session.updated', 'run.end', 'message'].includes(payload.type)) {
       scheduleSessionRefresh();
+    }
+    if (payload.type === 'session.updated' && payload.session) noteSessionStatus(payload.session);
+    if (payload.type === 'session.created' && payload.session) {
+      state.sessionStatus.set(payload.session.id, payload.session.status);
+    }
+    if (payload.type === 'balance.alert') {
+      notifyBalanceAlert(payload);
+      void refreshBalance();
+      return;
     }
     if (sid !== current) return;
     if (payload.type === 'run.start') {
@@ -1152,17 +1338,86 @@ function scheduleSessionRefresh() {
   sessionRefreshTimer = setTimeout(() => { void refreshSessions(); }, 260);
 }
 
-let taskRefreshTimer = null;
-function scheduleTaskRefresh() {
-  clearTimeout(taskRefreshTimer);
-  taskRefreshTimer = setTimeout(async () => {
-    await refreshTasks();
-  }, 300);
+const NOTIFY_STATUS = {
+  done: '任务完成',
+  review: '等你验收',
+  blocked: '任务卡住了',
+  waiting: '需要你决定',
+};
+
+function canNotify() {
+  if (state.notifyEnabled === false) return false;
+  if (window.n0tsDesktop?.notify) return true;
+  return typeof Notification !== 'undefined' && Notification.permission === 'granted';
+}
+
+/** 真正弹系统通知；桌面走原生，浏览器走 Notification API。 */
+function sendSystemNotification({ title, body, sid = 'main', tag = '' }) {
+  const named = /坚果助手|NutBot/.test(String(title || '')) ? title : `坚果助手 · ${title || '通知'}`;
+  if (window.n0tsDesktop?.notify) {
+    window.n0tsDesktop.notify({ title: named, body, sid, tag }).catch(() => {});
+    return true;
+  }
+  if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return false;
+  try {
+    const note = new Notification(named, { body, tag: tag || undefined, icon: '/icon.png' });
+    note.onclick = () => {
+      window.focus();
+      if (sid && sid !== 'main') void openSessionFromOffice(sid);
+      note.close();
+    };
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** 任务进入终态/待处理时提醒；窗口在前台且聚焦时不打扰。 */
+function maybeNotifySession(session, options = {}) {
+  if (!session || !NOTIFY_STATUS[session.status]) return;
+  if (session.id === 'main' || session.kind === 'main') return;
+  if (session.isSubagent || session.archived || session.notify === false) return;
+  if (!canNotify()) return;
+  if (!options.force && document.visibilityState === 'visible' && document.hasFocus()) return;
+  const key = `${session.id}:${session.status}`;
+  const now = Date.now();
+  if (now - (state.notifiedAt.get(key) || 0) < 5 * 60 * 1000) return;
+  state.notifiedAt.set(key, now);
+  sendSystemNotification({
+    title: `${NOTIFY_STATUS[session.status]}：${session.title || '任务'}`,
+    body: String(session.lastLine || '').slice(0, 180),
+    sid: session.id,
+    tag: key,
+  });
+}
+
+/** 余额快用完：助理消息已经写进主会话，这里再补一个系统通知。 */
+function notifyBalanceAlert(payload) {
+  if (!payload?.provider) return;
+  if (document.visibilityState === 'visible' && document.hasFocus()) return;
+  sendSystemNotification({
+    title: `额度不足：${payload.provider.name || '服务商'}`,
+    body: String(payload.text || '').slice(0, 180),
+    sid: 'main',
+    tag: `balance:${payload.provider.id}:${payload.provider.kind || ''}`,
+  });
+}
+
+function noteSessionStatus(session) {
+  if (!session?.id) return;
+  const prev = state.sessionStatus.get(session.id);
+  state.sessionStatus.set(session.id, session.status);
+  if (prev && prev !== session.status) maybeNotifySession(session);
+}
+
+function trackSessionStatuses(tasks) {
+  for (const task of tasks || []) noteSessionStatus(task);
 }
 
 function setConn(online, text) {
   state.conn = { online: Boolean(online), text: String(text || '') };
   renderOnlineDevices();
+  if (state.route === 'console') renderOfficeFooter();
 }
 
 /* --------------------------------- 路由 --------------------------------- */
@@ -1183,21 +1438,80 @@ function normalizeRoute(route) {
     return 'connect';
   }
   if (route === 'models') return 'models';
+  if (route === 'office' || route === 'console') return 'console';
   return ROUTES.some(([id]) => id === route) ? route : 'assistant';
 }
 
 function navigate(route, options = {}) {
   route = normalizeRoute(route);
   state.route = route;
+  applyMode(route === 'console' ? 'console' : 'software', options.push !== false);
   if (options.push !== false) location.hash = route;
   closeMobileSidebar();
   renderChrome();
+  // 进入模型/额度相关页面时强制刷新一次，不等 10 秒轮询。
+  if (route === 'models') void refreshBalance(true);
   render();
+}
+
+/** 办公室 iframe：把当前登录令牌和主题传进去。 */
+function sendOfficeAuth(frame = $('.office-frame')) {
+  const target = frame?.contentWindow;
+  if (!target) return;
+  target.postMessage({
+    type: 'n0ts:auth',
+    token: state.token,
+    theme: document.documentElement.dataset.theme || 'dark',
+  }, location.origin);
+}
+
+function focusAssistantComposer() {
+  state.chat.sessionId = 'main';
+  state.chat.messages = [];
+  state.chat.streaming = '';
+  state.chat.pending = false;
+  state.chat.activity = '';
+  state.chat.approvals = [];
+  state.chat.replyTo = null;
+  state.chat.loaded = false;
+  navigate('assistant');
+  setTimeout(() => $('#chat-input')?.focus(), 120);
+}
+
+/** 从办公室进入某个会话：先切会话，再渲染对话页。 */
+async function openSessionFromOffice(sid) {
+  const id = String(sid || 'main');
+  if (id !== 'main') {
+    if (!(state.chat.sessions.tasks || []).some((task) => task.id === id)) {
+      await refreshSessions().catch(() => {});
+    }
+    if (!(state.chat.sessions.tasks || []).some((task) => task.id === id)) {
+      toast('这个会话已经不存在或已归档');
+      return;
+    }
+  }
+  state.chat.sessionId = id;
+  state.chat.messages = [];
+  state.chat.streaming = '';
+  state.chat.pending = false;
+  state.chat.activity = '';
+  state.chat.approvals = [];
+  state.chat.replyTo = null;
+  state.chat.loaded = false;
+  navigate('assistant');
+  try {
+    await api('/api/sessions/update', { method: 'POST', body: { sid: id, action: 'read' } });
+  } catch {
+    /* 已归档/不存在时忽略 */
+  }
+  await refreshSessions().catch(() => {});
+  setTimeout(() => $('#chat-input')?.focus(), 160);
 }
 
 async function render(options = {}) {
   const container = view();
   container.classList.toggle('chat-view', state.route === 'assistant');
+  container.classList.toggle('office-view', state.route === 'console');
   const activeId = document.activeElement?.id || '';
   const selection = document.activeElement?.selectionStart ?? null;
   if (!options.silent) container.replaceChildren(h('div', { class: 'empty' }, '加载中…'));
@@ -1319,13 +1633,6 @@ function upsertChatMessage(message) {
   const index = state.chat.messages.findIndex((item) => item.id === message.id);
   if (index >= 0) state.chat.messages[index] = message;
   else state.chat.messages.push(message);
-}
-
-function fmtBytes(bytes) {
-  const size = Number(bytes) || 0;
-  if (size < 1024) return `${size} B`;
-  if (size < 1024 * 1024) return `${(size / 1024).toFixed(1)} KB`;
-  return `${(size / 1024 / 1024).toFixed(1)} MB`;
 }
 
 function inlineText(text) {
@@ -1513,14 +1820,72 @@ function openImageViewer(src, alt = '图片') {
 }
 
 
-function chatMessageNode(message) {
+function replyButton(message) {
+  if (!message || message.role === 'user' || message.internal) return null;
+  return h('button', {
+    class: 'chat-reply',
+    type: 'button',
+    title: '回复这一条',
+    onclick: (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      setReplyTo(message);
+    },
+  }, '回复');
+}
+
+function setReplyTo(message) {
+  if (!message) return;
+  const session = currentSession();
+  const title = message.taskCard?.title
+    || (state.chat.sessionId !== 'main' ? session?.title : '')
+    || '';
+  const targetSessionId = message.taskCard?.id
+    || (state.chat.sessionId !== 'main' ? state.chat.sessionId : 'main');
+  state.chat.replyTo = {
+    messageId: String(message.id || ''),
+    targetSessionId,
+    title: String(title || '').slice(0, 120),
+    quote: String(message.text || '').trim().slice(0, 240),
+  };
+  renderReplyBar();
+  $('#chat-input')?.focus();
+}
+
+function clearReplyTo() {
+  state.chat.replyTo = null;
+  renderReplyBar();
+}
+
+function renderReplyBar() {
+  const bar = $('#chat-reply-bar');
+  if (!bar) return;
+  const reply = state.chat.replyTo;
+  bar.hidden = !reply;
+  bar.replaceChildren();
+  if (!reply) return;
+  bar.append(
+    h('div', { class: 'reply-main' },
+      h('b', {}, reply.title ? `回复 ${reply.title}` : '回复这一条'),
+      h('span', {}, reply.quote || '（没有可引用的文字）'),
+    ),
+    h('button', {
+      class: 'reply-close',
+      type: 'button',
+      title: '取消回复',
+      onclick: clearReplyTo,
+    }, '×'),
+  );
+}
+
+function chatMessageNode(message, options = {}) {
   const mine = message.role === 'user';
   const error = message.kind === 'error';
   const images = (message.images || [])
     .map((item) => (typeof item === 'string' ? item : item?.sha))
     .filter(Boolean)
     .map((sha) => {
-      const src = `/api/blobs/${sha}?token=${encodeURIComponent(state.token)}`;
+      const src = `/api/blobs/${sha}?token=${encodeURIComponent(state.token)}&v=2`;
       const img = h('img', {
         class: 'chat-image',
         src,
@@ -1530,12 +1895,17 @@ function chatMessageNode(message) {
         title: '点击查看大图',
         onclick: () => openImageViewer(src, '图片'),
       });
+      const frame = h('div', { class: 'chat-image-frame' }, img);
       const markLoaded = () => img.classList.add('loaded');
       img.addEventListener('load', markLoaded, { once: true });
-      img.addEventListener('error', markLoaded, { once: true });
+      img.addEventListener('error', () => {
+        markLoaded();
+        frame.classList.add('broken');
+        frame.setAttribute('data-label', '图片加载失败');
+      }, { once: true });
       // 缓存命中时 load 可能在监听器挂上之前就结束了。
       if (img.complete) queueMicrotask(markLoaded);
-      return h('div', { class: 'chat-image-frame' }, img);
+      return frame;
     });
   const files = (message.files || []).map((file) =>
     h('div', { class: 'chat-file-item', title: file.path || file.name },
@@ -1544,21 +1914,13 @@ function chatMessageNode(message) {
     ),
   );
   const textNode = h('div', { class: `chat-text${mine ? '' : ' rich'}` }, mine ? (message.text || '') : richText(message.text));
-  const metaNode = message.compact ? null : h('div', { class: 'chat-meta' },
-    fmtTime(message.at),
-    message.model ? ` · ${message.model}` : '',
-    message.usage?.input || message.usage?.output
-      ? ` · ${Number(message.usage.input || 0) + Number(message.usage.output || 0)} tokens`
-      : '',
-    h('button', {
-      class: 'chat-copy',
-      title: '复制这段文字',
-      onclick: async () => {
-        const ok = await copy(message.text || '');
-        toast(ok ? '已复制' : '复制失败', !ok);
-      },
-    }, '复制'),
-  );
+  const quoteNode = mine && message.replyTo && typeof message.replyTo === 'object'
+    ? h('div', { class: 'chat-quote' },
+      h('b', {}, message.replyTo.title ? `回复 ${message.replyTo.title}` : '回复上一条'),
+      h('span', {}, message.replyTo.quote || ''),
+    )
+    : null;
+  const metaNode = message.compact || options.showMeta === false ? null : chatFootNode(message);
   const hasText = String(message.text || '').trim().length > 0 || Boolean(message.taskCard);
 
   // 图片消息：不用气泡，直接一张图；说明文字放图下面
@@ -1577,6 +1939,7 @@ function chatMessageNode(message) {
   return h('div', { class: `chat-msg ${mine ? 'user' : 'assistant'}${images.length ? ' has-image' : ''}` },
     hasText
       ? h('div', { class: `chat-bubble${error ? ' error' : ''}` },
+        quoteNode,
         textNode,
         message.taskCard ? taskCardNode(message.taskCard) : null,
         files.length ? h('div', { class: 'chat-files' }, files) : null,
@@ -1587,39 +1950,65 @@ function chatMessageNode(message) {
   );
 }
 
-/** 一轮结束的折叠摘要：用时 / 步数 / 工具数 / token，展开看工具流水。 */
-function runSummaryNode(message, tools) {
-  const parts = [];
-  if (message.runMs != null) parts.push(`用时 ${fmtElapsed(message.runMs)}`);
-  if (message.steps) parts.push(`${message.steps} 步`);
-  if (message.toolCount) parts.push(`${message.toolCount} 次工具`);
+/**
+ * 工具详情：按钮和面板分开返回。
+ * 这样「详情 / 回复 / 复制」始终在同一行，展开时只有面板往下长，按钮不会换行。
+ */
+function runDetailNode(message, tools) {
+  const key = message._key || message.id || message.runId || 'run';
+  const isOpen = state.chat.openDetails?.has(key);
+  const panel = h('div', { class: 'run-steps', hidden: !isOpen },
+    ...tools.map((tool, index) => h('div', { class: `run-step${tool.ok ? '' : ' bad'}` },
+      h('span', { class: 'run-step-no' }, String((tool.step ?? index) + 1)),
+      h('span', { class: 'run-step-icon' }, toolIcon(tool.tool)),
+      h('span', { class: 'run-step-name' }, toolLabel(tool.tool)),
+      h('span', { class: 'run-step-arg' }, toolDigest(tool.tool, tool.args)),
+      h('span', { class: 'run-step-ms' }, tool.ms != null ? fmtElapsed(tool.ms) : ''),
+      h('span', { class: `run-step-state${tool.ok ? '' : ' bad'}` }, tool.ok ? '完成' : '失败'),
+    )),
+  );
+  const caret = chevronSvg('chat-detail-caret');
+  const toggle = h('button', {
+    class: 'chat-detail',
+    type: 'button',
+    'aria-expanded': isOpen ? 'true' : 'false',
+    title: '查看这一轮的工具调用',
+    onclick: (event) => {
+      event.preventDefault();
+      const closing = !panel.hidden;
+      panel.hidden = closing;
+      toggle.setAttribute('aria-expanded', closing ? 'false' : 'true');
+      if (!state.chat.openDetails) state.chat.openDetails = new Set();
+      if (closing) state.chat.openDetails.delete(key);
+      else state.chat.openDetails.add(key);
+    },
+  }, '详情', caret);
+  return { toggle, panel };
+}
+
+/** 所有消息共用的页脚：时间 / 模型 / token + 详情 + 回复 + 复制。 */
+function chatFootNode(message, tools = []) {
+  const mine = message.role === 'user';
+  const parts = [fmtTime(message.at)];
+  if (message.model) parts.push(message.model);
   const tokens = Number(message.usage?.input || 0) + Number(message.usage?.output || 0);
   if (tokens) parts.push(`${(tokens / 1000).toFixed(1)}k tokens`);
-  if (!parts.length && !tools.length) return null;
-
-  const failed = message.kind === 'error';
-  // 默认不展示“用时/步数/工具数”这些过程指标；用户想看时再展开详情。
-  const head = h('span', { class: 'run-summary-text' },
-    h('span', { class: `run-summary-dot${failed ? ' bad' : ''}` }),
-    failed ? '出错' : '详情',
-  );
-
-  if (!tools.length) {
-    return h('div', { class: 'run-summary static' }, head);
-  }
-
-  return h('details', { class: 'run-summary' },
-    h('summary', {}, head, chevronSvg('run-summary-caret')),
-    h('div', { class: 'run-steps' },
-      ...tools.map((tool, index) => h('div', { class: `run-step${tool.ok ? '' : ' bad'}` },
-        h('span', { class: 'run-step-no' }, String((tool.step ?? index) + 1)),
-        h('span', { class: 'run-step-icon' }, toolIcon(tool.tool)),
-        h('span', { class: 'run-step-name' }, toolLabel(tool.tool)),
-        h('span', { class: 'run-step-arg' }, toolDigest(tool.tool, tool.args)),
-        h('span', { class: 'run-step-ms' }, tool.ms != null ? fmtElapsed(tool.ms) : ''),
-        h('span', { class: `run-step-state${tool.ok ? '' : ' bad'}` }, tool.ok ? '完成' : '失败'),
-      )),
+  const detail = !mine && tools.length ? runDetailNode(message, tools) : null;
+  return h('div', { class: 'chat-foot' },
+    h('div', { class: 'chat-foot-row' },
+      h('span', { class: 'chat-time' }, parts.join(' · ')),
+      detail?.toggle || null,
+      mine ? null : replyButton(message),
+      h('button', {
+        class: 'chat-copy',
+        title: mine ? '复制这段文字' : '复制这一轮的文字',
+        onclick: async () => {
+          const ok = await copy(message.text || '');
+          toast(ok ? '已复制' : '复制失败', !ok);
+        },
+      }, '复制'),
     ),
+    detail?.panel || null,
   );
 }
 
@@ -1738,18 +2127,33 @@ function chatNodes() {
     toolByRun.get(key).push(message);
   }
   const visible = state.chat.messages.filter((message) => message.role !== 'tool' && !message.internal);
-  visible.forEach((message, index) => {
-    const node = chatMessageNode(message);
-    nodes.push(keyed(node, `msg:${message.id}`, messageSignature(message)));
-    const isLastOfRun = message.role === 'assistant'
-      && message.runMs != null
-      && (index === visible.length - 1 || visible[index + 1].runId !== message.runId);
-    if (isLastOfRun) {
-      const summary = runSummaryNode(message, toolByRun.get(message.runId) || []);
-      if (summary) {
-        const tools = toolByRun.get(message.runId) || [];
-        nodes.push(keyed(summary, `summary:${message.runId}`, `${message.runMs}|${tools.length}|${tools.filter((item) => item.ok).length}`));
+  // 同一轮可能被流式拆成多条 assistant 消息；展示时合成一个气泡，
+  // 这样一轮只有一个时间/详情页脚，不会出现「有的有详情、有的没时间」。
+  const display = [];
+  for (let index = 0; index < visible.length; index += 1) {
+    const message = visible[index];
+    if (message.role === 'assistant' && message.runId) {
+      const group = [message];
+      while (index + 1 < visible.length
+        && visible[index + 1].role === 'assistant'
+        && visible[index + 1].runId === message.runId) {
+        index += 1;
+        group.push(visible[index]);
       }
+      display.push(mergeRunMessages(group));
+    } else {
+      display.push(message);
+    }
+  }
+  display.forEach((message) => {
+    const inRun = message.role === 'assistant' && Boolean(message.runId);
+    const node = chatMessageNode(message, { showMeta: !inRun });
+    nodes.push(keyed(node, message._key || `msg:${message.id}`, message._signature || messageSignature(message)));
+    if (inRun) {
+      const tools = toolByRun.get(message.runId) || [];
+      // 和普通消息共用同一个页脚组件，避免两套间距和两套按钮样式。
+      const bubble = node.querySelector('.chat-bubble');
+      (bubble || node).appendChild(chatFootNode(message, tools));
     }
   });
   if (state.chat.activity) {
@@ -1773,14 +2177,52 @@ function chatNodes() {
   return nodes;
 }
 
+/** 把同一 runId 的流式片段合成一个显示消息，保留最后一条的用量/时间。 */
+function mergeRunMessages(group) {
+  const first = group[0];
+  const last = group[group.length - 1];
+  const text = group.map((item) => String(item.text || '').trim()).filter(Boolean).join('\n');
+  const images = group.flatMap((item) => item.images || []);
+  const files = group.flatMap((item) => item.files || []);
+  const merged = {
+    ...last,
+    id: first.id,
+    text,
+    compact: false,
+    images,
+    files,
+    runId: first.runId,
+    at: last.at,
+    model: last.model || first.model,
+    usage: last.usage || first.usage,
+    runMs: last.runMs ?? first.runMs,
+    steps: last.steps ?? first.steps,
+    toolCount: last.toolCount ?? first.toolCount,
+  };
+  merged._key = `run:${first.runId}`;
+  merged._signature = JSON.stringify([
+    first.runId,
+    group.map((item) => item.id).join(','),
+    text.length,
+    images.map((item) => (typeof item === 'string' ? item : item?.sha)).join(','),
+    files.map((file) => file.name).join(','),
+    last.at || '',
+    last.runMs ?? '',
+    last.toolCount || 0,
+    last.model || '',
+  ]);
+  return merged;
+}
+
 function messageSignature(message) {
   return JSON.stringify([
     message.id,
     message.role,
     message.kind,
     String(message.text || '').length,
-    // runMs / steps / toolCount 只影响“已完成”摘要，不影响气泡本身；
-    // 放进签名会让每条流式消息在收尾时被重建，图片也会跟着重新加载。
+    // 收尾时只重建最后一条，把这一轮的页脚（时间/详情）补上。
+    message.runMs != null ? 1 : 0,
+    message.toolCount || 0,
     message.model || '',
     message.compact ? 1 : 0,
     (message.images || []).map((item) => (typeof item === 'string' ? item : item?.sha)).join(','),
@@ -2044,8 +2486,35 @@ function openGoalDialog() {
   input.focus();
 }
 
-/** 输入框下方的状态行：设备 · 模型 · 上一轮步数/工具/token。 */
+/** 状态行里的“当前模型服务商余额”。 */
+function currentProviderBalanceText() {
+  const providerId = state.chat.quickModels?.default?.provider;
+  if (!providerId) return '';
+  const provider = (state.balance.providers || []).find((item) => item.id === providerId);
+  if (!provider) return '';
+  if (provider.kind === 'balance') {
+    const value = Number(provider.balance);
+    if (!Number.isFinite(value)) return '';
+    return `${provider.name} ${money(provider.currency, value)}`;
+  }
+  if (provider.kind === 'quota') {
+    const windows = quotaWindows(provider);
+    if (!windows.length) return '';
+    const lowest = [...windows].sort((left, right) => left.remainingPercent - right.remainingPercent)[0];
+    const monthly = windows.find((window) => window.id === 'monthly');
+    const extra = monthly && monthly.id !== lowest.id ? ` · 月 ${monthly.remainingPercent}%` : '';
+    return `${provider.name} ${lowest.short} ${lowest.remainingPercent}%${extra}`;
+  }
+  return '';
+}
+
+/** 输入框下方的状态行：设备 · 模型 · 服务商余额 · 上一轮步数/工具/token。 */
 function updateChatMeta() {
+  // 办公室有自己的状态栏，不被聊天页的「设备 · 模型 · 工作区」覆盖。
+  if (state.route === 'console') {
+    renderOfficeFooter();
+    return;
+  }
   // 状态信息放在窗口最底部，不挤在输入框里。
   const node = $('#app-status');
   if (!node) return;
@@ -2055,7 +2524,8 @@ function updateChatMeta() {
     : '未配置模型';
   const run = state.chat.lastRun;
   const workspace = currentSession()?.workdir || state.workspace || '';
-  const parts = [device, model, workspace ? `工作区 ${truncate(workspace, 52)}` : ''];
+  const providerBalance = currentProviderBalanceText();
+  const parts = [device, model, providerBalance, workspace ? `工作区 ${truncate(workspace, 52)}` : ''];
   if (run) {
     if (run.steps) parts.push(`${run.steps} 步`);
     if (run.tools) parts.push(`${run.tools} 次工具`);
@@ -2103,6 +2573,7 @@ async function refreshSessions() {
   const data = await api('/api/sessions').catch(() => null);
   if (!data) return;
   state.chat.sessions = { main: data.main, tasks: data.tasks || [] };
+  trackSessionStatuses(data.tasks || []);
   // 刷新页面/换设备时，从会话状态恢复“正在回复”的停止按钮。
   if (state.chat.sessionId === 'main') {
     if (data.main?.status === 'running') {
@@ -2124,8 +2595,319 @@ async function refreshSessions() {
   renderSessionList();
   renderRunningTasks();
   renderNavBadges();
+  if (state.route === 'console') renderOfficeFooter();
   updateThreadHead();
   updateChatMeta();
+}
+
+/* ----------------------------- 服务商额度 ----------------------------- */
+
+function balanceTone(provider) {
+  if (provider.status === 'error') return 'bad';
+  if (provider.status === 'unsupported' || provider.kind === 'local') return 'muted';
+  if (provider.kind === 'quota') {
+    const windows = provider.windows || [];
+    if (windows.some((window) => window.status === 'rate-limited')) return 'bad';
+    if (windows.some((window) => Number(window.remainingPercent) <= 10)) return 'warn';
+    return 'ok';
+  }
+  if (provider.kind === 'balance') {
+    const value = Number(provider.balance);
+    const threshold = provider.currency === 'CNY' ? 5 : 1;
+    if (provider.available === false || value <= 0) return 'bad';
+    if (Number.isFinite(value) && value <= threshold) return 'warn';
+    return 'ok';
+  }
+  if (provider.status === 'warning') return 'warn';
+  return 'ok';
+}
+
+const QUOTA_SHORT = { rolling: '5h', weekly: '周', monthly: '月' };
+
+function quotaWindows(provider) {
+  return (provider.windows || []).map((window) => ({
+    ...window,
+    short: QUOTA_SHORT[window.id] || window.label,
+  }));
+}
+
+function balanceShort(provider) {
+  if (provider.kind === 'balance') {
+    const symbol = provider.currency === 'CNY' ? '¥' : '$';
+    const value = Number(provider.balance);
+    return Number.isFinite(value) ? `${symbol}${value.toFixed(2)}` : '—';
+  }
+  if (provider.kind === 'quota') {
+    // 主数值显示最紧的窗口，避免“5 小时已经用完了，但主数字还是月剩 78%”造成误判。
+    const lowest = quotaWindows(provider).sort((left, right) => left.remainingPercent - right.remainingPercent)[0];
+    return lowest ? `${lowest.short} ${lowest.remainingPercent}%` : '套餐';
+  }
+  if (provider.status === 'error') return '查询失败';
+  if (provider.kind === 'local') return '本地模型';
+  return '查后台';
+}
+
+async function refreshBalance(force = false) {
+  if (state.balance.loading) return;
+  state.balance.loading = true;
+  renderBalanceWidget();
+  let changed = false;
+  try {
+    const data = await api(`/api/models/balance${force ? '?force=1' : ''}`);
+    const providers = data.providers || [];
+    const signature = JSON.stringify(providers.map((provider) => ({
+      id: provider.id,
+      status: provider.status,
+      balance: provider.balance,
+      available: provider.available,
+      windows: (provider.windows || []).map((window) => [window.id, window.percent, window.status]),
+      model: provider.model,
+      plans: provider.plans,
+    })));
+    changed = signature !== state.balanceSignature;
+    state.balanceSignature = signature;
+    state.balance = {
+      providers,
+      updatedAt: data.updatedAt || '',
+      loading: false,
+      error: '',
+    };
+  } catch (err) {
+    state.balance.loading = false;
+    state.balance.error = err.message;
+  }
+  renderBalanceWidget();
+  updateChatMeta();
+  if (state.balanceModalOpen) {
+    // 数据没变就只更新时间和按钮，避免 10 秒重绘一次把用户正在看的弹窗/下拉框打断。
+    if (changed) openBalanceModal(false);
+    else {
+      updateBalanceTimestamp();
+      updateBalanceLoadingState();
+    }
+  }
+}
+
+function updateBalanceLoadingState() {
+  const button = document.querySelector('.balance-dialog-head button');
+  if (!button) return;
+  button.disabled = state.balance.loading;
+  button.textContent = state.balance.loading ? '读取中…' : '刷新';
+}
+
+function updateBalanceTimestamp() {
+  const node = document.getElementById('balance-updated');
+  if (!node) return;
+  node.textContent = state.balance.updatedAt
+    ? `更新于 ${fmtTime(state.balance.updatedAt)} · 约 10 秒自动刷新`
+    : '正在读取…';
+}
+
+function renderBalanceWidget() {
+  const host = $('#balance-widget');
+  if (!host) return;
+  const providers = state.balance.providers || [];
+  const tones = providers.map(balanceTone);
+  const tone = tones.includes('bad')
+    ? 'bad'
+    : tones.includes('warn')
+      ? 'warn'
+      : tones.includes('ok') ? 'ok' : 'muted';
+  const summary = providers.length
+    ? providers.slice(0, 3).map((provider) => `${provider.name} ${balanceShort(provider)}`).join(' · ')
+    : '还没有配置服务商';
+  const signature = `${tone}|${summary}`;
+  host.hidden = false;
+  // 10 秒刷新时如果数据没变，不要重建按钮，避免鼠标正悬停时闪一下。
+  if (host.dataset.signature === signature && host.firstChild) return;
+  host.dataset.signature = signature;
+  host.replaceChildren(
+    h('button', {
+      class: 'balance-query', type: 'button',
+      title: `余额查询 · ${summary}`,
+      onclick: () => openBalanceModal(true),
+    },
+      walletSvg('balance-query-icon'),
+      h('span', { class: 'balance-query-label' }, '余额查询'),
+      h('span', { class: 'spacer' }),
+      h('span', { class: `balance-query-dot ${tone}` }),
+      h('span', { class: 'console-toggle-arrow' }, '›'),
+    ),
+  );
+}
+
+function formatReset(iso) {
+  const time = Date.parse(String(iso || ''));
+  if (!Number.isFinite(time)) return '';
+  const diff = time - Date.now();
+  if (diff <= 0) return '即将重置';
+  const minutes = Math.round(diff / 60_000);
+  if (minutes < 60) return `${minutes} 分钟后重置`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 48) return `${hours} 小时 ${minutes % 60} 分后重置`;
+  return `${Math.floor(hours / 24)} 天后重置`;
+}
+
+function money(currency, value) {
+  const symbol = currency === 'CNY' ? '¥' : currency === 'USD' ? '$' : '';
+  const number = Number(value);
+  return Number.isFinite(number) ? `${symbol}${number.toFixed(2)}` : '—';
+}
+
+function openExternalUrl(url) {
+  if (!url) return;
+  if (window.n0tsDesktop?.openExternal) {
+    window.n0tsDesktop.openExternal(url).catch(() => {});
+    return;
+  }
+  window.open(url, '_blank', 'noopener');
+}
+
+const GO_PLAN_LABELS = { go: 'Go', 'go-plus': 'Go Plus', 'go-teams': 'Go Teams' };
+
+function quotaWindowNode(provider, window, planLimit) {
+  const ratio = planLimit ? planLimit * (window.id === 'rolling' ? 0.2 : window.id === 'weekly' ? 0.5 : 1) : 0;
+  const remaining = ratio ? ratio * (window.remainingPercent / 100) : 0;
+  const level = window.status === 'rate-limited' || window.remainingPercent <= 0
+    ? 'bad'
+    : window.remainingPercent <= 10 ? 'warn' : '';
+  return h('div', { class: 'quota-window' },
+    h('div', { class: 'quota-head' },
+      h('span', { class: 'quota-label' }, window.label),
+      h('span', { class: `quota-remain ${level}` }, `剩 ${window.remainingPercent}%`),
+    ),
+    h('div', { class: 'quota-bar' },
+      h('i', { class: level, style: `width:${Math.max(0, Math.min(100, window.remainingPercent))}%` }),
+    ),
+    h('div', { class: 'quota-meta' },
+      h('span', {}, ratio ? `${money('USD', remaining)} / ${money('USD', ratio)}` : `已用 ${window.percent}%`),
+      h('span', {}, formatReset(window.resetsAt)),
+    ),
+  );
+}
+
+function balanceChipLabel(provider, tone) {
+  if (provider.status === 'error') return '查询失败';
+  if (tone === 'bad') return provider.kind === 'quota' ? '已限流' : '余额不足';
+  if (tone === 'warn') return '需注意';
+  if (tone === 'muted') return '无接口';
+  return '正常';
+}
+
+function balanceProviderNode(provider) {
+  const tone = balanceTone(provider);
+  const planKeys = Object.keys(provider.plans || {});
+  const activePlan = planKeys.includes(state.goPlan) ? state.goPlan : planKeys[0] || '';
+  const planLimit = activePlan ? Number(provider.plans?.[activePlan]) || 0 : 0;
+  const detail = [];
+  if (provider.kind === 'balance') {
+    detail.push(h('div', { class: 'balance-amount' }, money(provider.currency, provider.balance)));
+    if (provider.items?.length) {
+      detail.push(h('div', { class: 'balance-items' },
+        ...provider.items.map((item) => h('div', { class: 'balance-item' },
+          h('span', {}, item.label),
+          h('b', {}, money(provider.currency, item.value)),
+        )),
+      ));
+    }
+  } else if (provider.kind === 'quota') {
+    if (planKeys.length) {
+      const select = h('select', {
+        class: 'quota-plan-select',
+        onchange: async (event) => {
+          const next = event.currentTarget.value;
+          state.goPlan = next;
+          await api('/api/config', { method: 'PUT', body: { ui: { goPlan: next } } }).catch(() => {});
+          openBalanceModal(false);
+        },
+      }, ...planKeys.map((key) => h('option', { value: key, selected: key === activePlan }, GO_PLAN_LABELS[key] || key)));
+      detail.push(h('div', { class: 'quota-plan' },
+        h('span', {}, '套餐'),
+        select,
+        planLimit
+          ? h('span', { class: 'muted small' },
+            `按 ${provider.model || '当前模型'}：月度上限 ${money('USD', planLimit)}`)
+          : null,
+      ));
+    }
+    detail.push(...(provider.windows || []).map((window) => quotaWindowNode(provider, window, planLimit)));
+  }
+  if (provider.note) detail.push(h('p', { class: 'muted small balance-note' }, provider.note));
+  if (provider.error) detail.push(h('p', { class: 'error small balance-note' }, provider.error));
+  const links = [];
+  if (provider.billingUrl) {
+    links.push(h('button', { class: 'link-btn', onclick: () => openExternalUrl(provider.billingUrl) }, '去充值 / 管理套餐'));
+  }
+  if (provider.docsUrl) {
+    links.push(h('button', { class: 'link-btn', onclick: () => openExternalUrl(provider.docsUrl) }, '接口说明'));
+  }
+  return h('div', { class: 'balance-card' },
+    h('div', { class: 'balance-card-head' },
+      h('div', { class: 'balance-card-title' },
+        h('span', { class: `balance-card-dot ${tone}` }),
+        h('b', {}, provider.name),
+        h('span', { class: `chiptone ${tone}` }, balanceChipLabel(provider, tone)),
+        provider.keyHint ? h('span', { class: 'muted small' }, provider.keyHint) : null,
+        h('span', { class: 'muted small' },
+          `${provider.modelCount || 0} 个模型${provider.isDefault ? ' · 当前默认' : ''}`),
+      ),
+      provider.cached ? h('span', { class: 'muted small' }, '缓存') : null,
+    ),
+    ...detail,
+    links.length ? h('div', { class: 'balance-actions' }, ...links) : null,
+  );
+}
+
+function openBalanceModal(force = false) {
+  if (force) {
+    void refreshBalance(true);
+  }
+  const providers = state.balance.providers || [];
+  const lowNotify = switchInput({
+    checked: state.balanceNotify !== false,
+    onchange: async () => {
+      state.balanceNotify = lowNotify.checked;
+      localStorage.setItem('n0ts.balanceNotify', state.balanceNotify ? '1' : '0');
+      await api('/api/config', { method: 'PUT', body: { balanceNotify: lowNotify.checked } }).catch(() => {});
+      toast(lowNotify.checked ? '额度提醒已开启' : '额度提醒已关闭');
+    },
+  });
+  const content = h('div', { class: 'balance-dialog' },
+    h('div', { class: 'balance-dialog-head' },
+      h('div', {},
+        h('h2', {}, '服务商额度'),
+        h('div', { id: 'balance-updated', class: 'muted small' },
+          state.balance.updatedAt ? `更新于 ${fmtTime(state.balance.updatedAt)} · 约 10 秒自动刷新` : '正在读取…'),
+      ),
+      h('button', {
+        class: 'primary sm', type: 'button', disabled: state.balance.loading,
+        onclick: () => openBalanceModal(true),
+      }, state.balance.loading ? '读取中…' : '刷新'),
+    ),
+    h('label', { class: 'row balance-alert-switch' },
+      lowNotify,
+      h('div', {},
+        h('div', {}, '额度快用完时让助理提醒我'),
+        h('div', { class: 'muted small' }, '默认开启。提醒会写进主会话；软件不在前台时再弹系统通知。'),
+      ),
+    ),
+    state.balance.error ? h('p', { class: 'error small' }, state.balance.error) : null,
+    providers.length
+      ? h('div', { class: 'balance-list' }, ...providers.map(balanceProviderNode))
+      : h('p', { class: 'muted' }, '还没有配置服务商。到「模型」里填 API Key 后，这里会显示余额或套餐额度。'),
+    h('p', { class: 'muted small balance-footnote' },
+      '余额来自各服务商官方接口；OpenCode Go 的 5 小时 / 周 / 月是官方额度窗口，美元金额按当前所选套餐的月度上限换算。'),
+  );
+  const previous = document.querySelector('.modal.balance-modal');
+  const scrollTop = previous?.scrollTop || 0;
+  openModal(content, {
+    className: 'balance-modal',
+    onClose: () => { state.balanceModalOpen = false; },
+  });
+  // openModal 会先 closeModal，触发上一个弹窗的 onClose；所以这个标记要放在后面。
+  state.balanceModalOpen = true;
+  const next = document.querySelector('.modal.balance-modal');
+  if (next) next.scrollTop = scrollTop;
 }
 
 function currentSession() {
@@ -2702,7 +3484,7 @@ function openSessionManager() {
       footer,
       h('button', { class: 'primary', onclick: closeModal }, '关闭'),
     ),
-  ));
+  ), { className: 'session-manager-modal' });
   renderList();
   search.focus();
 }
@@ -2717,6 +3499,8 @@ async function switchSession(sid) {
   state.chat.pending = false;
   state.chat.activity = '';
   state.chat.approvals = [];
+  state.chat.replyTo = null;
+  renderReplyBar();
   updateChatChrome();
   renderChatList();
   renderSessionList();
@@ -3178,6 +3962,7 @@ async function sendChat() {
   const files = state.chat.pendingFiles.map((file) => ({ sha: file.sha, name: file.name }));
   if (!text && !images.length && !files.length) return toast('说点什么，或者发一张图片/文件', true);
   const interrupt = state.chat.pending;
+  const replyTo = state.chat.replyTo;
   state.chat.streaming = '';
   state.chat.pending = true;
   state.chat.lastRun = null;
@@ -3193,9 +3978,12 @@ async function sendChat() {
         images,
         files,
         interrupt,
+        ...(replyTo ? { replyTo } : {}),
         autoApprove: state.chat.approvalMode === 'auto',
       },
     });
+    state.chat.replyTo = null;
+    renderReplyBar();
     for (const image of state.chat.pendingImages) URL.revokeObjectURL(image.url);
     state.chat.pendingImages = [];
     state.chat.pendingFiles = [];
@@ -3950,6 +4738,19 @@ function openDetachDialog() {
 }
 
 const views = {
+  async console() {
+    const theme = document.documentElement.dataset.theme || 'dark';
+    const frame = h('iframe', {
+      class: 'office-frame',
+      src: `/office.html?embed=1&console=1&theme=${encodeURIComponent(theme)}&v=4`,
+      title: '办公室',
+    });
+    frame.addEventListener('load', () => sendOfficeAuth(frame));
+    // iframe 里的脚本可能在 load 前就发 ready；两条路都发一次。
+    setTimeout(() => sendOfficeAuth(frame), 150);
+    return frame;
+  },
+
   async assistant() {
     await refreshChat().catch(() => {});
     const input = h('textarea', { id: 'chat-input', rows: '2', placeholder: '和坚果说点什么…' });
@@ -4012,6 +4813,8 @@ const views = {
       title: '切换默认模型',
       value: currentKey,
       options: modelOptions,
+      searchable: true,
+      searchPlaceholder: '搜索模型或服务商…',
       onChange: async (value) => {
         const [provider, model] = value.split('::');
         if (!provider || !model) return;
@@ -4109,6 +4912,7 @@ const views = {
     setTimeout(() => {
       input.focus();
       renderPendingImages();
+      renderReplyBar();
       updatePttButton();
       updateGoalBar();
       updateChatMeta();
@@ -4131,6 +4935,13 @@ const views = {
         ),
         h('span', { id: 'current-session-tag', class: 'task-tag hidden' }),
         h('span', { class: 'spacer' }),
+        h('button', {
+          class: 'tab-add office-shortcut',
+          type: 'button',
+          title: '办公室模式',
+          'aria-label': '办公室模式',
+          onclick: () => navigate('console'),
+        }, '办公室'),
         h('button', { class: 'tab-add', title: '全局搜索', onclick: () => openGlobalSearch() }, '⌕'),
         h('button', { class: 'tab-add', title: '开一个任务', onclick: () => openTaskDialog() }, '＋'),
       ),
@@ -4161,6 +4972,7 @@ const views = {
         fileInput,
         slash.el,
         imagePreview,
+        h('div', { id: 'chat-reply-bar', class: 'chat-reply-bar', hidden: true }),
         input,
         h('div', { class: 'composer-row' },
           plusMenu.el,
@@ -5409,6 +6221,14 @@ const views = {
         }
       }).catch(() => {});
     }
+    const notifyToggle = switchInput({
+      checked: config.ui?.notify !== false,
+      onchange: () => {
+        state.notifyEnabled = notifyToggle.checked;
+        localStorage.setItem('n0ts.notify', state.notifyEnabled ? '1' : '0');
+        api('/api/config', { method: 'PUT', body: { ui: { notify: notifyToggle.checked } } }).catch(() => {});
+      },
+    });
 
     const settingsTab = state.settingsTab || 'common';
     const only = (name, value) => (settingsTab === name ? value : null);
@@ -5450,6 +6270,56 @@ const views = {
           )
         : null),
       only('common', androidSettingsCard()),
+      only('common', h('div', { class: 'section-title' }, h('h2', {}, '通知'))),
+      only('common', h('div', { class: 'card', style: 'display:grid;gap:10px' },
+        h('label', { class: 'row', style: 'gap:10px' },
+          notifyToggle,
+          h('div', {},
+            h('div', {}, '任务完成时弹出系统通知'),
+            h('div', { class: 'muted small' }, '任务完成、等待验收、卡住或需要你决定时提醒；窗口在前台且聚焦时不打扰。'),
+          ),
+        ),
+        desktop
+          ? h('div', { class: 'muted small' }, '桌面端使用系统原生通知，关闭窗口到托盘后仍会提醒。')
+          : h('div', { class: 'row', style: 'gap:10px;flex-wrap:wrap' },
+            h('button', {
+              class: 'sm',
+              type: 'button',
+              onclick: async () => {
+                if (typeof Notification === 'undefined') return toast('这个浏览器不支持系统通知', true);
+                const permission = await Notification.requestPermission();
+                toast(permission === 'granted' ? '浏览器通知已开启' : '没有获得通知权限', permission !== 'granted');
+                render({ silent: true });
+              },
+            }, typeof Notification !== 'undefined' && Notification.permission === 'granted' ? '重新授权通知' : '允许浏览器通知'),
+            h('span', { class: 'muted small' },
+              typeof Notification === 'undefined'
+                ? '当前浏览器不支持通知'
+                : Notification.permission === 'granted'
+                  ? '浏览器通知已允许'
+                  : '需要允许通知权限；页面保持打开时才能在后台提醒。'),
+          ),
+        h('div', { class: 'row', style: 'justify-content:flex-end' },
+          h('button', {
+            class: 'sm',
+            type: 'button',
+            onclick: () => {
+              const was = state.notifyEnabled;
+              state.notifyEnabled = true;
+              maybeNotifySession({
+                id: 'notify-test',
+                kind: 'task',
+                title: '通知链路测试',
+                status: 'done',
+                lastLine: '看到这条系统通知，说明任务完成提醒已经接通。',
+                notify: true,
+              }, { force: true });
+              state.notifyEnabled = was;
+              toast('已发送测试通知');
+            },
+          }, '发送测试通知'),
+        ),
+      )),
       only('common', h('div', { class: 'section-title' }, h('h2', {}, '安全与工作区'))),
       only('common', h('div', { class: 'card', style: 'display:grid;gap:12px' },
         h('div', { class: 'field' }, h('span', {}, '默认工作区'), workspaceInput,
@@ -5960,7 +6830,7 @@ async function openTask(id, deviceId, remote) {
           h('div', { style: 'display:flex;flex-wrap:wrap;gap:10px;align-items:flex-start' },
             ...task.blobs.map((blob) => {
               const safeName = String(blob.name || 'artifact');
-              const src = `/api/blobs/${blob.sha}?token=${encodeURIComponent(state.token)}`;
+              const src = `/api/blobs/${blob.sha}?token=${encodeURIComponent(state.token)}&v=2`;
               if (/\.(png|jpe?g|gif|webp)$/i.test(safeName)) {
                 return h('div', {},
                   h('img', {
@@ -6350,7 +7220,7 @@ function openNameForm(current = '') {
       return;
     }
     try {
-      await api('/api/harness', { method: 'POST', body: { identity: { userName: name } } });
+      await api('/api/harness', { method: 'PUT', body: { identity: { userName: name } } });
       closeModal();
       toast('记住了');
       render({ silent: true });
@@ -6674,7 +7544,8 @@ $('#login-form').addEventListener('submit', async (event) => {
     showApp();
     await refreshAll();
     connectEvents();
-    navigate('assistant');
+    // 从 /office 或 #console 打开时，登录后直接回到办公室模式。
+    navigate(location.hash.slice(1) || (state.mode === 'console' ? 'console' : 'assistant'));
   } catch (err) {
     error.textContent = err.message;
   }
@@ -7205,6 +8076,55 @@ window.addEventListener('blur', () => stopPushToTalk());
 $('#nav').addEventListener('click', (event) => {
   const button = event.target.closest('button[data-route]');
   if (button) navigate(button.dataset.route);
+});
+
+window.addEventListener('message', (event) => {
+  if (event.origin !== location.origin) return;
+  const data = event.data || {};
+  // 办公室侧栏 → 内嵌的真实对话页
+  if (data.type === 'n0ts:embed-session' && data.sid && EMBED_CHAT) {
+    void openSessionFromOffice(String(data.sid));
+    return;
+  }
+  if (data.type === 'n0ts:embed-theme' && data.theme && EMBED_CHAT) {
+    applyTheme(data.theme, false);
+    return;
+  }
+  if (data.type === 'n0ts:office-ready') {
+    sendOfficeAuth();
+    return;
+  }
+  if (data.type === 'n0ts:open-session') {
+    void openSessionFromOffice(data.sid);
+    return;
+  }
+  if (data.type === 'n0ts:focus-assistant') {
+    focusAssistantComposer();
+    return;
+  }
+  if (data.type === 'n0ts:theme-change' && data.theme) {
+    applyTheme(data.theme);
+    saveThemeToServer(data.theme);
+    return;
+  }
+  if (data.type === 'n0ts:exit-console') {
+    navigate('assistant');
+    return;
+  }
+  if (data.type === 'n0ts:enter-console') {
+    navigate('console');
+    return;
+  }
+  if (data.type === 'n0ts:refresh') {
+    void refreshSessions().then(() => {
+      if (state.route === 'console') renderOfficeFooter();
+    });
+    void refreshOnlineDevices();
+    return;
+  }
+  if (data.type === 'n0ts:toast') {
+    toast(String(data.message || ''), Boolean(data.error));
+  }
 });
 
 boot();

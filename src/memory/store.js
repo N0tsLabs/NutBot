@@ -185,7 +185,7 @@ export class MemoryStore {
 
   /**
    * 朴素检索：分词 + 关键词命中 + 前缀加成。
-   * 中文按子串匹配，英文按词。向量检索留到 v0.3（见 docs/roadmap.md）。
+   * 中文按子串匹配，英文按词。向量检索留到后续版本。
    */
   search(text, limit = 20) {
     const query = String(text || '').trim();

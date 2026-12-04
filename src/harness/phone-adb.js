@@ -9,26 +9,55 @@
  *   - 截图走 screencap 落盘再 pull，比 APK 慢一点。
  */
 import { execFile } from 'node:child_process';
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 const MAX_BUFFER = 32 * 1024 * 1024;
 
-/** 优先用 Android SDK 里的 platform-tools adb：PATH 里常有旧版，会把新版 server 顶掉、每次重启 server。 */
-function defaultAdbPath() {
-  if (process.platform !== 'win32') return 'adb';
-  const candidates = [
+/** 常见中文应用名 → 包名；adb 的包名列表里没有中文，模型不该为此卡住。 */
+const APP_ALIASES = {
+  小红书: 'com.xingin.xhs',
+  美团: 'com.sankuai.meituan',
+  微信: 'com.tencent.mm',
+  QQ: 'com.tencent.mobileqq',
+  支付宝: 'com.eg.android.AlipayGphone',
+  抖音: 'com.ss.android.ugc.aweme',
+  快手: 'com.smile.gifmaker',
+  哔哩哔哩: 'tv.danmaku.bili',
+  B站: 'tv.danmaku.bili',
+  微博: 'com.sina.weibo',
+  淘宝: 'com.taobao.taobao',
+  京东: 'com.jingdong.app.mall',
+  高德地图: 'com.autonavi.minimap',
+  设置: 'com.android.settings',
+};
+
+/**
+ * adb 候选：PATH 里的 adb 通常已经授权过；SDK adb 可能是新 server，反而要重新授权。
+ * 启动时按顺序探测，谁先看到 state=device 就用谁。
+ */
+function defaultAdbCandidates() {
+  const candidates = [];
+  if (process.env.ADB_PATH) candidates.push(process.env.ADB_PATH);
+  if (process.platform !== 'win32') {
+    candidates.push('adb');
+    return [...new Set(candidates)];
+  }
+  // 新版 SDK adb 优先；它不认设备时再退回 PATH 里的旧 adb。
+  // 两边同时跑会互相 kill server，所以一旦选中就固定用同一个。
+  const roots = [
     process.env.ANDROID_HOME,
     process.env.ANDROID_SDK_ROOT,
     process.env.LOCALAPPDATA ? join(process.env.LOCALAPPDATA, 'Android', 'Sdk') : '',
     'C:\\Android\\sdk',
   ];
-  for (const root of candidates) {
+  for (const root of roots) {
     if (!root) continue;
     const file = join(root, 'platform-tools', 'adb.exe');
-    if (existsSync(file)) return file;
+    if (existsSync(file)) candidates.push(file);
   }
-  return 'adb';
+  candidates.push('adb');
+  return [...new Set(candidates)];
 }
 
 function run(adb, args, options = {}) {
@@ -117,7 +146,8 @@ export function isAppAllowed(policy, pkg) {
 
 export class AdbPhone {
   constructor(options = {}) {
-    this.adb = options.adbPath || process.env.ADB_PATH || defaultAdbPath();
+    this.adbCandidates = options.adbPath ? [options.adbPath] : defaultAdbCandidates();
+    this.adb = this.adbCandidates[0] || 'adb';
     this.core = options.core;
     this.logger = options.logger || null;
     this.serial = options.serial || '';
@@ -131,42 +161,52 @@ export class AdbPhone {
   async detect() {
     if (Date.now() - this.cache.at < 3000 && this.cache.info) return this.cache.info;
     const previous = this.cache.info;
-    let out = '';
-    try {
-      out = text(await run(this.adb, ['devices', '-l']));
-    } catch (err) {
-      const info = { connected: false, state: 'no-adb', error: err.message };
-      this.cache = { at: Date.now(), info };
-      return info;
-    }
-    // 有些 adb 版本会先输出 "adb server is out of date. killing..." / "* daemon ..."，
-    // 这些不是设备行；按状态列过滤，避免把 "adb server" 当成序列号 + 状态。
-    const lines = out
-      .split('\n')
-      .map((line) => line.trim())
-      .filter((line) => line
-        && !line.startsWith('List of devices')
-        && !line.startsWith('*')
-        && !/^adb server/i.test(line))
-      .filter((line) => /^\S+\s+(device|offline|unauthorized|no permissions|recovery|sideload|bootloader)\b/.test(line));
-    const target = this.serial
-      ? lines.find((line) => line.startsWith(this.serial))
-      : lines[0];
-    if (!target) {
-      const info = { connected: false, state: 'none' };
-      this.cache = { at: Date.now(), info };
-      return info;
-    }
-    const parts = target.split(/\s+/);
-    const serial = parts[0];
-    const state = parts[1] || 'unknown';
-    const info = {
-      connected: state === 'device',
-      state,
-      serial,
-      model: (target.match(/model:(\S+)/) || [])[1] || '',
-    };
-    if (info.connected) {
+    let unauthorized = null;
+    let last = null;
+    const candidates = this.adb
+      ? [this.adb, ...this.adbCandidates.filter((adb) => adb !== this.adb)]
+      : this.adbCandidates;
+
+    for (const adb of candidates) {
+      let out = '';
+      try {
+        out = text(await run(adb, ['devices', '-l']));
+      } catch (err) {
+        last = { connected: false, state: 'no-adb', error: err.message };
+        continue;
+      }
+      // 有些 adb 版本会先输出 "adb server is out of date. killing..." / "* daemon ..."，
+      // 这些不是设备行；按状态列过滤，避免把 "adb server" 当成序列号 + 状态。
+      const lines = out
+        .split('\n')
+        .map((line) => line.trim())
+        .filter((line) => line
+          && !line.startsWith('List of devices')
+          && !line.startsWith('*')
+          && !/^adb server/i.test(line))
+        .filter((line) => /^\S+\s+(device|offline|unauthorized|no permissions|recovery|sideload|bootloader)\b/.test(line));
+      const target = this.serial
+        ? lines.find((line) => line.startsWith(this.serial))
+        : lines[0];
+      if (!target) {
+        last = { connected: false, state: 'none' };
+        continue;
+      }
+      const parts = target.split(/\s+/);
+      const serial = parts[0];
+      const state = parts[1] || 'unknown';
+      const info = {
+        connected: state === 'device',
+        state,
+        serial,
+        model: (target.match(/model:(\S+)/) || [])[1] || '',
+      };
+      if (!info.connected) {
+        if (state === 'unauthorized') unauthorized = info;
+        last = info;
+        continue;
+      }
+      this.adb = adb;
       this.serial = serial;
       // 型号/系统版本几分钟内不会变；不要每个动作都跑两次 getprop。
       if (previous?.connected && previous.serial === serial && previous.model && Date.now() - this.propsAt < 5 * 60_000) {
@@ -174,16 +214,19 @@ export class AdbPhone {
         info.android = previous.android;
       } else {
         try {
-          info.android = text(await run(this.adb, ['-s', serial, 'shell', 'getprop', 'ro.build.version.release'], { timeoutMs: 8000 }));
-          info.model = text(await run(this.adb, ['-s', serial, 'shell', 'getprop', 'ro.product.model'], { timeoutMs: 8000 })) || info.model;
+          info.android = text(await run(adb, ['-s', serial, 'shell', 'getprop', 'ro.build.version.release'], { timeoutMs: 8000 }));
+          info.model = text(await run(adb, ['-s', serial, 'shell', 'getprop', 'ro.product.model'], { timeoutMs: 8000 })) || info.model;
           this.propsAt = Date.now();
         } catch {
           /* 取不到型号不影响使用 */
         }
       }
+      this.cache = { at: Date.now(), info };
+      return info;
     }
-    this.cache = { at: Date.now(), info };
-    return info;
+
+    this.cache = { at: Date.now(), info: unauthorized || last || { connected: false, state: 'none' } };
+    return this.cache.info;
   }
 
   async ensure() {
@@ -236,10 +279,28 @@ export class AdbPhone {
     const dir = this.core?.paths?.uploadsDir || join(process.cwd(), 'release');
     mkdirSync(dir, { recursive: true });
     const local = join(dir, `phone-${Date.now()}.png`);
-    // exec-out 直接拿二进制，省掉 screencap 写盘 + pull + rm 三次 adb 往返。
-    const buffer = await this.commands(['exec-out', 'screencap', '-p'], 25_000);
-    if (!buffer.length) throw new Error('截图失败');
-    writeFileSync(local, buffer);
+    let buffer;
+    if (process.platform === 'win32') {
+      // Windows 的 adb exec-out 二进制会被管道做 CRLF 转换，PNG 会坏。
+      // 落盘到 /sdcard 再 pull，文件传输是二进制安全的。
+      const remote = `/sdcard/nutbot-${Date.now()}.png`;
+      try {
+        await this.commands(['shell', 'screencap', '-p', remote], 25_000);
+        await this.commands(['pull', remote, local], 25_000);
+        buffer = readFileSync(local);
+      } finally {
+        await this.commands(['shell', 'rm', '-f', remote], 10_000).catch(() => {});
+      }
+    } else {
+      // exec-out 直接拿二进制，省掉 screencap 写盘 + pull + rm 三次 adb 往返。
+      buffer = await this.commands(['exec-out', 'screencap', '-p'], 25_000);
+      writeFileSync(local, buffer);
+    }
+    if (!buffer?.length) throw new Error('截图失败');
+    // 防止把被 CRLF 污染的数据当成图片发出去；PNG 的 IHDR 必须从 offset 12 开始。
+    if (buffer.slice(0, 8).toString('hex') !== '89504e470d0a1a0a' || buffer.slice(12, 16).toString('ascii') !== 'IHDR') {
+      throw new Error('截图数据不是有效 PNG');
+    }
     // 图太大就只给路径，避免把几十 MB 的 base64 塞进模型上下文。
     const dataUrl = buffer.length <= 1_500_000 ? `data:image/png;base64,${buffer.toString('base64')}` : '';
     return { path: local, bytes: buffer.length, model: info.model || '', dataUrl };
@@ -271,6 +332,13 @@ export class AdbPhone {
         const [x1, y1, x2, y2] = hit.bounds;
         return this.tapPoint(Math.round((x1 + x2) / 2), Math.round((y1 + y2) / 2), 'text');
       }
+      // 显式给了坐标才退回坐标；否则不要点 (0,0)，那会误触状态栏/返回区。
+      const x = Number(args.x);
+      const y = Number(args.y);
+      if (Number.isFinite(x) && Number.isFinite(y) && (x !== 0 || y !== 0)) {
+        return this.tapPoint(x, y, 'point');
+      }
+      throw new Error(`界面上没找到「${textValue}」，先读一次树确认文字或改用坐标`);
     }
     return this.tapPoint(Number(args.x) || 0, Number(args.y) || 0, 'point');
   }
@@ -358,7 +426,13 @@ export class AdbPhone {
 
   async key(args = {}) {
     await this.ensure();
-    const map = { back: '4', home: '3', recents: '187', wakeup: '224', power: '26', sleep: '223' };
+    // 亮屏顺手尝试解锁：只发 224 很多机器还是停在锁屏，模型会误以为没法继续。
+    if (args.key === 'wakeup') {
+      await this.wake();
+      this.lastTree = null;
+      return { ok: true, key: 'wakeup', stable: true, waitedMs: 300 };
+    }
+    const map = { back: '4', home: '3', recents: '187', power: '26', sleep: '223' };
     const code = map[args.key] || '4';
     await this.commands(['shell', 'input', 'keyevent', code]);
     this.lastTree = null;
@@ -368,8 +442,12 @@ export class AdbPhone {
 
   async launch(args = {}) {
     await this.ensure();
-    const query = String(args.app || '').trim();
+    // 先亮屏，避免 App 被 launch 到锁屏后面，模型看到黑屏/锁屏又停下来。
+    await this.wake().catch(() => {});
+    let query = String(args.app || '').trim();
     if (!query) throw new Error('要指定应用名或包名');
+    const aliasName = Object.keys(APP_ALIASES).find((name) => query === name || query.includes(name) || name.includes(query));
+    if (aliasName) query = APP_ALIASES[aliasName];
     if (query.includes('.')) {
       await this.commands(['shell', 'monkey', '-p', query, '-c', 'android.intent.category.LAUNCHER', '1'], 15_000);
       this.lastTree = null;
@@ -379,7 +457,7 @@ export class AdbPhone {
     const out = text(await this.commands(['shell', 'pm', 'list', 'packages', '3']));
     const packages = out.split('\n').map((line) => line.replace('package:', '').trim()).filter(Boolean);
     const guess = packages.find((pkg) => pkg.toLowerCase().includes(query.toLowerCase()));
-    if (!guess) throw new Error(`没找到包名包含「${query}」的应用，请直接给包名`);
+    if (!guess) throw new Error(`没找到包名包含「${query}」的应用；可以直接给包名，例如 小红书=com.xingin.xhs、美团=com.sankuai.meituan`);
     await this.commands(['shell', 'monkey', '-p', guess, '-c', 'android.intent.category.LAUNCHER', '1'], 15_000);
     this.lastTree = null;
     await new Promise((resolve) => setTimeout(resolve, 800));

@@ -7,12 +7,18 @@
  */
 const { app, BrowserWindow, Menu, Notification, Tray, dialog, ipcMain, nativeImage, shell, utilityProcess } = require('electron');
 const { cpSync, existsSync, mkdirSync, rmSync, writeFileSync } = require('node:fs');
+const { execFileSync } = require('node:child_process');
 const { dirname, join, resolve } = require('node:path');
 const { createUpdater } = require('./updater.cjs');
 
 const APP_ROOT = join(__dirname, '..', '..');
 const ASSETS = join(APP_ROOT, 'assets');
 const isDev = process.argv.includes('--dev');
+/**
+ * Windows 的 AUMID。不要再用 com.n0ts.bot：早期开发版用 Electron 进程注册过这个 ID，
+ * 系统缓存把它显示成 “Electron”，换一个干净的 ID 才能让通知标题显示「坚果助手」。
+ */
+const APP_USER_MODEL_ID = 'com.n0ts.nutbot';
 
 /** 目录可写才把数据放在这里；只读的 /Applications、Program Files 不能直接写。 */
 function canWrite(dir) {
@@ -67,6 +73,25 @@ for (const dir of [APP_HOME, join(APP_HOME, 'electron'), join(APP_HOME, 'logs'),
 }
 
 /**
+ * 便携版会解压到 %TEMP%，临时目录被系统清理后静态页面就会 404。
+ * 启动时把当前版本的 web 资源复制到软件目录，内核优先从这里读。
+ */
+function resolveStableWebDir() {
+  const source = join(app.getAppPath(), 'src', 'web');
+  if (!app.isPackaged) return source;
+  const target = join(APP_HOME, 'web');
+  try {
+    if (!existsSync(join(source, 'index.html'))) return source;
+    mkdirSync(target, { recursive: true });
+    cpSync(source, target, { recursive: true, force: true });
+    return target;
+  } catch {
+    return source;
+  }
+}
+const STABLE_WEB_DIR = resolveStableWebDir();
+
+/**
  * 旧安装版把数据放在 %APPDATA%\N0tsBot；现在统一放到软件目录。
  * 第一次启动新版时把旧数据搬过来，避免「升级后助手失忆」。
  */
@@ -106,7 +131,9 @@ let hideNotified = false;
 let updater = null;
 
 // 中文产品名统一为「坚果助手」，英文名 NutBot；N0ts 是作者/组织名。
-app.setName('NutBot');
+// AUMID 必须尽早设置：Windows 的 Toast 会用它去找开始菜单快捷方式和显示名称。
+app.setName('坚果助手');
+app.setAppUserModelId(APP_USER_MODEL_ID);
 // 桌面应用不需要默认的 File/Edit/View/Window 菜单栏。
 Menu.setApplicationMenu(null);
 app.disableHardwareAcceleration();
@@ -129,8 +156,46 @@ if (!gotLock) {
     });
 }
 
+/**
+ * Windows 的 Toast 通知需要一个带 AppUserModelID 的开始菜单快捷方式。
+ * 便携版也要能弹通知，所以第一次运行/路径变化时补一个用户级快捷方式。
+ */
+function ensureNotificationShortcut() {
+  if (process.platform !== 'win32' || !app.isPackaged) return;
+  const target = process.env.PORTABLE_EXECUTABLE_FILE || process.execPath;
+  if (!target || !existsSync(target)) return;
+  const programs = join(app.getPath('appData'), 'Microsoft', 'Windows', 'Start Menu', 'Programs');
+  const link = join(programs, '坚果助手.lnk');
+  try {
+    const options = {
+      target,
+      args: '',
+      description: '坚果助手 · NutBot',
+      appUserModelId: APP_USER_MODEL_ID,
+      icon: target,
+      iconIndex: 0,
+    };
+    try {
+      shell.writeShortcutLink(link, existsSync(link) ? 'update' : 'create', options);
+    } catch {
+      shell.writeShortcutLink(link, 'replace', options);
+    }
+    // 早期版本创建过 NutBot.lnk，换掉避免开始菜单里出现两个入口。
+    const legacy = join(programs, 'NutBot.lnk');
+    if (existsSync(legacy)) {
+      try { rmSync(legacy, { force: true }); } catch { /* 被占用时下次再删 */ }
+    }
+    // Windows 的 Toast 标题/图标优先读这个 AUMID 注册项，而不是进程名。
+    const key = `HKCU\\Software\\Classes\\AppUserModelId\\${APP_USER_MODEL_ID}`;
+    execFileSync('reg.exe', ['add', key, '/v', 'DisplayName', '/t', 'REG_SZ', '/d', '坚果助手', '/f'], { windowsHide: true });
+    execFileSync('reg.exe', ['add', key, '/v', 'IconUri', '/t', 'REG_SZ', '/d', iconPath() || target, '/f'], { windowsHide: true });
+  } catch {
+    /* 没有开始菜单/注册表写权限时忽略，不阻塞启动 */
+  }
+}
+
 async function bootstrap() {
-  app.setAppUserModelId('com.n0ts.bot');
+  ensureNotificationShortcut();
   // 首次安装默认开启开机自启；用户手动关掉后不再强行打开。
   try {
     mkdirSync(join(APP_HOME, 'electron'), { recursive: true });
@@ -173,6 +238,7 @@ function startCore(home) {
       ...process.env,
       N0TS_HOME: home,
       N0TS_APP_DIR: isDev ? APP_ROOT : process.platform === 'win32' ? dirname(process.execPath) : home,
+      N0TS_WEB_DIR: STABLE_WEB_DIR,
     },
     stdio: 'inherit',
     serviceName: 'N0tsBot Core',
@@ -193,7 +259,6 @@ function startCore(home) {
         reject(new Error(message.message));
         return;
       }
-      if (message?.type === 'task') notifyTask(message.task);
     });
 
     coreProcess.once('exit', (code) => {
@@ -224,20 +289,32 @@ function startCore(home) {
   });
 }
 
-function notifyTask(task) {
-  if (!task) return;
-  if (!Notification.isSupported()) return;
-  // Windows 上未安装（没有开始菜单快捷方式）时 Toast 可能卡住主线程，开发版直接跳过。
-  if (process.platform === 'win32' && !app.isPackaged) return;
-  const title =
-    task.status === 'awaiting_approval' ? '有一个任务等待你批准' : task.status === 'succeeded' ? '任务完成' : '任务失败';
-  setImmediate(() => {
-    try {
-      new Notification({ title: `${title}：${task.title}`, body: `${task.deviceName || ''} · ${task.status}` }).show();
-    } catch {
-      /* 通知不是关键路径 */
+/** 系统通知去重：同一个会话同一个状态短时间内只弹一次。 */
+const notifiedAt = new Map();
+function showNotification(payload = {}) {
+  if (!Notification.isSupported()) return false;
+  const rawTitle = String(payload.title || '坚果助手').slice(0, 110);
+  // 品牌兜底：即使 Windows 的通知缓存还残留旧名字，标题里也能看到「坚果助手」。
+  const title = /坚果助手|NutBot/.test(rawTitle) ? rawTitle : `坚果助手 · ${rawTitle}`;
+  const body = String(payload.body || '').slice(0, 400);
+  const tag = String(payload.tag || `${title}|${body}`).slice(0, 200);
+  const now = Date.now();
+  if (now - (notifiedAt.get(tag) || 0) < 15_000) return false;
+  notifiedAt.set(tag, now);
+  if (notifiedAt.size > 200) {
+    for (const [key, at] of notifiedAt) if (now - at > 60_000) notifiedAt.delete(key);
+  }
+  const notification = new Notification({ title, body, silent: false, icon: iconPath() || undefined });
+  notification.on('click', () => {
+    showWindow();
+    if (payload.sid) {
+      setTimeout(() => {
+        try { mainWindow?.webContents.send('n0ts:open-session', String(payload.sid)); } catch { /* ignore */ }
+      }, 120);
     }
   });
+  notification.show();
+  return true;
 }
 
 function createWindow() {
@@ -256,6 +333,8 @@ function createWindow() {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
+      // 窗口隐藏到托盘时仍要接收 SSE 并弹系统通知，不能被后台节流。
+      backgroundThrottling: false,
       additionalArguments: [`--n0ts-token=${coreInfo.token}`],
     },
   });
@@ -282,43 +361,205 @@ function createWindow() {
   if (isDev) mainWindow.webContents.openDevTools({ mode: 'detach' });
 }
 
+/** 状态栏（托盘）用的轻量数据缓存：不阻塞菜单，后台刷新。 */
+const trayData = { sessions: [], balance: null, config: null, at: 0, balanceAt: 0, balanceLoading: false };
+let trayBalanceTimer = null;
+let trayDataTimer = null;
+
+async function trayFetch(path, options = {}) {
+  if (!coreInfo?.port) throw new Error('内核未就绪');
+  const response = await fetch(`http://127.0.0.1:${coreInfo.port}${path}`, {
+    method: options.method || 'GET',
+    headers: {
+      authorization: `Bearer ${coreInfo.token}`,
+      ...(options.body ? { 'content-type': 'application/json' } : {}),
+    },
+    body: options.body ? JSON.stringify(options.body) : undefined,
+    signal: AbortSignal.timeout(options.timeout || 6000),
+  });
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  return response.json();
+}
+
+async function refreshTrayData(force = false) {
+  if (!coreInfo || (!force && Date.now() - trayData.at < 8000)) return;
+  const [sessions, config] = await Promise.all([
+    trayFetch('/api/sessions').catch(() => null),
+    trayFetch('/api/config').catch(() => null),
+  ]);
+  if (sessions) trayData.sessions = sessions.tasks || [];
+  if (config) trayData.config = config;
+  trayData.at = Date.now();
+  const active = trayData.sessions.filter((session) => ['running', 'waiting'].includes(session.status)).length;
+  const review = trayData.sessions.filter((session) => session.status === 'review').length;
+  const parts = [coreInfo.deviceName || '坚果助手'];
+  if (active) parts.push(`${active} 个在跑`);
+  if (review) parts.push(`${review} 个待验收`);
+  tray?.setToolTip(`NutBot · ${parts.join(' · ')}`);
+}
+
+async function refreshTrayBalance(force = false) {
+  if (!coreInfo || trayData.balanceLoading) return;
+  if (!force && trayData.balance && Date.now() - trayData.balanceAt < 5 * 60 * 1000) return;
+  trayData.balanceLoading = true;
+  try {
+    trayData.balance = await trayFetch('/api/models/balance', { timeout: 12_000 });
+    trayData.balanceAt = Date.now();
+  } catch {
+    /* 余额查不到时保留上一次结果 */
+  } finally {
+    trayData.balanceLoading = false;
+  }
+}
+
+function trayStatusIcon(status) {
+  if (status === 'running') return '▶';
+  if (status === 'review') return '◆';
+  if (status === 'blocked') return '!';
+  if (status === 'waiting') return '?';
+  if (status === 'done') return '✓';
+  return '·';
+}
+
+function trayBalanceLabel(provider) {
+  if (provider.kind === 'balance') {
+    const symbol = provider.currency === 'CNY' ? '¥' : '$';
+    const value = Number(provider.balance);
+    return `${provider.name} · ${symbol}${Number.isFinite(value) ? value.toFixed(2) : '—'}`;
+  }
+  if (provider.kind === 'quota') {
+    const monthly = (provider.windows || []).find((window) => window.id === 'monthly');
+    return `${provider.name} · 月剩 ${monthly ? monthly.remainingPercent : '—'}%`;
+  }
+  if (provider.status === 'error') return `${provider.name} · 查询失败`;
+  return `${provider.name} · 查看后台`;
+}
+
+function trayBalanceItems() {
+  const providers = trayData.balance?.providers || [];
+  if (!providers.length) {
+    return [{ label: trayData.balanceLoading ? '读取中…' : '还没有配置服务商', enabled: false }];
+  }
+  return [
+    ...providers.slice(0, 8).map((provider) => ({
+      label: trayBalanceLabel(provider),
+      click: () => sendRoute('models'),
+    })),
+    { type: 'separator' },
+    {
+      label: '刷新余额',
+      click: () => {
+        void refreshTrayBalance(true);
+        sendRoute('models');
+      },
+    },
+  ];
+}
+
+function openSession(sid) {
+  showWindow();
+  setTimeout(() => {
+    try { mainWindow?.webContents.send('n0ts:open-session', String(sid || 'main')); } catch { /* ignore */ }
+  }, 120);
+}
+
+function sendRoute(route) {
+  showWindow();
+  setTimeout(() => {
+    try { mainWindow?.webContents.send('n0ts:navigate', String(route || 'assistant')); } catch { /* ignore */ }
+  }, 120);
+}
+
+async function toggleTrayNotify(item) {
+  const enabled = Boolean(item.checked);
+  try {
+    await trayFetch('/api/config', { method: 'PUT', body: { ui: { notify: enabled } } });
+    trayData.config = { ...(trayData.config || {}), ui: { ...(trayData.config?.ui || {}), notify: enabled } };
+    mainWindow?.webContents.send('n0ts:notify-changed', enabled);
+  } catch (err) {
+    showNotification({ title: '通知设置保存失败', body: String(err?.message || err), tag: 'notify-toggle-error' });
+  }
+}
+
+function buildTrayMenu() {
+  const sessions = trayData.sessions || [];
+  const active = sessions.filter((session) => ['running', 'waiting'].includes(session.status)).length;
+  const review = sessions.filter((session) => session.status === 'review').length;
+  const priority = { running: 0, waiting: 1, review: 2, blocked: 3, done: 4 };
+  const recent = [...sessions]
+    .filter((session) => priority[session.status] !== undefined)
+    .sort((left, right) => (priority[left.status] - priority[right.status])
+      || String(right.updatedAt || '').localeCompare(String(left.updatedAt || '')))
+    .slice(0, 6);
+  return Menu.buildFromTemplate([
+    { label: '坚果助手', enabled: false },
+    {
+      label: active || review ? `${active} 个进行中 · ${review} 个待验收` : '空闲',
+      enabled: false,
+    },
+    { type: 'separator' },
+    { label: '打开主窗口', click: () => showWindow() },
+    { label: '打开办公室', click: () => sendRoute('console') },
+    ...(recent.length
+      ? [{
+        label: '最近任务',
+        submenu: recent.map((session) => ({
+          label: `${trayStatusIcon(session.status)} ${String(session.title || '未命名任务').slice(0, 28)}`,
+          click: () => openSession(session.id),
+        })),
+      }]
+      : []),
+    { type: 'separator' },
+    { label: '服务额度', submenu: trayBalanceItems() },
+    {
+      label: '系统通知',
+      type: 'checkbox',
+      checked: trayData.config?.ui?.notify !== false,
+      click: (item) => { void toggleTrayNotify(item); },
+    },
+    {
+      label: '开机自动启动',
+      type: 'checkbox',
+      checked: app.getLoginItemSettings().openAtLogin,
+      click: (item) => {
+        app.setLoginItemSettings({ openAtLogin: item.checked });
+      },
+    },
+    { type: 'separator' },
+    { label: '在浏览器中打开', click: () => shell.openExternal(`http://127.0.0.1:${coreInfo?.port}/`) },
+    { label: '打开数据目录', click: () => shell.openPath(APP_HOME) },
+    { label: '检查更新', click: () => { void updater?.check?.().catch(() => {}); } },
+    { type: 'separator' },
+    {
+      label: '退出',
+      click: () => {
+        quitting = true;
+        app.quit();
+      },
+    },
+  ]);
+}
+
 function createTray() {
   const trayIcon = iconPath(32);
   tray = new Tray(trayIcon ? nativeImage.createFromPath(trayIcon) : nativeImage.createEmpty());
   tray.setToolTip('NutBot · 坚果助手');
-  refreshTrayMenu();
   tray.on('click', () => showWindow());
-}
-
-function refreshTrayMenu() {
-  if (!tray) return;
-  const autoLaunch = app.getLoginItemSettings().openAtLogin;
-  tray.setContextMenu(
-    Menu.buildFromTemplate([
-      { label: '打开坚果助手', click: () => showWindow() },
-      { label: `设备：${coreInfo?.deviceName || '未初始化'}`, enabled: false },
-      { type: 'separator' },
-      { label: '在浏览器中打开', click: () => shell.openExternal(`http://127.0.0.1:${coreInfo?.port}/`) },
-      { label: '打开数据目录', click: () => shell.openPath(APP_HOME) },
-      {
-        label: '开机自动启动',
-        type: 'checkbox',
-        checked: autoLaunch,
-        click: (item) => {
-          app.setLoginItemSettings({ openAtLogin: item.checked });
-          refreshTrayMenu();
-        },
-      },
-      { type: 'separator' },
-      {
-        label: '退出',
-        click: () => {
-          quitting = true;
-          app.quit();
-        },
-      },
-    ]),
-  );
+  tray.on('right-click', () => {
+    // 先弹已经缓存的内容，避免网络慢时右键要等几秒；随后后台刷新，下次就是最新的。
+    tray.popUpContextMenu(buildTrayMenu());
+    void refreshTrayData(true).catch(() => {});
+  });
+  void refreshTrayData(true).catch(() => {});
+  void refreshTrayBalance(true).catch(() => {});
+  // 客户端刚启动时服务器可能还没连上；失败后每 30 秒重试，不要等用户手动右键。
+  trayDataTimer = setInterval(() => {
+    void refreshTrayData(true).catch(() => {});
+    void refreshTrayBalance().catch(() => {});
+  }, 30 * 1000);
+  trayDataTimer.unref?.();
+  trayBalanceTimer = setInterval(() => { void refreshTrayBalance().catch(() => {}); }, 5 * 60 * 1000);
+  trayBalanceTimer.unref?.();
 }
 
 function showWindow() {
@@ -339,10 +580,41 @@ function wireIpc() {
   });
   ipcMain.handle('n0ts:set-auto-launch', (_event, enabled) => {
     app.setLoginItemSettings({ openAtLogin: Boolean(enabled) });
-    refreshTrayMenu();
     return app.getLoginItemSettings().openAtLogin;
   });
   ipcMain.handle('n0ts:get-auto-launch', () => app.getLoginItemSettings().openAtLogin);
+  ipcMain.handle('n0ts:notify', (_event, payload) => showNotification(payload || {}));
+  // 托盘诊断：界面和自动化测试都能确认右键菜单里到底有什么。
+  ipcMain.handle('n0ts:tray-state', async () => {
+    if (Date.now() - trayData.at > 8000) await refreshTrayData(true).catch(() => {});
+    if (!trayData.balance) await refreshTrayBalance(true).catch(() => {});
+    const menu = buildTrayMenu();
+    const item = (node) => ({
+      label: node.label || '',
+      type: node.type || 'normal',
+      enabled: node.enabled !== false,
+      checked: node.checked === true,
+      submenu: node.submenu ? node.submenu.items.map(item) : null,
+    });
+    return {
+      sessions: trayData.sessions.map((session) => ({
+        id: session.id,
+        title: session.title,
+        status: session.status,
+      })),
+      config: trayData.config?.ui || {},
+      balance: (trayData.balance?.providers || []).map((provider) => ({
+        id: provider.id,
+        name: provider.name,
+        kind: provider.kind,
+        status: provider.status,
+        balance: provider.balance,
+        currency: provider.currency,
+        windows: provider.windows,
+      })),
+      items: menu.items.map(item),
+    };
+  });
   ipcMain.handle('n0ts:open-path', (_event, target) => shell.openPath(String(target || APP_HOME)));
   ipcMain.handle('n0ts:version', () => app.getVersion());
   ipcMain.handle('n0ts:update-status', () => updater?.status() || {
@@ -356,7 +628,9 @@ function wireIpc() {
 }
 
 function iconPath(size) {
-  const candidates = size === 32 ? [join(ASSETS, 'tray.png'), join(ASSETS, 'icon.png')] : [join(ASSETS, 'icon.png')];
+  const candidates = size === 32
+    ? [join(ASSETS, 'tray@2x.png'), join(ASSETS, 'tray.png'), join(ASSETS, 'icon.png')]
+    : [join(ASSETS, 'icon.png')];
   return candidates.find((file) => existsSync(file)) || '';
 }
 

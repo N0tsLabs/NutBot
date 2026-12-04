@@ -32,6 +32,7 @@ import { McpManager } from './mcp.js';
 import { ChannelService } from './channels.js';
 import { createDeviceTools } from './device-tools.js';
 import { ProactiveService } from './proactive.js';
+import { BalanceMonitor } from './balance-monitor.js';
 import { VoiceService } from './voice.js';
 import { KimiBrowser } from './browser.js';
 import { generateServerCredentials, joinWithPassword, verifyJoinPassword, deriveJoinKey } from './join.js';
@@ -589,6 +590,8 @@ export class HarnessCore {  /**
     this.channels = new ChannelService({ core: this, logger: this.logger.child('channel') });
     this.channels.start();
     this.proactive = new ProactiveService({ core: this });
+    this.balanceMonitor = new BalanceMonitor({ core: this });
+    this.balanceMonitor.start();
     this.backups = new BackupService({ core: this, logger: this.logger.child('backup') });
     this.backups.start();
     this.voice = new VoiceService({ core: this });
@@ -790,6 +793,9 @@ export class HarnessCore {  /**
       method,
       headers: {
         authorization: `Bearer ${this.settings.uiToken}`,
+        // 内部转发（服务器 → 某台设备）必须在这台设备本地执行，
+        // 不能又被 client 代理回服务器，否则设备级 RPC 会绕圈。
+        'x-n0ts-local': '1',
         ...(body ? { 'content-type': 'application/json' } : {}),
       },
       body: body ? JSON.stringify(body) : undefined,
@@ -1148,6 +1154,20 @@ export class HarnessCore {  /**
     if (!/^[a-f0-9]{64}$/.test(digest)) return null;
     if (this.blobs?.has(digest)) return this.blobs.read(digest);
 
+    // 客户端（桌面/手机）本地没有图片时，先从服务器取；否则老图片在客户端会 404。
+    if (this.mode === 'client' && this.settings.serverId) {
+      try {
+        const data = await this.rpc(this.settings.serverId, 'GET', `/api/blob/${digest}`);
+        if (data?.ok && data.base64) {
+          const buffer = Buffer.from(data.base64, 'base64');
+          await this.blobs.put(buffer);
+          return buffer;
+        }
+      } catch (err) {
+        this.logger.debug?.('从服务器取附件失败', { sha: digest, error: err.message });
+      }
+    }
+
     let devices = [];
     try {
       devices = (await this.cluster()).devices || [];
@@ -1330,6 +1350,7 @@ export class HarnessCore {  /**
     this.mirror?.close();
     this.voice?.stop();
     this.proactive?.stop();
+    this.balanceMonitor?.stop();
     this.chat?.stopAll();
     this.discovery?.stop();
     this.serverLink?.stop();

@@ -259,7 +259,7 @@ Electron 已有托盘和后台常驻，语音作为可选模块：
 
 - `voice.wake` 解析唤醒词，`voice.ptt`/`voice.speak` 由状态机控制；
 - 能力矩阵在 `/api/voice/status` 如实返回，缺什么就提示缺什么；
-- 手机端是独立实现（系统 `SpeechRecognizer` + TTS，见 `docs/phase4-phone-peer.md`）。
+- 手机端是独立实现（系统 `SpeechRecognizer` + TTS，见 `docs/mobile.md`）。
 
 ---
 

@@ -22,7 +22,18 @@ contextBridge.exposeInMainWorld('n0tsDesktop', {
   checkUpdate: () => ipcRenderer.invoke('n0ts:update-check'),
   downloadUpdate: () => ipcRenderer.invoke('n0ts:update-download'),
   installUpdate: () => ipcRenderer.invoke('n0ts:update-install'),
+  notify: (payload) => ipcRenderer.invoke('n0ts:notify', payload),
+  getTrayState: () => ipcRenderer.invoke('n0ts:tray-state'),
   onUpdateStatus: (callback) => {
     ipcRenderer.on('update-status', (_event, status) => callback(status));
+  },
+  onOpenSession: (callback) => {
+    ipcRenderer.on('n0ts:open-session', (_event, sid) => callback(sid));
+  },
+  onNavigate: (callback) => {
+    ipcRenderer.on('n0ts:navigate', (_event, route) => callback(route));
+  },
+  onNotifyChanged: (callback) => {
+    ipcRenderer.on('n0ts:notify-changed', (_event, enabled) => callback(enabled));
   },
 });

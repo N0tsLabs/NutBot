@@ -3,15 +3,17 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-    <meta name="theme-color" content="#0e1014" />
+    <meta name="theme-color" content="#131511" />
     <title>坚果助手</title>
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="icon" href="/favicon-32.png" sizes="32x32" type="image/png" />
+    <link rel="icon" href="/favicon-16.png" sizes="16x16" type="image/png" />
     <link rel="icon" href="/favicon.png" sizes="64x64" type="image/png" />
     <link rel="manifest" href="/manifest.webmanifest" />
-    <link rel="apple-touch-icon" href="/icon.png" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-title" content="坚果助手" />
-    <link rel="stylesheet" href="/style.css" />
+    <link rel="stylesheet" href="/style.css?v=13" />
   </head>
   <body>
     <div id="boot" class="boot">
@@ -52,7 +54,7 @@
         <nav id="nav" class="nav-vertical">
           <button data-route="assistant" title="对话">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5h16v11H9l-5 4V5z"/></svg>
-            <span class="nav-label">对话</span><span class="nav-badge hidden" id="nav-badge-chat"></span>
+            <span class="nav-label">对话</span>
           </button>
           <button data-route="automation" title="自动化">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M12 7v5l3 2"/></svg>
@@ -73,6 +75,14 @@
         </nav>
 
         <div class="sidebar-foot">
+          <div id="balance-widget" class="balance-widget" hidden></div>
+          <button id="console-toggle" class="console-toggle" type="button" title="进入办公室模式">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8M12 17v4"/><path d="M7 9h4M7 12h6M14 9h3M14 12h3"/></svg>
+            <span class="console-toggle-label">办公室模式</span>
+            <span class="nav-badge hidden" id="nav-badge-office"></span>
+            <span class="spacer"></span>
+            <span class="console-toggle-arrow">›</span>
+          </button>
           <button id="theme-toggle" class="theme-toggle" type="button" title="切换深色 / 浅色主题">
             <span class="theme-icon" id="theme-icon">☾</span>
             <span id="theme-label">深色</span>
@@ -103,6 +113,6 @@
     <div id="modal-root" class="modal-root hidden"></div>
     <div id="toast" class="toast"></div>
 
-    <script type="module" src="/app.js"></script>
+    <script type="module" src="/app.js?v=13"></script>
   </body>
 </html>

@@ -163,7 +163,35 @@ test('服务器模式：离线任务排队、上线自动下发、附件跨设�
   assert.deepEqual(Buffer.from(await downloaded.arrayBuffer()), png);
   assert.equal(server.core.blobs.has(uploaded.sha), true, '取回后应缓存到本地');
 
-  /* ---------------- 4. 一键备份 ---------------- */
+  /* ---------------- 4. 会话批量操作必须落到服务器 ---------------- */
+  const created = await call(clientBase, '/api/sessions', {
+    method: 'POST',
+    token: clientToken,
+    body: { title: '批量删除代理测试', objective: '验证客户端不会只删本地' },
+  });
+  assert.equal(created.status, 200, JSON.stringify(created.data));
+  const bulkSid = created.data.session.id;
+  assert.ok(server.core.sessions.get(bulkSid), '会话应创建在服务器上');
+
+  const archived = await call(clientBase, '/api/sessions/bulk', {
+    method: 'POST',
+    token: clientToken,
+    body: { action: 'archive', ids: [bulkSid] },
+  });
+  assert.equal(archived.status, 200, JSON.stringify(archived.data));
+  assert.equal(archived.data.changed, 1);
+  assert.equal(server.core.sessions.get(bulkSid).archived, true);
+
+  const removed = await call(clientBase, '/api/sessions/bulk', {
+    method: 'POST',
+    token: clientToken,
+    body: { action: 'delete', ids: [bulkSid] },
+  });
+  assert.equal(removed.status, 200, JSON.stringify(removed.data));
+  assert.equal(removed.data.changed, 1);
+  assert.equal(server.core.sessions.get(bulkSid), null);
+
+  /* ---------------- 5. 一键备份 ---------------- */
   const backup = await call(serverBase, '/api/backup', { method: 'POST', token: serverToken, body: { out: join(backupDir, 'snapshot') } });
   assert.equal(backup.status, 200, JSON.stringify(backup.data));
   assert.equal(existsSync(join(backupDir, 'snapshot', 'manifest.json')), true);

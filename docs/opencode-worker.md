@@ -25,7 +25,7 @@ OpenCode HTTP API（后台服务可用）
 - 已经建好的 `worker=opencode` 任务，在 OpenCode 被卸载/服务停掉后，下一轮也会自动走内置执行器。
 - 设置页「执行引擎」里有「启用 OpenCode（可选）」开关；关掉后所有代码任务都走内置执行器，即使本机装了 OpenCode。
 - 任务头显示的是**实际执行引擎**：`OpenCode` 或 `内置（OpenCode 不可用）`。
-- 内置执行器与 OpenCode 的能力对照（实现细节见 `docs/opencode-comparison.md`）：
+- 内置执行器与 OpenCode 的能力对照：
 
 | 能力 | 内置执行器 | OpenCode |
 |---|---|---|

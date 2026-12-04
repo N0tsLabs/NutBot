@@ -22,14 +22,22 @@ import { detectRecognizers } from './voice/presets.js';
 import { RateLimiter } from '../core/rate-limit.js';
 import { buildManualFact } from '../memory/remember.js';
 import { clearGoal, createGoal, editGoal, readGoal, setGoalStatus } from './goal.js';
-import { archiveSession, deleteSession, unarchiveSession } from './sessions.js';
+import { MAIN_SESSION, archiveSession, deleteSession, readSession, unarchiveSession } from './sessions.js';
 import { getFeishuRegister, publicFeishuSession, startFeishuRegister, waitFeishuReady } from './feishu-register.js';
 import { getQqRegister, publicQqSession, startQqRegister, waitQqReady } from './qq-register.js';
 import { testRecognitionCommand } from './voice/engines.js';
 import { chatCompletion, loadCatalog, maskProvider, mergeProviders, providerKind, testProvider } from './models.js';
+import { collectBalances } from './balance.js';
 import { isOfflineError } from './outbox.js';
 const HANDLED = Symbol('handled');
-const WEB_DIR = resolve(fileURLToPath(new URL('../web', import.meta.url)));
+const WEB_DIR = (() => {
+  const stable = String(process.env.N0TS_WEB_DIR || '').trim();
+  if (stable) {
+    const dir = resolve(stable);
+    if (existsSync(join(dir, 'index.html'))) return dir;
+  }
+  return resolve(fileURLToPath(new URL('../web', import.meta.url)));
+})();
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -175,6 +183,7 @@ export function createApi(core) {
     ['POST', '/api/opencode/enable', 'admin', openCodeEnable],
     ['POST', '/api/opencode/sync', 'admin', openCodeSync],
     ['GET', '/api/models/catalog', 'admin', modelCatalog],
+    ['GET', '/api/models/balance', 'admin', modelBalances],
     ['GET', '/api/models/quick', 'admin', quickModels],
     ['POST', '/api/models/default', 'admin', setDefaultModel],
     ['PUT', '/api/models', 'admin', saveModelProvider],
@@ -193,8 +202,59 @@ export function createApi(core) {
     ['GET', '/api/events', 'admin', events],
   ];
 
+  /**
+   * 客户端模式下的服务器权威接口。
+   * 这些数据属于「同一个大脑」：客户端只做界面，读写都必须落到服务器；
+   * 否则客户端会在本地改一份、服务器不知道，看起来就像“点了没反应/过一会又变回去”。
+   */
+  const CLIENT_SERVER_PATHS = [
+    '/api/harness',
+    '/api/goal',
+    '/api/plan',
+    '/api/memory',
+    '/api/skills',
+    '/api/schedules',
+    '/api/mcp',
+    '/api/channels',
+    '/api/models',
+    '/api/approvals',
+    '/api/audit',
+    '/api/usage',
+    '/api/backup',
+    '/api/security',
+  ];
+  const isClientServerPath = (pathname) => {
+    // 渠道入站是给外部 webhook 的公开地址，不能要求本机 UI token。
+    if (pathname.startsWith('/api/channels/') && pathname.endsWith('/inbound')) return false;
+    // 初始化只发生在本机第一次启动，不能转发给服务器。
+    if (pathname === '/api/harness/init') return false;
+    return CLIENT_SERVER_PATHS.some((prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`));
+  };
+
   async function handle(req, res, url, rawBody) {
     if (!url.pathname.startsWith('/api/')) return false;
+
+    // 客户端：共享状态默认代理到服务器。比每个 handler 各写一遍可靠得多。
+    if (core.mode === 'client' && isClientServerPath(url.pathname) && req.headers['x-n0ts-local'] !== '1') {
+      try {
+        assertInitialized(core);
+        const token = extractToken(req, url);
+        if (!core.settings.uiToken || !safeEqual(token, core.settings.uiToken)) {
+          throw unauthorized('本机访问令牌无效');
+        }
+        const body = shouldParseBody(req, url) && rawBody?.length ? parseJson(rawBody) : undefined;
+        const result = await proxyChat(core, req.method, `${url.pathname}${url.search}`, body);
+        sendJson(res, 200, result ?? { ok: true });
+      } catch (err) {
+        if (!res.headersSent) {
+          sendJson(res, err.status || 500, {
+            ok: false,
+            error: { code: err.code || 'internal', message: err.message || '内部错误' },
+          });
+        }
+      }
+      return true;
+    }
 
     for (const [method, pattern, auth, handler] of routes) {
       if (method !== req.method) continue;
@@ -467,20 +527,21 @@ async function updateHarness({ core, body }) {
   };
 }
 
-function getConfig({ core }) {
-  assertInitialized(core);
+/** 每台设备自己的配置：主题、OpenCode 状态、本机路径。 */
+function localConfig(core) {
   const storedWorkspace = String(core.state.get('config/workspace', '') || '').trim();
   const workspaceDefault = join(core.appDir || process.cwd(), 'work');
   return {
-    ok: true,
-    policy: core.state.policy(),
-    agent: core.state.agentConfig(),
-    identity: core.state.identity(),
-    proactive: core.state.proactive(),
     workspace: storedWorkspace,
     workspaceDefault,
     workspaceIsDefault: !storedWorkspace,
-    autoApprove: core.state.get('config/autoApprove', false) === true,
+    ui: {
+      theme: String(core.state.get('ui/theme', '') || ''),
+      notify: core.state.get('ui/notify', true) !== false,
+      goPlan: ['go', 'go-plus', 'go-teams'].includes(core.state.get('ui/goPlan', 'go'))
+        ? core.state.get('ui/goPlan', 'go')
+        : 'go',
+    },
     opencode: core.opencode?.status?.() || { installed: false, binary: '', version: '', active: 0 },
     executors: ['shell', 'agent', 'noop'],
     sync: { intervalSec: core.peers?.syncConfig.intervalSec || 12 },
@@ -502,8 +563,36 @@ function getConfig({ core }) {
   };
 }
 
-function updateConfig({ core, body }) {
+/** 所有设备共享的配置：助理人格、策略、工作区、主动聊天。 */
+function sharedConfig(core) {
+  return {
+    policy: core.state.policy(),
+    agent: core.state.agentConfig(),
+    identity: core.state.identity(),
+    proactive: core.state.proactive(),
+    autoApprove: core.state.get('config/autoApprove', false) === true,
+    balanceNotify: core.state.get('config/balanceNotify', true) !== false,
+  };
+}
+
+async function getConfig({ core }) {
   assertInitialized(core);
+  const local = localConfig(core);
+  if (core.mode === 'client') {
+    const remote = await proxyChat(core, 'GET', '/api/config');
+    return {
+      ...remote,
+      ...local,
+      // 工作区是跟着服务器上的任务走的，不用客户端本地路径覆盖。
+      workspace: remote.workspace,
+      workspaceDefault: remote.workspaceDefault,
+      workspaceIsDefault: remote.workspaceIsDefault,
+    };
+  }
+  return { ok: true, ...sharedConfig(core), ...local };
+}
+
+function applySharedConfig(core, body) {
   if (body?.policy && typeof body.policy === 'object') {
     const patch = {};
     if (body.policy.defaultMode !== undefined) {
@@ -536,23 +625,57 @@ function updateConfig({ core, body }) {
   if (body?.autoApprove !== undefined) {
     core.state.set('config/autoApprove', Boolean(body.autoApprove));
   }
+  if (body?.balanceNotify !== undefined) {
+    core.state.set('config/balanceNotify', Boolean(body.balanceNotify));
+  }
   if (body?.proactive && typeof body.proactive === 'object') {
     core.state.updateProactive(body.proactive);
   }
+}
+
+async function updateConfig({ core, body }) {
+  assertInitialized(core);
+  const input = body || {};
+  if (input.ui && typeof input.ui === 'object') {
+    if (input.ui.theme !== undefined) {
+      const theme = String(input.ui.theme || '');
+      if (theme && !['light', 'dark'].includes(theme)) throw badRequest('主题只能是 light 或 dark');
+      core.state.set('ui/theme', theme || null);
+    }
+    if (input.ui.notify !== undefined) {
+      core.state.set('ui/notify', Boolean(input.ui.notify));
+    }
+    if (input.ui.goPlan !== undefined) {
+      const plan = String(input.ui.goPlan || 'go');
+      if (!['go', 'go-plus', 'go-teams'].includes(plan)) throw badRequest('Go 套餐只能是 go / go-plus / go-teams');
+      core.state.set('ui/goPlan', plan);
+    }
+  }
+
+  // 客户端：人格、策略、工作区、主动聊天这些共享配置写到服务器；主题留在本机。
+  if (core.mode === 'client') {
+    const shared = {};
+    for (const key of ['policy', 'agent', 'workspace', 'autoApprove', 'proactive', 'balanceNotify']) {
+      if (input[key] !== undefined) shared[key] = input[key];
+    }
+    const remote = Object.keys(shared).length
+      ? await proxyChat(core, 'PUT', '/api/config', shared)
+      : await proxyChat(core, 'GET', '/api/config');
+    core.kick();
+    const local = localConfig(core);
+    return {
+      ok: true,
+      ...remote,
+      ...local,
+      workspace: remote.workspace,
+      workspaceDefault: remote.workspaceDefault,
+      workspaceIsDefault: remote.workspaceIsDefault,
+    };
+  }
+
+  applySharedConfig(core, input);
   core.kick();
-  const storedWorkspace = String(core.state.get('config/workspace', '') || '').trim();
-  const workspaceDefault = join(core.appDir || process.cwd(), 'work');
-  return {
-    ok: true,
-    policy: core.state.policy(),
-    agent: core.state.agentConfig(),
-    workspace: storedWorkspace,
-    workspaceDefault,
-    workspaceIsDefault: !storedWorkspace,
-    autoApprove: core.state.get('config/autoApprove', false) === true,
-    proactive: core.state.proactive(),
-    opencode: core.opencode?.status?.() || { installed: false, binary: '', version: '', active: 0 },
-  };
+  return { ok: true, ...sharedConfig(core), ...localConfig(core) };
 }
 
 /* ------------------------------- 设备 ------------------------------- */
@@ -1083,13 +1206,14 @@ async function proxyChat(core, method, path, body) {
 
 function chatMessages({ core, url }) {
   assertInitialized(core);
-  if (core.mode === 'client') {
-    const query = url.searchParams.toString();
-    return proxyChat(core, 'GET', `/api/chat/messages${query ? `?${query}` : ''}`);
-  }
   const limit = Math.min(Math.max(Number(url.searchParams.get('limit')) || 80, 1), 200);
   const before = url.searchParams.get('before') || '';
   const sid = url.searchParams.get('sid') || 'main';
+  if (core.mode === 'client') {
+    // 客户端只做代理：任务、对话、办公室数据都以服务器为准，手机端和电脑端才会看到同一份。
+    const query = url.searchParams.toString();
+    return proxyChat(core, 'GET', `/api/chat/messages${query ? `?${query}` : ''}`);
+  }
   if (sid !== 'main' && !core.sessions.get(sid)) throw notFound('会话不存在');
   return { ok: true, sessionId: sid, ...core.sessions.chat(sid).messages(limit, { before }) };
 }
@@ -1491,18 +1615,32 @@ function phoneResult({ core, body }) {
 
 function listApprovalsApi({ core }) {
   assertInitialized(core);
-  return { ok: true, approvals: core.sessions?.listApprovals?.() || core.chat.listApprovals() };
+  const approvals = core.sessions?.listApprovals?.() || core.chat.listApprovals();
+  // 子 Agent 的审批由父 Agent 处理，不进入主界面打扰用户。
+  return {
+    ok: true,
+    approvals: approvals.filter((item) => (readSession(core, item.sessionId)?.parentId || MAIN_SESSION) === MAIN_SESSION),
+  };
 }
 
-function listSessionsApi({ core }) {
+async function listSessionsApi({ core }) {
   assertInitialized(core);
+  if (core.mode === 'client') return proxyChat(core, 'GET', '/api/sessions');
   core.sessions?.maybeExpireDecisions?.();
   const data = core.sessions.list();
   const opencodeReady = Boolean(core.opencode?.available?.());
+  const subagents = data.subagents || [];
   // 老任务的决策信息只存在事件里；这里补一份到 task 上，前端不用再逐会话拉事件。
   const tasks = (data.tasks || []).map((task) => {
     const engine = task.worker === 'opencode' && opencodeReady ? 'opencode' : 'builtin';
-    const base = { ...task, engine, workerReady: task.worker !== 'opencode' || opencodeReady };
+    const children = subagents.filter((item) => item.parentId === task.id && !item.archived);
+    const base = {
+      ...task,
+      engine,
+      workerReady: task.worker !== 'opencode' || opencodeReady,
+      subagentCount: children.length,
+      activeSubagents: children.filter((item) => ['idle', 'running', 'waiting'].includes(item.status)).length,
+    };
     if (!['waiting', 'blocked'].includes(task.status) || task.decision) return base;
     const event = core.sessions.events(task.id, { limit: 20 })
       .filter((item) => !item.consumed && ['needs_decision', 'blocked'].includes(item.type))
@@ -1518,17 +1656,21 @@ function listSessionsApi({ core }) {
       },
     };
   });
-  return { ok: true, ...data, tasks, opencodeReady };
+  const { subagents: _subagents, allTasks: _allTasks, ...publicData } = data;
+  return { ok: true, ...publicData, tasks, opencodeReady };
 }
 
-function createSessionApi({ core, body }) {
+async function createSessionApi({ core, body }) {
   assertInitialized(core);
+  if (core.mode === 'client') return proxyChat(core, 'POST', '/api/sessions', body || {});
   const session = core.sessions.createTask({
     title: body?.title,
     objective: body?.objective,
     acceptance: body?.acceptance,
     workdir: body?.workdir,
     maxRounds: body?.maxRounds,
+    parentId: body?.parentId,
+    role: body?.role,
     owner: 'user',
     worker: body?.worker === 'opencode' ? 'opencode' : '',
     autoApprove: body?.autoApprove === true,
@@ -1536,8 +1678,9 @@ function createSessionApi({ core, body }) {
   return { ok: true, session };
 }
 
-function updateSessionApi({ core, body }) {
+async function updateSessionApi({ core, body }) {
   assertInitialized(core);
+  if (core.mode === 'client') return proxyChat(core, 'POST', '/api/sessions/update', body || {});
   const sid = String(body?.sid || '');
   if (!sid || !core.sessions.get(sid)) throw notFound('会话不存在');
   const action = String(body?.action || 'update');
@@ -1591,8 +1734,10 @@ function updateSessionApi({ core, body }) {
 }
 
 /** 批量归档 / 还原 / 彻底删除。 */
-function bulkSessionsApi({ core, body }) {
+async function bulkSessionsApi({ core, body }) {
   assertInitialized(core);
+  // 客户端模式下会话在服务器上；不代理会变成“本地删了 0 个，界面刷新后还在”。
+  if (core.mode === 'client') return proxyChat(core, 'POST', '/api/sessions/bulk', body || {});
   const ids = (Array.isArray(body?.ids) ? body.ids : []).map(String).filter((sid) => sid && sid !== 'main');
   const action = String(body?.action || '');
   let changed = 0;
@@ -1684,6 +1829,7 @@ async function chatSend({ core, body }) {
     const attachments = taskAttachments(core, sid, body);
     core.sessions.message(sid, String(body?.text || ''), attachments, {
       autoApprove: Boolean(body?.autoApprove),
+      replyTo: body?.replyTo,
     });
     return { ok: true, sessionId: sid, inserted: true };
   }
@@ -1691,6 +1837,7 @@ async function chatSend({ core, body }) {
     text: body?.text,
     images: body?.images,
     files: body?.files,
+    replyTo: body?.replyTo,
     autoApprove: Boolean(body?.autoApprove),
   });
   return { ok: true, runId: result.runId, message: result.userMessage };
@@ -2010,6 +2157,36 @@ async function quickModels({ core }) {
     }
   }
   return { ok: true, default: config.default, options };
+}
+
+/** 已配置供应商的余额 / 套餐额度。客户端模式由 /api/models 前缀代理到服务器。 */
+async function modelBalances({ core, url }) {
+  assertInitialized(core);
+  const { catalog } = await catalogFor(core);
+  const config = core.state.models();
+  const merged = mergeProviders(catalog, config);
+  const providers = merged
+    .map((provider) => ({ provider, conf: config.providers[provider.id] }))
+    .filter((item) => item.conf?.apiKey)
+    .map(({ provider, conf }) => ({
+      id: provider.id,
+      name: provider.name,
+      baseURL: conf.baseURL || provider.api || '',
+      apiKey: conf.apiKey,
+      doc: provider.doc || '',
+      modelCount: (provider.models || []).length,
+      isDefault: config.default?.provider === provider.id,
+    }));
+  const result = await collectBalances(providers, {
+    force: url.searchParams.get('force') === '1',
+    defaultModel: config.default?.model || '',
+  });
+  // 每次界面刷新顺手检查一次“快用完了”，复用同一份余额结果，不重复请求供应商。
+  void core.balanceMonitor?.inspect(result.providers).catch(() => {});
+  return {
+    ...result,
+    plan: core.state.get('ui/goPlan', 'go'),
+  };
 }
 
 /** 只切默认模型，不动供应商配置。 */
@@ -2393,6 +2570,16 @@ function usageStats({ core }) {
   };
 }
 
+/**
+ * 老版本手机截图走过 Windows 文本管道，PNG 里的 \n 被写成 \r\n。
+ * 已经存进 CAS 的坏图不重传，读出来时修一次即可。
+ */
+function repairTextModePng(buffer) {
+  if (!Buffer.isBuffer(buffer) || buffer.length < 10) return buffer;
+  if (buffer.subarray(0, 9).toString('hex') !== '89504e470d0d0a1a0d') return buffer;
+  return Buffer.from(buffer.toString('latin1').replace(/\r\n/g, '\n'), 'latin1');
+}
+
 async function getBlob({ core, params, res }) {
   assertInitialized(core);
   let buffer;
@@ -2403,6 +2590,7 @@ async function getBlob({ core, params, res }) {
     buffer = await core.fetchBlobFromCluster?.(params.sha);
     if (!buffer) throw notFound('文件不存在');
   }
+  buffer = repairTextModePng(buffer);
   const mime = buffer[0] === 0x89 && buffer[1] === 0x50
     ? 'image/png'
     : buffer[0] === 0xff && buffer[1] === 0xd8
@@ -2524,6 +2712,12 @@ export function serveStatic(req, res, pathname) {
     return true;
   }
   if (!existsSync(file) || !statSync(file).isFile()) {
+    // 页面 / 脚本本身缺失时给一个能看懂的错误页；接口和资源请求仍然返回 JSON。
+    if (String(req.headers.accept || '').includes('text/html')) {
+      res.writeHead(404, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
+      res.end(`<!doctype html><meta charset="utf-8"><title>界面文件缺失</title><body style="margin:0;min-height:100vh;display:grid;place-items:center;background:#131511;color:#edebe3;font:14px 'Microsoft YaHei',sans-serif"><div style="padding:28px 32px;border:2px solid #3a3225;background:#1b1e18;box-shadow:6px 6px 0 #000"><b style="display:block;margin-bottom:8px">界面文件缺失</b><span style="color:#b8bcb1">请重新启动坚果助手；如果仍然出现，请重新安装或重新解压软件。</span></div></body>`);
+      return true;
+    }
     sendJson(res, 404, { ok: false, error: { code: 'not_found', message: '文件不存在' } });
     return true;
   }

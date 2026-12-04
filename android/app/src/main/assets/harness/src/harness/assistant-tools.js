@@ -18,7 +18,7 @@ import { randomId } from '../core/ids.js';
 import { currentEpoch } from '../core/config.js';
 import { detectObstacle, isAppAllowed } from './phone-adb.js';
 import { isAbsolute, join, relative, resolve } from 'node:path';
-import { MAX_ACTIVE_TASKS } from './sessions.js';
+import { MAX_ACTIVE_TASKS, MAX_CHILDREN_PER_AGENT, MAX_SUBAGENT_DEPTH, readSession } from './sessions.js';
 import { buildManualFact } from '../memory/remember.js';
 
 /**
@@ -30,6 +30,7 @@ async function shareImage(core, sessionId, filePath, caption = '') {
     if (!filePath || !core.blobs) return null;
     const buffer = readFileSync(filePath);
     const { sha } = await core.blobs.put(buffer);
+    if (!sha || !core.blobs.has(sha)) return null;
     const chat = sessionId && sessionId !== 'main' ? core.sessions.chat(sessionId) : core.chat;
     const message = chat.append({
       id: randomId('msg', 12),
@@ -1035,6 +1036,167 @@ export function createAssistantTools({ core, sessionId = 'main', workspace = '' 
       },
     },
 
+    spawn_subagent: {
+      description:
+        '任务会话里用：把互相独立、可并行的子问题交给子 Agent。'
+        + '子 Agent 有独立上下文，只把摘要回给你，不会出现在办公室，也不会直接打扰用户。'
+        + `最多 ${MAX_SUBAGENT_DEPTH} 层；一次可以传 tasks 数组并行开多个。`
+        + '开完用 wait_subagents 收结果，用 review_subagent 验收；简单的一步操作不要开。',
+      approval: false,
+      parameters: {
+        type: 'object',
+        properties: {
+          title: { type: 'string', description: '子 Agent 名字，最多 20 字' },
+          objective: { type: 'string', description: '单个子 Agent 要做到什么' },
+          acceptance: { type: 'string', description: '怎么算做完' },
+          role: { type: 'string', description: '角色，例如 调研 / 开发 / 测试 / 审查' },
+          maxRounds: { type: 'number', description: '最多几轮，默认 12' },
+          tasks: {
+            type: 'array',
+            description: '一次开多个子 Agent；每项至少写 objective',
+            items: {
+              type: 'object',
+              properties: {
+                title: { type: 'string' },
+                objective: { type: 'string' },
+                acceptance: { type: 'string' },
+                role: { type: 'string' },
+                maxRounds: { type: 'number' },
+              },
+              required: ['objective'],
+            },
+          },
+        },
+        additionalProperties: false,
+      },
+      async run(args = {}) {
+        if (!inTask) throw new N0tsError('spawn_subagent 只能在任务会话里用；主会话请用 spawn_task', { code: 'tool_wrong_session', status: 400 });
+        const parent = core.sessions.get(sessionId);
+        if (!parent) throw new N0tsError('父会话不存在', { code: 'session_missing', status: 404 });
+        if (parent.depth >= MAX_SUBAGENT_DEPTH) {
+          throw new N0tsError(`子 Agent 最多 ${MAX_SUBAGENT_DEPTH} 层，已经到底了`, { code: 'subagent_depth_limit', status: 429 });
+        }
+        const inputs = Array.isArray(args.tasks) && args.tasks.length
+          ? args.tasks
+          : [{ title: args.title, objective: args.objective, acceptance: args.acceptance, role: args.role, maxRounds: args.maxRounds }];
+        if (inputs.length > MAX_CHILDREN_PER_AGENT) {
+          throw new N0tsError(`一次最多开 ${MAX_CHILDREN_PER_AGENT} 个子 Agent`, { code: 'subagent_limit', status: 429 });
+        }
+        const created = [];
+        for (const item of inputs) {
+          const objective = String(item?.objective || '').trim();
+          if (!objective) throw new N0tsError('每个子 Agent 都要有 objective', { code: 'tool_bad_args', status: 400 });
+          const child = core.sessions.createTask({
+            title: String(item.title || objective).slice(0, 40),
+            objective,
+            acceptance: item.acceptance,
+            role: item.role,
+            maxRounds: Number(item.maxRounds) || 12,
+            parentId: sessionId,
+            workdir: parent.workdir,
+            device: parent.device,
+            owner: 'assistant',
+            autoApprove: parent.autoApprove === true
+              || core.chat?.runAutoApprove === true
+              || core.state?.get?.('config/autoApprove', false) === true,
+          });
+          created.push({ id: child.id, title: child.title, status: child.status, depth: child.depth, role: child.role });
+        }
+        return {
+          ok: true,
+          subagents: created,
+          count: created.length,
+          note: '子 Agent 已开跑；用 wait_subagents 等结果，用 review_subagent 验收。',
+        };
+      },
+    },
+
+    wait_subagents: {
+      description:
+        '任务会话里用：等自己的子 Agent 跑到待验收/需要决定/结束。'
+        + '不传 ids 就等当前会话的全部子 Agent。',
+      approval: false,
+      parameters: {
+        type: 'object',
+        properties: {
+          ids: { type: 'array', items: { type: 'string' }, description: '子 Agent id 或名字；不传等全部' },
+          timeoutMs: { type: 'number', description: '最多等多久，默认 120000，最大 600000' },
+        },
+        additionalProperties: false,
+      },
+      async run(args = {}) {
+        if (!inTask) throw new N0tsError('wait_subagents 只能在任务会话里用', { code: 'tool_wrong_session', status: 400 });
+        const ids = Array.isArray(args.ids) ? args.ids.map(String) : [];
+        return core.sessions.waitSubagents(sessionId, ids, args.timeoutMs);
+      },
+    },
+
+    review_subagent: {
+      description: '任务会话里用：验收自己的子 Agent。accept 通过，rework 打回，continue 继续。',
+      approval: false,
+      parameters: {
+        type: 'object',
+        properties: {
+          id: { type: 'string', description: '子 Agent id 或名字' },
+          decision: { type: 'string', enum: ['accept', 'rework', 'continue'] },
+          note: { type: 'string', description: '验收结论或打回原因' },
+          checks: { type: 'array', items: { type: 'object' } },
+        },
+        required: ['id', 'decision'],
+        additionalProperties: false,
+      },
+      async run(args = {}) {
+        if (!inTask) throw new N0tsError('review_subagent 只能在任务会话里用', { code: 'tool_wrong_session', status: 400 });
+        const child = resolveSubagent(core, sessionId, args.id);
+        const updated = core.sessions.review(child.id, args.decision, args.note, args.checks);
+        return { ok: true, subagent: updated };
+      },
+    },
+
+    read_subagent: {
+      description: '任务会话里用：读自己某个子 Agent 最近的消息和事件。',
+      approval: false,
+      parameters: {
+        type: 'object',
+        properties: {
+          id: { type: 'string', description: '子 Agent id 或名字' },
+          limit: { type: 'number', description: '读多少条，默认 10' },
+        },
+        required: ['id'],
+        additionalProperties: false,
+      },
+      async run(args = {}) {
+        if (!inTask) throw new N0tsError('read_subagent 只能在任务会话里用', { code: 'tool_wrong_session', status: 400 });
+        const child = resolveSubagent(core, sessionId, args.id);
+        const messages = core.sessions.chat(child.id).messages(Math.min(30, Math.max(1, Number(args.limit) || 10))).messages;
+        return {
+          subagent: { id: child.id, title: child.title, status: child.status, depth: child.depth, lastLine: child.lastLine },
+          events: core.sessions.events(child.id, { limit: 10 }),
+          messages: messages.map((message) => ({ role: message.role, text: String(message.text || '').slice(0, 300) })),
+        };
+      },
+    },
+
+    message_subagent: {
+      description: '任务会话里用：给子 Agent 追加一句指示；它会在下一步读到。',
+      approval: false,
+      parameters: {
+        type: 'object',
+        properties: {
+          id: { type: 'string', description: '子 Agent id 或名字' },
+          text: { type: 'string', description: '要告诉它的内容' },
+        },
+        required: ['id', 'text'],
+        additionalProperties: false,
+      },
+      async run(args = {}) {
+        if (!inTask) throw new N0tsError('message_subagent 只能在任务会话里用', { code: 'tool_wrong_session', status: 400 });
+        const child = resolveSubagent(core, sessionId, args.id);
+        core.sessions.reply(child.id, String(args.text || ''));
+        return { ok: true, subagent: readSession(core, child.id) };
+      },
+    },
+
     report_progress: {
       description:
         '任务会话里用：上报阶段进展，或表示需要用户/主助理决定。'
@@ -1411,7 +1573,8 @@ export function createAssistantTools({ core, sessionId = 'main', workspace = '' 
         }
         const out = await core.phone.call('screenshot', {}, { phoneId: phone.id });
         const result = out?.result || {};
-        // adb 已经存好文件并给了 dataUrl；APK 只回 base64，这里落盘。
+        // adb 已经存好文件；APK 只回 base64，这里落盘。
+        // 不把 dataUrl 放回工具结果：文本模型不支持图片，会把整轮对话打成 400。
         if (result.path) {
           const buffer = readScreenshotBuffer(result.path);
           const duplicate = buffer ? isDuplicateScreen(core, sessionId, phone.id, buffer) : false;
@@ -1423,7 +1586,7 @@ export function createAssistantTools({ core, sessionId = 'main', workspace = '' 
             ...(shared ? { shared: true } : {}),
             ...(!shouldShare ? { shared: false, note: '只用于观察，没有发到聊天。' } : {}),
             ...(duplicate ? { duplicate: true, note: '画面和上一张相同，这次没有重复发到聊天。' } : {}),
-            ...(result.dataUrl ? { dataUrl: result.dataUrl } : {}),
+            ...(shouldShare && !duplicate && !shared ? { warning: '截图已生成，但发送到聊天失败；请检查图片文件或重试' } : {}),
           };
         }
         const base64 = result.base64;
@@ -1443,7 +1606,7 @@ export function createAssistantTools({ core, sessionId = 'main', workspace = '' 
           ...(shared ? { shared: true } : {}),
           ...(!shouldShare ? { shared: false, note: '只用于观察，没有发到聊天。' } : {}),
           ...(duplicate ? { duplicate: true, note: '画面和上一张相同，这次没有重复发到聊天。' } : {}),
-          ...(buffer.length <= 1_500_000 ? { dataUrl: `data:image/png;base64,${base64}` } : {}),
+          ...(shouldShare && !duplicate && !shared ? { warning: '截图已生成，但发送到聊天失败；请检查图片文件或重试' } : {}),
         };
       },
     },
@@ -1560,7 +1723,7 @@ export function createAssistantTools({ core, sessionId = 'main', workspace = '' 
     },
 
     phone_key: {
-      description: '按系统键：back（返回）、home（回桌面）、recents（最近任务）、wakeup（亮屏）、power（电源）。',
+      description: '按系统键：back（返回）、home（回桌面）、recents（最近任务）、wakeup（亮屏并尝试解锁）、power（电源）。',
       approval: false,
       parameters: {
         type: 'object',
@@ -1586,7 +1749,7 @@ export function createAssistantTools({ core, sessionId = 'main', workspace = '' 
     },
 
     phone_open_app: {
-      description: '按应用名或包名打开手机上的 App。',
+      description: '按应用名或包名打开手机上的 App。支持小红书、微信、美团、支付宝、抖音等常见中文名；找不到时直接给包名。',
       approval: false,
       parameters: {
         type: 'object',
@@ -1750,6 +1913,22 @@ async function assertPhoneSafe(core, phone) {
     throw new N0tsError('这是支付/下单界面，必须由你本人确认，我不能代付', { code: 'phone_payment_blocked', status: 403 });
   }
   return { pkg, obstacle };
+}
+
+/** 子 Agent id 或名字 → 会话；必须属于当前父会话。 */
+function resolveSubagent(core, parentId, query) {
+  const text = String(query || '').trim();
+  if (!text) throw new N0tsError('要指定子 Agent', { code: 'tool_bad_args', status: 400 });
+  const children = (core.sessions.list().subagents || []).filter((task) => task.parentId === parentId);
+  const hit = children.find((task) => task.id === text || task.title === text)
+    || children.find((task) => task.title.includes(text) || text.includes(task.title));
+  if (!hit) {
+    throw new N0tsError(`没有找到子 Agent「${text}」。现有：${children.map((task) => task.title).join('、') || '（还没有子 Agent）'}`, {
+      code: 'subagent_not_found',
+      status: 404,
+    });
+  }
+  return hit;
 }
 
 /** 任务 id 或任务名 → 会话。 */

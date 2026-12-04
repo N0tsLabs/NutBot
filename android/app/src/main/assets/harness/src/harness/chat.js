@@ -43,7 +43,7 @@ import { MemoryExtractor } from './memory-extract.js';
 import { toolSchemas } from './tools.js';
 import { DEFAULT_COMPACT_THRESHOLD, estimateTokens, maybeCompact, selectWindow, summaryKeyFor, summaryMessage } from './compaction.js';
 import { advanceGoalRound, continuationPrompt, goalPrompt, readGoal } from './goal.js';
-import { acceptanceItems, sessionDirectory } from './sessions.js';
+import { acceptanceItems, MAX_SUBAGENT_DEPTH, sessionDirectory } from './sessions.js';
 
 // 不再限制步数：一直执行到模型不再调用工具（参考 DSH 的 agent loop）。
 // 只保留时间/调用次数上限，防止死循环把机器拖垮。
@@ -626,11 +626,16 @@ export class ChatService {
     const attachmentText = (message.files || []).length
       ? `\n\n[附件]\n${message.files.map((file) => `- ${file.name} → ${file.path}`).join('\n')}`
       : '';
-    const text = `${message.text || ''}${attachmentText}`;
+    const replyTo = message.replyTo && typeof message.replyTo === 'object' ? message.replyTo : null;
+    const replyText = replyTo
+      ? `[用户正在回复${replyTo.title ? `《${replyTo.title}》` : '上一条消息'}]\n${replyTo.quote || ''}\n\n`
+      : '';
+    const text = `${replyText}${message.text || ''}${attachmentText}`;
     if (!images.length) return text;
-    // 手机内核 + 无视觉模型：不要塞 image_url，否则模型侧直接 400
-    if (process.platform === 'android' && !this.modelHasVision()) {
-      return `${text}\n\n[图片已保存到本地；当前模型不支持看图，请用 phone_tree 的文字信息判断界面]`;
+    // 无视觉模型：不要塞 image_url，否则模型侧直接 400。
+    // 桌面端同样适用：用户可以用 phone_tree / 文字描述继续，不要让整轮对话失败。
+    if (!this.modelHasVision()) {
+      return `${text}\n\n[图片已保存到本地；当前模型不支持看图，请用文字信息或 phone_tree 判断界面]`;
     }
     const parts = /** @type {any[]} */ ([{ type: 'text', text: text || '（用户发来一张图片）' }]);
     for (const sha of images) {
@@ -712,12 +717,23 @@ export class ChatService {
     }
     const attachmentNote = savedFiles.map((file) => `[附件] ${file.name} → ${file.path}`).join('\n');
     const promptText = [text, attachmentNote].filter(Boolean).join('\n\n');
+    // 用户明确回复某一条汇报时，把目标消息和原文留在用户消息上，
+    // 模型下一轮能知道「这一句是在回哪件事」，界面也能显示引用。
+    const replyTo = input?.replyTo && typeof input.replyTo === 'object'
+      ? {
+        messageId: String(input.replyTo.messageId || '').slice(0, 80),
+        targetSessionId: String(input.replyTo.targetSessionId || '').slice(0, 80),
+        title: String(input.replyTo.title || '').slice(0, 120),
+        quote: String(input.replyTo.quote || '').slice(0, 500),
+      }
+      : null;
 
     const userMessage = this.append({
       id: randomId('msg', 12),
       role: 'user',
       kind: 'text',
       text,
+      ...(replyTo ? { replyTo } : {}),
       ...(images.length ? { images } : {}),
       ...(savedFiles.length ? { files: savedFiles.map(({ name, path: filePath }) => ({ name, path: filePath })) } : {}),
       at: new Date().toISOString(),
@@ -997,11 +1013,16 @@ export class ChatService {
     if (this.sessionId === 'main') {
       delete tools.report_progress;
       delete tools.finish_task;
+      for (const name of [
+        'spawn_subagent', 'wait_subagents', 'review_subagent', 'read_subagent', 'message_subagent',
+      ]) delete tools[name];
     } else {
       for (const name of [
         'spawn_task', 'list_tasks', 'wait_tasks', 'read_task', 'message_task',
         'cancel_task', 'review_task', 'reject_task',
       ]) delete tools[name];
+      const me = this.core.sessions?.get?.(this.sessionId);
+      if (!me || me.depth >= MAX_SUBAGENT_DEPTH) delete tools.spawn_subagent;
     }
     // 计划模式只允许探索：别让“先出计划”变成偷偷改文件/开任务执行。
     if (this.sessionId === 'main' && this.core.state.get('chat/planMode', false)) {

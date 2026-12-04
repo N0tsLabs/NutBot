@@ -22,7 +22,7 @@ function stubCore() {
     state: {
       models: () => ({
         default: { provider: 'fake', model: 'fake-model' },
-        providers: { fake: { apiKey: 'sk-fake', baseURL: 'http://127.0.0.1:1/v1', kind: 'openai', models: [] } },
+        providers: { fake: { apiKey: 'sk-fake', baseURL: 'http://127.0.0.1:1/v1', kind: 'openai', models: [{ id: 'fake-model', name: 'Fake', vision: true }] } },
       }),
       memory: {
         list: () => entries.map((entry) => ({ value: entry.value })),
@@ -169,6 +169,34 @@ test('对话：图片以 image_url content 发给模型', async (t) => {
   assert.ok(last.content.some((part) => part.type === 'text' && part.text.includes('这张图')));
 });
 
+test('对话：非视觉模型不会把图片塞进模型 content', async (t) => {
+  const { core, entries } = stubCore();
+  const originalModels = core.state.models;
+  core.state.models = () => ({
+    default: { provider: 'fake', model: 'text-model' },
+    providers: {
+      fake: {
+        ...originalModels().providers.fake,
+        models: [{ id: 'text-model', name: 'Text only' }],
+      },
+    },
+  });
+  let captured = null;
+  const service = new ChatService({
+    core,
+    chatFn: async (args) => {
+      if (!captured && String(args.messages.at(-1)?.content || '').includes('这张图')) captured = args;
+      return { text: '好的', toolCalls: [], raw: null };
+    },
+  });
+  await service.send({ text: '这张图里是什么？', images: ['a'.repeat(64)] });
+  assert.ok(await waitFor(() => entries.some((entry) => entry.value?.role === 'assistant')));
+  const last = captured.messages.at(-1);
+  assert.equal(typeof last.content, 'string', '非视觉模型不应收到 content 数组');
+  assert.match(last.content, /当前模型不支持看图/);
+  assert.match(last.content, /这张图里是什么/);
+});
+
 test('splitChatText 一句一个气泡，代码块不拆', () => {
   const parts = splitChatText('第一句。第二句！\n\n```js\nconsole.log(1);\nconsole.log(2);\n```\n最后一句？');
   assert.deepEqual(parts, [
@@ -293,4 +321,36 @@ test('对话：不再有 8 步上限，连续 10 次工具调用后仍能收尾'
   const tools = entries.filter((entry) => entry.value?.role === 'tool');
   assert.equal(tools.length, 10);
   assert.equal(entries.filter((entry) => entry.value?.role === 'assistant').at(-1).value.text, '十步之后完成了。');
+});
+test('回复某条消息时，模型能看到引用上下文', async () => {
+  const { core, entries } = stubCore();
+  let captured = null;
+  const service = new ChatService({
+    core,
+    replyDelayMs: 0,
+    chatFn: async (args) => {
+      const flat = JSON.stringify(args?.messages || '');
+      // 记忆提取也会调用 chatFn，只抓真正带主对话那一次。
+      if (!captured && flat.includes('用户正在回复')) captured = args;
+      return { text: '收到', toolCalls: [], raw: null };
+    },
+  });
+  await service.send({
+    text: '继续',
+    replyTo: {
+      messageId: 'msg_target',
+      targetSessionId: 'task_demo',
+      title: '登录重构',
+      quote: '13/13 通过，只剩文档没补。',
+    },
+  });
+  assert.ok(await waitFor(() => captured), '主对话一次都没带上引用上下文');
+  const modelText = captured.messages
+    .map((message) => (typeof message.content === 'string' ? message.content : ''))
+    .join('\n');
+  assert.match(modelText, /用户正在回复《登录重构》/);
+  assert.match(modelText, /只剩文档没补/);
+  const user = entries.map((entry) => entry.value).find((value) => value?.role === 'user');
+  assert.equal(user.replyTo.title, '登录重构');
+  assert.equal(user.replyTo.targetSessionId, 'task_demo');
 });

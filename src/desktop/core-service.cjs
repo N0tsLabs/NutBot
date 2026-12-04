@@ -44,12 +44,6 @@ async function main() {
     deviceName: handle.core.settings?.device?.name || '',
   });
 
-  // 任务状态转给主进程，用于系统通知（utility 进程没有 Notification API）。
-  handle.core.events.on('task.updated', (task) => {
-    if (!['succeeded', 'failed', 'timeout', 'awaiting_approval'].includes(task.status)) return;
-    send({ type: 'task', task: { id: task.id, title: task.title, status: task.status, deviceName: task.deviceName } });
-  });
-
   parentPort?.on('message', async (event) => {
     const data = event?.data;
     if (data?.type === 'shutdown') {

@@ -1,0 +1,794 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>坚果助手 · 像素办公室 · 子 Agent 演示</title>
+<style>
+  :root {
+    --bg: #0b0d0a;
+    --hud: #0f110e;
+    --hud-2: #1c1f19;
+    --paper: #1b1e18;
+    --paper-2: #23271f;
+    --paper-3: #2d3228;
+    --edge: #080907;
+    --edge-soft: #4b473a;
+    --wood: #6e4729;
+    --wood-dark: #422a16;
+    --wood-light: #9a663a;
+    --desk: #5b4230;
+    --desk-light: #6c5039;
+    --desk-dark: #3c2b1e;
+    --cream: #ecdfc6;
+    --muted: #c2c6ba;
+    --faint: #8a8e80;
+    --accent: #c97b5a;
+    --amber: #d7a64a;
+    --red: #d76b5e;
+    --green: #7fb36a;
+    --blue: #6f9fc4;
+    --hard-shadow: #000;
+    --font-ui: "Segoe UI", "Microsoft YaHei", "PingFang SC", sans-serif;
+    --font-2d: "Cascadia Mono", "Consolas", "MS Gothic", "Microsoft YaHei", ui-monospace, monospace;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; min-height: 100%; }
+  body {
+    background: var(--bg);
+    color: var(--cream);
+    font-family: var(--font-ui);
+    padding: 12px;
+    image-rendering: pixelated;
+  }
+  button, input { font: inherit; }
+  button { color: inherit; cursor: pointer; }
+  .app {
+    max-width: 1480px;
+    margin: 0 auto;
+    border: 2px solid var(--edge);
+    background: var(--paper);
+    box-shadow: 6px 6px 0 var(--hard-shadow);
+  }
+  .hud {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    min-height: 58px;
+    padding: 8px 12px;
+    background: var(--hud);
+    color: var(--cream);
+    border-bottom: 2px solid var(--edge);
+    flex-wrap: wrap;
+  }
+  .brand { display: flex; align-items: center; gap: 9px; min-width: 188px; }
+  .logo {
+    width: 34px; height: 34px;
+    display: grid; place-items: center;
+    background: var(--wood);
+    color: var(--cream);
+    border: 2px solid var(--edge);
+    box-shadow: 2px 2px 0 var(--hard-shadow);
+    font: 800 19px/1 var(--font-2d);
+  }
+  .brand b { display: block; font: 700 13px/1.2 var(--font-2d); letter-spacing: .08em; }
+  .brand span { display: block; margin-top: 3px; color: var(--faint); font: 10px/1.2 var(--font-2d); }
+  .stats { display: flex; gap: 4px; flex-wrap: wrap; }
+  .stat {
+    display: inline-flex; align-items: center; gap: 5px;
+    padding: 5px 7px;
+    border: 1px solid transparent;
+    color: var(--muted);
+    font: 10px/1.2 var(--font-2d);
+  }
+  .stat b { color: var(--cream); font-weight: 700; }
+  .stat .sq { width: 7px; height: 7px; border: 1px solid var(--edge); }
+  .sq.green { background: var(--green); }
+  .sq.amber { background: var(--amber); }
+  .sq.red { background: var(--red); }
+  .sq.blue { background: var(--blue); }
+  .tabs { display: flex; gap: 3px; margin-left: auto; }
+  .tabs button {
+    padding: 7px 11px;
+    border: 2px solid var(--edge-soft);
+    background: var(--hud-2);
+    color: var(--muted);
+    font: 11px/1 var(--font-2d);
+    box-shadow: 2px 2px 0 var(--hard-shadow);
+  }
+  .tabs button.on { background: var(--accent); border-color: var(--edge); color: #2a160e; font-weight: 700; }
+  .controls { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+  .state-btn {
+    padding: 6px 8px;
+    border: 2px solid var(--edge-soft);
+    background: var(--hud-2);
+    color: var(--muted);
+    font: 10px/1 var(--font-2d);
+    box-shadow: 2px 2px 0 var(--hard-shadow);
+  }
+  .state-btn.on { background: var(--paper-3); border-color: var(--cream); color: var(--cream); }
+  .pixel-check {
+    display: inline-flex; align-items: center; gap: 6px;
+    padding: 5px 7px;
+    border: 1px solid var(--edge-soft);
+    color: var(--muted); font: 10px/1 var(--font-2d);
+  }
+  .pixel-check input { accent-color: var(--accent); width: 13px; height: 13px; }
+  .layout { display: grid; grid-template-columns: 226px minmax(0, 1fr) 380px; min-height: 720px; }
+  .rail { background: var(--paper); border-right: 2px solid var(--edge); min-width: 0; }
+  .rail-head {
+    padding: 11px 12px 9px;
+    background: var(--wood-dark);
+    border-bottom: 2px solid var(--edge);
+  }
+  .rail-head h1 { margin: 0; font: 700 13px/1.2 var(--font-2d); letter-spacing: .1em; color: var(--cream); }
+  .rail-head p { margin: 4px 0 0; color: #c7b18f; font: 10px/1.3 var(--font-2d); }
+  .main-card {
+    margin: 8px 8px 7px;
+    padding: 8px;
+    display: flex; align-items: center; gap: 8px;
+    background: var(--paper-2);
+    border: 2px solid var(--edge);
+    box-shadow: 3px 3px 0 var(--hard-shadow);
+  }
+  .main-card .face { width: 30px; height: 30px; border: 2px solid var(--edge); background: var(--paper); display: grid; place-items: center; font: 700 14px/1 var(--font-2d); color: var(--accent); box-shadow: 2px 2px 0 var(--hard-shadow); }
+  .main-card b { display: block; font: 700 11px/1.3 var(--font-2d); }
+  .main-card span { display: block; color: var(--faint); font: 9px/1.3 var(--font-2d); margin-top: 2px; }
+  .search {
+    margin: 0 8px 7px;
+    padding: 6px 7px;
+    border: 2px solid var(--edge);
+    background: var(--paper-2);
+    color: var(--faint);
+    font: 10px/1.2 var(--font-2d);
+    box-shadow: inset 2px 2px 0 rgba(0,0,0,.25);
+  }
+  .chips { display: flex; gap: 4px; padding: 0 8px 7px; flex-wrap: wrap; }
+  .chip {
+    padding: 4px 6px;
+    border: 1px solid var(--edge-soft);
+    background: var(--paper-2);
+    color: var(--muted);
+    font: 9px/1 var(--font-2d);
+    box-shadow: 1px 1px 0 var(--hard-shadow);
+  }
+  .chip.on { background: var(--accent); color: #2a160e; border-color: var(--edge); }
+  .group-label { display: flex; gap: 5px; align-items: center; margin: 5px 8px 3px; color: var(--faint); font: 9px/1 var(--font-2d); }
+  .session-row {
+    display: grid; grid-template-columns: 8px 1fr; gap: 7px;
+    margin: 2px 6px; padding: 7px 7px;
+    border: 1px solid transparent;
+    background: transparent;
+  }
+  .session-row.on { background: rgba(201,123,90,.19); border-color: var(--accent); }
+  .session-row .dot { width: 7px; height: 7px; border: 1px solid var(--edge); margin-top: 4px; background: var(--green); }
+  .row-title { font: 700 10px/1.3 var(--font-2d); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .row-meta { margin-top: 3px; color: var(--faint); font: 9px/1.3 var(--font-2d); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .row-progress { height: 4px; margin-top: 5px; border: 1px solid var(--edge-soft); background: var(--paper-3); }
+  .row-progress i { display: block; height: 100%; background: var(--accent); }
+  .rail-foot { margin-top: 10px; padding: 8px 10px; border-top: 2px dashed var(--edge-soft); color: var(--faint); font: 9px/1.3 var(--font-2d); }
+
+  .stage { min-width: 0; background: var(--paper); display: flex; flex-direction: column; }
+  .stage-head {
+    display: flex; align-items: center; gap: 8px;
+    min-height: 48px; padding: 8px 12px;
+    background: var(--paper-2);
+    border-bottom: 2px solid var(--edge);
+  }
+  .stage-head h2 { margin: 0; font: 700 13px/1.2 var(--font-2d); letter-spacing: .08em; }
+  .stage-head p { margin: 3px 0 0; color: var(--faint); font: 9px/1.2 var(--font-2d); }
+  .live { margin-left: auto; display: inline-flex; gap: 5px; align-items: center; color: var(--muted); font: 9px/1 var(--font-2d); }
+  .live i { width: 6px; height: 6px; background: var(--green); border: 1px solid var(--edge); }
+  .scene {
+    position: relative;
+    flex: 1;
+    min-height: 560px;
+    overflow: hidden;
+    background-color: #3c332b;
+    background-image:
+      repeating-linear-gradient(0deg, #3c332b 0 13px, #2e2721 13px 14px),
+      repeating-linear-gradient(90deg, transparent 0 71px, #2e2721 71px 72px),
+      linear-gradient(90deg, rgba(255,255,255,.035) 1px, transparent 1px);
+    background-size: auto, auto, 14px 14px;
+    border-bottom: 2px solid var(--edge);
+  }
+  .wall-line { position: absolute; left: 0; right: 0; top: 36px; height: 7px; background: #423f3a; border-top: 2px solid var(--edge); border-bottom: 2px solid var(--edge); opacity: .75; }
+  .rug {
+    position: absolute; left: 50%; top: 264px; width: 430px; height: 265px;
+    transform: translateX(-50%);
+    background: rgba(65, 58, 49, .38);
+    border: 2px solid #352f28;
+    box-shadow: inset 0 0 0 5px rgba(53,47,40,.45);
+    z-index: 1;
+  }
+  .whiteboard {
+    position: absolute; left: 26px; top: 58px;
+    width: 154px; height: 88px;
+    padding: 7px;
+    background: #5b5951;
+    border: 3px solid var(--wood-dark);
+    box-shadow: 4px 4px 0 var(--hard-shadow);
+    color: #d8d1c1;
+    font: 9px/1.5 var(--font-2d);
+    z-index: 2;
+  }
+  .whiteboard b { display: block; color: #f1ead9; font-size: 10px; }
+  .whiteboard .line { height: 3px; margin: 5px 0; background: #898273; }
+  .whiteboard .line.short { width: 62%; }
+  .clock {
+    position: absolute; right: 22px; top: 58px;
+    width: 58px; height: 35px;
+    background: var(--hud);
+    border: 2px solid var(--edge);
+    box-shadow: 2px 2px 0 var(--hard-shadow);
+    color: var(--amber);
+    font: 700 10px/31px var(--font-2d);
+    text-align: center;
+  }
+  .desk { position: absolute; width: 310px; z-index: 3; }
+  .desk-main { left: 50%; top: 148px; transform: translateX(-50%); }
+  .desk-left { left: 20px; top: 112px; transform: scale(.84); transform-origin: top left; opacity: .92; }
+  .desk-right { right: 20px; top: 112px; transform: scale(.84); transform-origin: top right; opacity: .92; }
+  .worker {
+    position: relative;
+    width: 70px; height: 72px;
+    margin: 0 auto -8px;
+    z-index: 4;
+    animation: bob 2.4s steps(2, end) infinite;
+  }
+  @keyframes bob { 50% { transform: translateY(-2px); } }
+  .pixel-person { display: block; width: 64px; height: 64px; margin: 0 auto; image-rendering: pixelated; }
+  .desk-main .pixel-person { width: 72px; height: 72px; }
+  .monitor { position: relative; width: 218px; margin: 0 auto 5px; z-index: 5; }
+  .desk-left .monitor, .desk-right .monitor { width: 170px; }
+  .monitor-bezel {
+    padding: 7px;
+    background: var(--desk-dark);
+    border: 3px solid var(--edge);
+    box-shadow: 4px 4px 0 var(--hard-shadow);
+  }
+  .screen {
+    position: relative;
+    height: 126px;
+    overflow: hidden;
+    background: #0b1118;
+    border: 2px solid var(--edge);
+    color: #a8cfe8;
+    font: 8px/1.45 var(--font-2d);
+    box-shadow: inset 0 0 0 2px rgba(111,159,196,.16);
+    transition: background .15s steps(2, end), color .15s steps(2, end);
+    --scr-line: #4b7ea3;
+    --scr-k: #7fb7d8;
+    --scr-s: #a9cfe8;
+    --scr-c: #31536b;
+    --scr-n: #3b5e73;
+  }
+  .desk-left .screen, .desk-right .screen { height: 92px; font-size: 7px; }
+  .screen::after {
+    content: ""; position: absolute; inset: 0; pointer-events: none;
+    background: repeating-linear-gradient(0deg, rgba(255,255,255,.035) 0 1px, transparent 1px 3px);
+  }
+  .screen-top {
+    display: flex; align-items: center; gap: 4px;
+    padding: 4px 5px;
+    border-bottom: 1px solid rgba(111,159,196,.22);
+    color: #7fa7c4;
+    white-space: nowrap;
+  }
+  .screen-top .px { width: 5px; height: 5px; background: var(--red); border: 1px solid var(--edge); }
+  .screen-top .px.y { background: var(--amber); }
+  .screen-top .px.g { background: var(--green); }
+  .screen-flag {
+    margin-left: auto; width: 18px; height: 18px;
+    display: grid; place-items: center;
+    border: 2px solid var(--edge);
+    font: 800 12px/1 var(--font-2d);
+    color: var(--edge); background: var(--blue);
+    animation: flagBlink 1.2s steps(2, end) infinite;
+  }
+  .screen-flag.warn { background: var(--amber); animation-duration: .9s; }
+  .screen-flag.error { background: var(--red); animation-duration: .45s; }
+  .screen-flag.ok { background: var(--green); animation: none; }
+  @keyframes flagBlink { 50% { opacity: .35; } }
+  .screen-code { position: absolute; left: 0; right: 0; top: 30px; bottom: 17px; overflow: hidden; padding: 3px 5px; }
+  .code-track { animation: scrollCode 7s linear infinite; }
+  @keyframes scrollCode { from { transform: translateY(0); } to { transform: translateY(-50%); } }
+  .code-line { white-space: nowrap; height: 11px; }
+  .code-line i { display: inline-block; height: 3px; vertical-align: middle; background: var(--scr-line); }
+  .code-line i.k { background: var(--scr-k); }
+  .code-line i.s { background: var(--scr-s); }
+  .code-line i.c { background: var(--scr-c); }
+  .code-line i.n { width: 9px !important; background: var(--scr-n); }
+  .screen.warn { background: #1c150c; color: var(--amber); box-shadow: inset 0 0 0 2px rgba(215,166,74,.25); --scr-line:#a87f3a; --scr-k:#d7a64a; --scr-s:#e1c07a; --scr-c:#6b5328; --scr-n:#7a6030; }
+  .screen.warn .code-track { animation-duration: 14s; }
+  .screen.error { background: #1c0f0d; color: #e79a8e; box-shadow: inset 0 0 0 2px rgba(215,107,94,.3); animation: glitch .35s steps(2, end) 3; --scr-line:#a85a50; --scr-k:#d76b5e; --scr-s:#e79a8e; --scr-c:#6b322c; --scr-n:#7a3f37; }
+  .screen.error .code-track { animation-play-state: paused; }
+  .screen.done { background: #0d1b12; color: #a7d39c; box-shadow: inset 0 0 0 2px rgba(127,179,106,.3); --scr-line:#5f8f55; --scr-k:#7fb36a; --scr-s:#a7d39c; --scr-c:#365a34; --scr-n:#416b3e; }
+  .screen.done .code-track { animation-play-state: paused; }
+  @keyframes glitch { 25% { transform: translateX(-2px); } 75% { transform: translateX(2px); } }
+  .screen-activity {
+    position: absolute; left: 0; right: 0; bottom: 0;
+    height: 16px; padding: 3px 5px;
+    display: flex; align-items: center; gap: 3px;
+    background: rgba(0,0,0,.35);
+    border-top: 1px solid rgba(111,159,196,.18);
+  }
+  .screen-activity i { width: 8px; height: 5px; background: var(--scr-line); animation: activityPulse 1s steps(2, end) infinite; }
+  .screen-activity i:nth-child(2) { animation-delay: .12s; }
+  .screen-activity i:nth-child(3) { animation-delay: .24s; }
+  .screen-activity i:nth-child(4) { animation-delay: .36s; }
+  .screen-activity i:nth-child(5) { animation-delay: .48s; }
+  .screen-activity i:nth-child(6) { animation-delay: .6s; }
+  .screen.done .screen-activity i { animation: none; opacity: 1; }
+  @keyframes activityPulse { 50% { opacity: .2; } }
+  .screen-big {
+    position: absolute; inset: 30px 0 17px;
+    display: none; align-items: center; justify-content: center;
+    background: rgba(10,8,6,.5);
+    font: 800 34px/1 var(--font-2d);
+  }
+  .screen.warn .screen-big, .screen.error .screen-big, .screen.done .screen-big { display: flex; }
+  .screen.warn .screen-big { color: var(--amber); animation: flagBlink .9s steps(2, end) infinite; }
+  .screen.error .screen-big { color: var(--red); animation: flagBlink .45s steps(2, end) infinite; }
+  .screen.done .screen-big { color: var(--green); animation: none; }
+  .monitor-stand { width: 42px; height: 17px; margin: 0 auto; background: var(--wood-dark); border: 2px solid var(--edge); border-top: 0; }
+  .monitor-base { width: 86px; height: 6px; margin: 0 auto; background: var(--edge); }
+  .desk-top {
+    position: relative; width: 100%; height: 17px; margin-top: 4px;
+    background: var(--desk);
+    border: 2px solid var(--edge);
+    box-shadow: 0 5px 0 var(--desk-dark), 3px 7px 0 var(--hard-shadow);
+  }
+  .desk-top::before, .desk-top::after { content: ""; position: absolute; top: 17px; width: 12px; height: 54px; background: var(--desk-dark); border: 2px solid var(--edge); border-top: 0; }
+  .desk-top::before { left: 13px; }
+  .desk-top::after { right: 13px; }
+  .desk-name {
+    position: absolute; left: 50%; top: 275px; transform: translateX(-50%);
+    padding: 3px 8px;
+    background: var(--paper);
+    border: 2px solid var(--edge);
+    box-shadow: 2px 2px 0 var(--hard-shadow);
+    color: var(--cream);
+    font: 700 9px/1.2 var(--font-2d);
+    white-space: nowrap;
+    z-index: 6;
+  }
+  .desk-task { position: absolute; left: 50%; top: 295px; transform: translateX(-50%); color: var(--muted); font: 8px/1.3 var(--font-2d); white-space: nowrap; z-index: 6; }
+  .helper-badge {
+    display: inline-flex; align-items: center; gap: 4px;
+    margin-left: 4px; padding: 2px 4px;
+    background: var(--paper);
+    border: 1px solid var(--accent);
+    box-shadow: 1px 1px 0 var(--hard-shadow);
+    color: var(--accent);
+    font: 700 8px/1 var(--font-2d);
+    vertical-align: middle;
+  }
+  .helper-badge::before { content: "▪▪▪"; letter-spacing: 1px; color: var(--accent); font-size: 7px; }
+  .mug { position: absolute; right: 26px; top: 36px; width: 14px; height: 13px; background: var(--cream); border: 2px solid var(--edge); z-index: 5; }
+  .mug::after { content: ""; position: absolute; right: -6px; top: 3px; width: 5px; height: 5px; border: 2px solid var(--edge); border-left: 0; }
+  .scene-foot {
+    display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+    padding: 7px 11px;
+    background: var(--paper-2);
+    color: var(--faint);
+    font: 8px/1.2 var(--font-2d);
+  }
+  .legend { display: flex; gap: 8px; flex-wrap: wrap; }
+  .legend span { display: inline-flex; align-items: center; gap: 4px; }
+  .legend .sq { width: 6px; height: 6px; border: 1px solid var(--edge); }
+  .scene-foot .hint { margin-left: auto; color: var(--faint); }
+
+  .panel { background: var(--paper); border-left: 2px solid var(--edge); display: flex; flex-direction: column; min-width: 0; }
+  .panel-head { display: flex; align-items: center; gap: 8px; padding: 10px; background: var(--paper-2); border-bottom: 2px solid var(--edge); }
+  .panel-head .face { width: 34px; height: 34px; display: grid; place-items: center; background: var(--wood); border: 2px solid var(--edge); box-shadow: 2px 2px 0 var(--hard-shadow); color: var(--cream); font: 700 13px/1 var(--font-2d); }
+  .panel-head h2 { margin: 0; font: 700 12px/1.2 var(--font-2d); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .panel-head p { margin: 3px 0 0; color: var(--faint); font: 8px/1.2 var(--font-2d); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .pill { margin-left: auto; padding: 3px 5px; border: 1px solid var(--edge-soft); background: var(--paper); color: var(--muted); font: 8px/1 var(--font-2d); white-space: nowrap; }
+  .pill.on { color: var(--accent); border-color: var(--accent); }
+  .pill.done { color: var(--green); border-color: var(--green); }
+  .pill.warn { color: var(--amber); border-color: var(--amber); }
+  .pill.error { color: var(--red); border-color: var(--red); }
+  .panel-body { padding: 9px; overflow: auto; flex: 1; min-height: 0; }
+  .summary {
+    padding: 8px;
+    background: var(--paper-2);
+    border: 2px solid var(--edge);
+    box-shadow: 2px 2px 0 var(--hard-shadow);
+    color: var(--muted);
+    font: 9px/1.65 var(--font-2d);
+  }
+  .summary b { color: var(--cream); }
+  .section { margin-top: 11px; }
+  .section-head { display: flex; align-items: center; gap: 6px; margin-bottom: 5px; color: var(--faint); font: 8px/1 var(--font-2d); letter-spacing: .06em; text-transform: uppercase; }
+  .section-head .spacer { flex: 1; }
+  .section-head button { border: 0; background: transparent; color: var(--faint); font: 8px/1 var(--font-2d); padding: 0; }
+  .result-only { display: none; padding: 7px; background: rgba(127,179,106,.08); border: 1px solid var(--green); color: var(--muted); font: 9px/1.6 var(--font-2d); }
+  .result-only b { color: var(--cream); }
+  .panel.results-only .result-only { display: block; }
+  .panel.results-only .agent-list { display: none; }
+  .panel.results-only .section-head .detail-toggle { display: none; }
+  .agent-list { display: grid; gap: 4px; }
+  .agent {
+    display: grid; grid-template-columns: 22px 1fr auto; gap: 6px; align-items: center;
+    padding: 6px;
+    background: var(--paper-2);
+    border: 1px solid var(--edge-soft);
+    border-left: 3px solid var(--faint);
+  }
+  .agent.running { border-left-color: var(--accent); }
+  .agent.done { border-left-color: var(--green); }
+  .agent.warning { border-left-color: var(--amber); }
+  .agent.error { border-left-color: var(--red); }
+  .agent.queued { opacity: .6; }
+  .agent-icon { width: 22px; height: 22px; display: grid; place-items: center; border: 1px solid var(--edge); background: var(--paper-3); color: var(--muted); font: 700 10px/1 var(--font-2d); }
+  .agent.running .agent-icon { color: var(--accent); }
+  .agent.done .agent-icon { color: var(--green); }
+  .agent.warning .agent-icon { color: var(--amber); }
+  .agent.error .agent-icon { color: var(--red); }
+  .agent-name { font: 700 9px/1.2 var(--font-2d); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .agent-desc { margin-top: 2px; color: var(--faint); font: 8px/1.2 var(--font-2d); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .agent-state { color: var(--faint); font: 8px/1 var(--font-2d); white-space: nowrap; }
+  .agent.running .agent-state { color: var(--accent); }
+  .agent.done .agent-state { color: var(--green); }
+  .agent.warning .agent-state { color: var(--amber); }
+  .agent.error .agent-state { color: var(--red); }
+  .agent-bar { grid-column: 2 / 4; height: 4px; margin-top: 4px; border: 1px solid var(--edge-soft); background: var(--paper-3); }
+  .agent-bar i { display: block; height: 100%; width: 0; background: var(--accent); }
+  .agent.done .agent-bar i { background: var(--green); }
+  .agent.warning .agent-bar i { background: var(--amber); }
+  .agent.error .agent-bar i { background: var(--red); }
+  .output { padding: 7px; border: 1px solid var(--edge-soft); background: var(--paper-2); color: var(--muted); font: 8px/1.65 var(--font-2d); }
+  .output .ok { color: var(--green); }
+  .output .warn { color: var(--amber); }
+  .output .err { color: var(--red); }
+  .panel-foot { display: flex; gap: 5px; padding: 8px; border-top: 2px solid var(--edge); }
+  .btn { padding: 6px 8px; border: 2px solid var(--edge); background: var(--paper-2); color: var(--muted); font: 9px/1 var(--font-2d); box-shadow: 2px 2px 0 var(--hard-shadow); }
+  .btn:hover { background: var(--paper-3); }
+  .btn.primary { background: var(--accent); color: #2a160e; font-weight: 700; }
+  .btn.danger { color: var(--red); border-color: var(--red); }
+  .btn.spacer { margin-left: auto; }
+
+  .chat-view { display: none; padding: 18px; background: var(--paper); }
+  .chat-view.on { display: block; }
+  .chat-box { max-width: 720px; margin: 0 auto; }
+  .chat-title { display: flex; align-items: center; gap: 8px; padding-bottom: 8px; border-bottom: 2px solid var(--edge); }
+  .chat-title h2 { margin: 0; font: 700 13px/1.2 var(--font-2d); }
+  .chat-title p { margin: 3px 0 0; color: var(--faint); font: 8px/1.2 var(--font-2d); }
+  .msg { display: flex; gap: 7px; margin-top: 9px; }
+  .msg .who { width: 25px; height: 25px; flex: none; display: grid; place-items: center; border: 2px solid var(--edge); background: var(--paper-2); color: var(--muted); font: 700 9px/1 var(--font-2d); }
+  .msg.assistant .who { color: var(--accent); }
+  .msg .text { flex: 1; padding: 7px 8px; background: var(--paper-2); border: 1px solid var(--edge-soft); color: var(--muted); font: 9px/1.7 var(--font-2d); }
+  .msg .text b { color: var(--cream); }
+  .task-card { margin-top: 10px; padding: 8px; background: var(--paper-2); border: 2px solid var(--accent); box-shadow: 3px 3px 0 var(--hard-shadow); }
+  .task-card-head { display: flex; gap: 7px; align-items: center; }
+  .task-card-head b { font: 700 10px/1.2 var(--font-2d); }
+  .task-meta { margin-top: 4px; color: var(--faint); font: 8px/1.3 var(--font-2d); }
+  .mini-agents { display: flex; gap: 4px; flex-wrap: wrap; margin-top: 7px; }
+  .mini { padding: 3px 5px; border: 1px solid var(--edge-soft); color: var(--muted); font: 8px/1 var(--font-2d); }
+  .mini.done { color: var(--green); border-color: var(--green); }
+  .mini.warn { color: var(--amber); border-color: var(--amber); }
+  .mini.error { color: var(--red); border-color: var(--red); }
+  .chat-input { display: flex; gap: 5px; margin-top: 12px; padding: 6px; border: 2px solid var(--edge); background: var(--paper-2); color: var(--faint); font: 9px/1 var(--font-2d); }
+  .chat-input span { flex: 1; }
+  .chat-input button { width: 26px; height: 22px; border: 2px solid var(--edge); background: var(--accent); color: #2a160e; font-weight: 800; }
+  .note { margin-top: 8px; text-align: center; color: var(--faint); font: 8px/1.4 var(--font-2d); }
+
+  @media (max-width: 1180px) {
+    .layout { grid-template-columns: minmax(0, 1fr) 350px; }
+    .rail { display: none; }
+    .desk-left, .desk-right { display: none; }
+    .whiteboard { width: 120px; }
+  }
+  @media (max-width: 860px) {
+    body { padding: 6px; }
+    .hud { gap: 8px; }
+    .brand { min-width: 0; }
+    .brand span { display: none; }
+    .tabs { order: 5; margin-left: 0; }
+    .controls { order: 6; width: 100%; }
+    .layout { grid-template-columns: 1fr; }
+    .panel { border-left: 0; border-top: 2px solid var(--edge); }
+    .scene { min-height: 470px; }
+    .desk-main { top: 110px; transform: translateX(-50%) scale(.9); }
+    .whiteboard, .clock { display: none; }
+    .desk-name { top: 270px; }
+    .desk-task { top: 289px; }
+  }
+</style>
+</head>
+<body>
+<div class="app" id="app" data-state="work">
+  <header class="hud">
+    <div class="brand">
+      <div class="logo">N</div>
+      <div><b>坚果助手</b><span>2D 像素办公室 / 子 Agent</span></div>
+    </div>
+    <div class="stats">
+      <span class="stat"><i class="sq green"></i><b>1</b> 进行中</span>
+      <span class="stat"><i class="sq amber"></i><b>1</b> 需要你</span>
+      <span class="stat"><i class="sq red"></i><b>0</b> 错误</span>
+    </div>
+    <nav class="tabs" id="tabs">
+      <button class="on" data-view="office">办公室</button>
+      <button data-view="chat">助理对话</button>
+    </nav>
+    <div class="controls">
+      <button class="state-btn on" data-state="work">工作</button>
+      <button class="state-btn" data-state="warn">警告</button>
+      <button class="state-btn" data-state="error">错误</button>
+      <button class="state-btn" data-state="done">完成</button>
+      <label class="pixel-check"><input type="checkbox" id="resultsOnly" /> 只看结果</label>
+    </div>
+  </header>
+
+  <main class="layout" id="main">
+    <aside class="rail">
+      <div class="rail-head">
+        <h1>会话</h1>
+        <p><b>1</b> 个进行中 · 助理优先处理</p>
+      </div>
+      <div class="main-card">
+        <div class="face">坚</div>
+        <div><b>主助理 · 坚果</b><span>机器人 · 协调 1 个会话</span></div>
+      </div>
+      <div class="search">搜索会话、执行者、设备</div>
+      <div class="chips"><span class="chip on">全部</span><span class="chip">待决定</span><span class="chip">进行中</span><span class="chip">完成</span></div>
+      <div class="group-label">进行中 · 1</div>
+      <div class="session-row on">
+        <div class="dot"></div>
+        <div>
+          <div class="row-title">登录模块重构</div>
+          <div class="row-meta">小码 · 代码开发 · 3 个助手</div>
+          <div class="row-progress"><i style="width:68%"></i></div>
+        </div>
+      </div>
+      <div class="group-label">空闲 · 2</div>
+      <div class="session-row"><div class="dot" style="background:var(--faint)"></div><div><div class="row-title">小研 · 调研</div><div class="row-meta">空闲</div></div></div>
+      <div class="session-row"><div class="dot" style="background:var(--faint)"></div><div><div class="row-title">小运 · 运维</div><div class="row-meta">检查部署脚本</div></div></div>
+      <div class="rail-foot">只有需要你拍板时才会提醒</div>
+    </aside>
+
+    <section class="stage" id="view-office">
+      <div class="stage-head">
+        <div><h2>办公室</h2><p>子 Agent 只存在于会话内部，不占工位</p></div>
+        <div class="live"><i></i> 实时同步</div>
+      </div>
+      <div class="scene">
+        <div class="rug"></div>
+        <div class="wall-line"></div>
+        <div class="whiteboard">
+          <b>PROJECT / 登录重构</b>
+          <div class="line"></div>
+          <div class="line short"></div>
+          <div class="line" style="width:78%"></div>
+          <div style="margin-top:5px;color:#6c6151">重构 · 测试 · 文档</div>
+        </div>
+        <div class="clock">13:01</div>
+
+        <div class="desk desk-left">
+          <div class="worker"><svg class="pixel-person" viewBox="0 0 16 16" shape-rendering="crispEdges" style="--hair:#3a2418;--shirt:#6f9fc4"><rect x="5" y="1" width="6" height="1" fill="var(--hair)"/><rect x="4" y="2" width="8" height="3" fill="var(--hair)"/><rect x="3" y="3" width="1" height="4" fill="var(--hair)"/><rect x="12" y="3" width="1" height="4" fill="var(--hair)"/><rect x="4" y="4" width="8" height="5" fill="#ecdfc6"/><rect x="6" y="6" width="1" height="1" fill="#1b1e18"/><rect x="9" y="6" width="1" height="1" fill="#1b1e18"/><rect x="7" y="8" width="2" height="1" fill="#8f5b45"/><rect x="4" y="9" width="8" height="4" fill="var(--shirt)"/><rect x="2" y="9" width="2" height="4" fill="#ecdfc6"/><rect x="12" y="9" width="2" height="4" fill="#ecdfc6"/><rect x="5" y="13" width="2" height="2" fill="#3a2418"/><rect x="9" y="13" width="2" height="2" fill="#3a2418"/></svg></div>
+          <div class="monitor"><div class="monitor-bezel"><div class="screen done"><div class="screen-top"><span class="px"></span><span class="px y"></span><span class="px g"></span><span class="screen-flag ok">✓</span></div><div class="screen-code"><div class="code-track"><div class="code-line"><i class="c" style="width:38px"></i></div><div class="code-line"><i class="s" style="width:56px"></i></div><div class="code-line"><i class="c" style="width:28px"></i></div><div class="code-line"><i style="width:44px"></i></div></div></div><div class="screen-activity"><i></i><i></i><i></i><i></i><i></i><i></i></div></div></div><div class="monitor-stand"></div><div class="monitor-base"></div></div>
+          <div class="desk-top"></div>
+          <div class="desk-name">小研 · 调研</div><div class="desk-task">空闲</div>
+        </div>
+
+        <div class="desk desk-main">
+          <div class="worker"><svg class="pixel-person" viewBox="0 0 16 16" shape-rendering="crispEdges" style="--hair:#3a2418;--shirt:#c97b5a"><rect x="5" y="1" width="6" height="1" fill="var(--hair)"/><rect x="4" y="2" width="8" height="3" fill="var(--hair)"/><rect x="3" y="3" width="1" height="4" fill="var(--hair)"/><rect x="12" y="3" width="1" height="4" fill="var(--hair)"/><rect x="4" y="4" width="8" height="5" fill="#ecdfc6"/><rect x="6" y="6" width="1" height="1" fill="#1b1e18"/><rect x="9" y="6" width="1" height="1" fill="#1b1e18"/><rect x="7" y="8" width="2" height="1" fill="#8f5b45"/><rect x="4" y="9" width="8" height="4" fill="var(--shirt)"/><rect x="2" y="9" width="2" height="4" fill="#ecdfc6"/><rect x="12" y="9" width="2" height="4" fill="#ecdfc6"/><rect x="5" y="13" width="2" height="2" fill="#3a2418"/><rect x="9" y="13" width="2" height="2" fill="#3a2418"/></svg></div>
+          <div class="monitor">
+            <div class="monitor-bezel">
+              <div class="screen" id="screen">
+                <div class="screen-top">
+                  <span class="px"></span><span class="px y"></span><span class="px g"></span>
+                  <span class="screen-flag" id="screenFlag">i</span>
+                </div>
+                <div class="screen-code">
+                  <div class="code-track" id="codeTrack">
+                    <div class="code-line"><i class="n"></i><i class="k" style="width:22px"></i><i style="width:46px"></i></div>
+                    <div class="code-line"><i class="n"></i><i class="s" style="width:30px"></i><i style="width:64px"></i></div>
+                    <div class="code-line"><i class="n"></i><i class="c" style="width:52px"></i></div>
+                    <div class="code-line"><i class="n"></i><i class="k" style="width:18px"></i><i class="s" style="width:38px"></i><i style="width:28px"></i></div>
+                    <div class="code-line"><i class="n"></i><i style="width:72px"></i></div>
+                    <div class="code-line"><i class="n"></i><i class="c" style="width:34px"></i></div>
+                    <div class="code-line"><i class="n"></i><i class="k" style="width:26px"></i><i class="s" style="width:50px"></i></div>
+                    <div class="code-line"><i class="n"></i><i style="width:42px"></i></div>
+                    <div class="code-line"><i class="n"></i><i class="s" style="width:28px"></i><i class="c" style="width:48px"></i></div>
+                    <div class="code-line"><i class="n"></i><i class="k" style="width:20px"></i><i style="width:58px"></i></div>
+                  </div>
+                </div>
+                <div class="screen-big" id="screenBig">!</div>
+                <div class="screen-activity"><i></i><i></i><i></i><i></i><i></i><i></i></div>
+              </div>
+            </div>
+            <div class="monitor-stand"></div><div class="monitor-base"></div>
+          </div>
+          <div class="desk-top"></div>
+          <div class="desk-name">小码 · 代码开发 <span class="helper-badge">3 助手</span></div>
+          <div class="desk-task">项目：登录重构 · 68%</div>
+        </div>
+
+        <div class="desk desk-right">
+          <div class="worker"><svg class="pixel-person" viewBox="0 0 16 16" shape-rendering="crispEdges" style="--hair:#2d2b24;--shirt:#7fb36a"><rect x="5" y="1" width="6" height="1" fill="var(--hair)"/><rect x="4" y="2" width="8" height="3" fill="var(--hair)"/><rect x="3" y="3" width="1" height="4" fill="var(--hair)"/><rect x="12" y="3" width="1" height="4" fill="var(--hair)"/><rect x="4" y="4" width="8" height="5" fill="#ecdfc6"/><rect x="6" y="6" width="1" height="1" fill="#1b1e18"/><rect x="9" y="6" width="1" height="1" fill="#1b1e18"/><rect x="7" y="8" width="2" height="1" fill="#8f5b45"/><rect x="4" y="9" width="8" height="4" fill="var(--shirt)"/><rect x="2" y="9" width="2" height="4" fill="#ecdfc6"/><rect x="12" y="9" width="2" height="4" fill="#ecdfc6"/><rect x="5" y="13" width="2" height="2" fill="#3a2418"/><rect x="9" y="13" width="2" height="2" fill="#3a2418"/></svg></div>
+          <div class="monitor"><div class="monitor-bezel"><div class="screen"><div class="screen-top"><span class="px"></span><span class="px y"></span><span class="px g"></span><span class="screen-flag">i</span></div><div class="screen-code"><div class="code-track"><div class="code-line"><i class="k" style="width:20px"></i></div><div class="code-line"><i style="width:52px"></i></div><div class="code-line"><i class="s" style="width:32px"></i></div></div></div><div class="screen-activity"><i></i><i></i><i></i><i></i><i></i><i></i></div></div></div><div class="monitor-stand"></div><div class="monitor-base"></div></div>
+          <div class="desk-top"></div>
+          <div class="desk-name">小运 · 运维</div><div class="desk-task">检查部署脚本</div>
+        </div>
+
+        <div class="scene-foot">
+          <div class="legend">
+            <span><i class="sq blue"></i>运行中</span>
+            <span><i class="sq amber"></i>需要确认</span>
+            <span><i class="sq red"></i>错误</span>
+            <span><i class="sq green"></i>完成</span>
+          </div>
+          <span class="hint">屏幕状态会跟着会话走</span>
+        </div>
+      </div>
+    </section>
+
+    <aside class="panel" id="panel">
+      <div class="panel-head">
+        <div class="face">码</div>
+        <div><h2>登录模块重构</h2><p>项目：登录重构 · 小码 · 会话 #128</p></div>
+        <span class="pill on" id="panelPill">进行中</span>
+      </div>
+      <div class="panel-body">
+        <div class="summary" id="summary">这次要改登录、补测试、更新文档。我拆成 <b>3 个助手</b>并行做，完成后只把结果和风险给你。</div>
+        <div class="section">
+          <div class="section-head"><span>子 Agent</span><span class="spacer"></span><button class="detail-toggle" id="detailToggle">收起</button></div>
+          <div class="result-only" id="resultOnly"><b>3 个助手</b>并行中 · 已完成 1 个 · 1 个进行中 · 1 个排队</div>
+          <div class="agent-list" id="agentList">
+            <div class="agent done" data-agent="locate"><div class="agent-icon">◎</div><div><div class="agent-name">定位登录代码</div><div class="agent-desc">找到 4 个相关文件，已回报路径</div></div><div class="agent-state">完成</div><div class="agent-bar"><i style="width:100%"></i></div></div>
+            <div class="agent running" data-agent="refactor"><div class="agent-icon">⌘</div><div><div class="agent-name">重构登录逻辑</div><div class="agent-desc">正在编辑 auth/login.ts</div></div><div class="agent-state">68%</div><div class="agent-bar"><i style="width:68%"></i></div></div>
+            <div class="agent queued" data-agent="test"><div class="agent-icon">✓</div><div><div class="agent-name">补测试</div><div class="agent-desc">等待重构完成</div></div><div class="agent-state">排队</div><div class="agent-bar"><i style="width:0%"></i></div></div>
+          </div>
+        </div>
+        <div class="section">
+          <div class="section-head"><span>当前输出</span></div>
+          <div class="output" id="output"><div><span class="ok">✓</span> 找到 auth/login.ts、auth/session.ts</div><div><span class="warn">›</span> 正在重构 login()，保留旧接口</div><div><span class="warn">…</span> 3 个助手并行中</div></div>
+        </div>
+      </div>
+      <div class="panel-foot"><button class="btn primary">进入会话</button><button class="btn" id="toChat">看助理对话</button><button class="btn danger spacer">停止</button></div>
+    </aside>
+
+    <section class="chat-view" id="view-chat">
+      <div class="chat-box">
+        <div class="chat-title"><div class="panel-head"><div class="face">坚</div></div><div><h2>助理 · 坚果</h2><p>只和你沟通 · 分配、验收、汇报</p></div><span class="pill on" id="chatPill">协调 1 个会话</span></div>
+        <div class="msg"><div class="who">你</div><div class="text">帮我把登录模块重构一下，补测试和文档。做完告诉我结果就行。</div></div>
+        <div class="msg assistant"><div class="who">坚</div><div class="text">好，我让 <b>小码</b>负责这个会话，开了 3 个助手并行：定位、重构、补测试。你不需要看过程，完成后我把结果、测试证据和风险给你。</div></div>
+        <div class="task-card"><div class="task-card-head"><b>登录模块重构</b><span class="pill on" id="taskPill">进行中</span></div><div class="task-meta">项目：登录重构 · 小码 · 3 个助手 · 预计 4 分钟</div><div class="mini-agents"><span class="mini done">定位完成</span><span class="mini">重构 68%</span><span class="mini">补测试排队</span></div></div>
+        <div class="chat-input"><span>和坚果说点什么…</span><button type="button">↑</button></div>
+        <div class="note">演示：助理只面对你；小人和子 Agent 都在后台执行。</div>
+      </div>
+    </section>
+  </main>
+</div>
+
+<script>
+  const app = document.getElementById('app');
+  const tabs = document.getElementById('tabs');
+  const states = document.querySelectorAll('.state-btn');
+  const resultsOnly = document.getElementById('resultsOnly');
+  const panel = document.getElementById('panel');
+  const screen = document.getElementById('screen');
+  const screenFlag = document.getElementById('screenFlag');
+  const screenBig = document.getElementById('screenBig');
+  const helperBadge = document.querySelector('.helper-badge');
+  const panelPill = document.getElementById('panelPill');
+  const chatPill = document.getElementById('chatPill');
+  const summary = document.getElementById('summary');
+  const resultOnly = document.getElementById('resultOnly');
+  const output = document.getElementById('output');
+  const detailToggle = document.getElementById('detailToggle');
+  const toChat = document.getElementById('toChat');
+  const viewOffice = document.getElementById('view-office');
+  const viewChat = document.getElementById('view-chat');
+
+  const data = {
+    work: {
+      screen: '', flag: 'i', big: '', helper: '3 助手',
+      pill: ['on', '进行中'], chatPill: '协调 1 个会话',
+      summary: '这次要改登录、补测试、更新文档。我拆成 <b>3 个助手</b>并行做，完成后只把结果和风险给你。',
+      resultOnly: '<b>3 个助手</b>并行中 · 已完成 1 个 · 1 个进行中 · 1 个排队',
+      output: '<div><span class="ok">✓</span> 找到 auth/login.ts、auth/session.ts</div><div><span class="warn">›</span> 正在重构 login()，保留旧接口</div><div><span class="warn">…</span> 3 个助手并行中</div>',
+      agents: {
+        locate: ['done', '完成', '100%', '找到 4 个相关文件，已回报路径'],
+        refactor: ['running', '68%', '68%', '正在编辑 auth/login.ts'],
+        test: ['queued', '排队', '0%', '等待重构完成'],
+      },
+    },
+    warn: {
+      screen: 'warn', flag: '!', big: '!', helper: '1 待定',
+      pill: ['warn', '需要确认'], chatPill: '1 个会话需要你拍板',
+      summary: '重构到一半发现旧登录接口还有调用方。我让助手先停下，只把这一件事拿出来问你。',
+      resultOnly: '<b>1 个助手</b>已暂停等你确认 · 其余 2 个继续排队',
+      output: '<div><span class="ok">✓</span> 新登录逻辑已完成 45%</div><div><span class="warn">!</span> 旧接口 /v1/login 仍被 2 个服务调用</div><div><span class="warn">?</span> 需要你决定：保留兼容还是直接迁移</div>',
+      agents: {
+        locate: ['done', '完成', '100%', '找到 4 个相关文件，已回报路径'],
+        refactor: ['warning', '45%', '45%', '需要确认：旧接口是否保留'],
+        test: ['queued', '排队', '0%', '等待重构继续'],
+      },
+    },
+    error: {
+      screen: 'error', flag: '!', big: '!', helper: '1 返工',
+      pill: ['error', '测试失败'], chatPill: '会话出错，正在返工',
+      summary: '测试失败了：登录成功后的 session 没有正确写入。助手正在看失败用例并返工，不需要你处理。',
+      resultOnly: '<b>测试失败</b> · 助手正在自动返工 · 暂无需要你处理的事项',
+      output: '<div><span class="ok">✓</span> 重构代码已保存</div><div><span class="err">✕</span> login.test.ts:42 expected 200, got 401</div><div><span class="err">↻</span> 正在自动返工，最多再试 2 次</div>',
+      agents: {
+        locate: ['done', '完成', '100%', '找到 4 个相关文件，已回报路径'],
+        refactor: ['error', '返工', '82%', '测试失败：login.test.ts:42'],
+        test: ['warning', '重跑', '40%', '等待重构修复'],
+      },
+    },
+    done: {
+      screen: 'done', flag: '✓', big: '✓', helper: '3 完成',
+      pill: ['done', '已完成'], chatPill: '1 个会话已完成',
+      summary: '登录模块重构完成：3 个助手都收尾了，测试全绿。结果和改动文件我放在会话里，等你验收。',
+      resultOnly: '<b>全部完成</b> · 3 个助手已收尾 · 等待你验收',
+      output: '<div><span class="ok">✓</span> 18 个测试通过</div><div><span class="ok">✓</span> 改动：auth/login.ts、auth/session.ts</div><div><span class="ok">✓</span> 文档：docs/auth.md 已更新</div>',
+      agents: {
+        locate: ['done', '完成', '100%', '找到 4 个相关文件，已回报路径'],
+        refactor: ['done', '完成', '100%', '重构完成，旧接口兼容已保留'],
+        test: ['done', '完成', '100%', '18 个测试通过，证据已回报'],
+      },
+    },
+  };
+
+  function setState(name) {
+    const s = data[name];
+    app.dataset.state = name;
+    states.forEach((b) => b.classList.toggle('on', b.dataset.state === name));
+    screen.className = `screen ${s.screen}`.trim();
+    screenFlag.className = `screen-flag ${s.screen === 'warn' ? 'warn' : s.screen === 'error' ? 'error' : s.screen === 'done' ? 'ok' : ''}`.trim();
+    screenFlag.textContent = s.flag;
+    screenBig.textContent = s.big;
+    helperBadge.textContent = s.helper;
+    panelPill.className = `pill ${s.pill[0]}`;
+    panelPill.textContent = s.pill[1];
+    chatPill.className = `pill ${s.pill[0]}`;
+    chatPill.textContent = s.chatPill;
+    summary.innerHTML = s.summary;
+    resultOnly.innerHTML = s.resultOnly;
+    output.innerHTML = s.output;
+    document.querySelectorAll('[data-agent]').forEach((row) => {
+      const a = s.agents[row.dataset.agent];
+      row.className = `agent ${a[0]}`;
+      row.querySelector('.agent-state').textContent = a[1];
+      row.querySelector('.agent-desc').textContent = a[3];
+      row.querySelector('.agent-bar i').style.width = a[2];
+    });
+  }
+
+  states.forEach((b) => b.addEventListener('click', () => setState(b.dataset.state)));
+
+  tabs.addEventListener('click', (e) => {
+    const b = e.target.closest('button[data-view]');
+    if (!b) return;
+    tabs.querySelectorAll('button').forEach((x) => x.classList.toggle('on', x === b));
+    const chat = b.dataset.view === 'chat';
+    viewOffice.style.display = chat ? 'none' : '';
+    viewChat.classList.toggle('on', chat);
+    document.querySelector('.rail').style.display = chat ? 'none' : '';
+    panel.style.display = chat ? 'none' : '';
+    document.querySelector('.layout').style.gridTemplateColumns = chat ? '1fr' : '';
+  });
+
+  toChat.addEventListener('click', () => {
+    const b = tabs.querySelector('[data-view="chat"]');
+    if (b) b.click();
+  });
+
+  resultsOnly.addEventListener('change', () => {
+    panel.classList.toggle('results-only', resultsOnly.checked);
+    detailToggle.textContent = resultsOnly.checked ? '展开' : '收起';
+  });
+  detailToggle.addEventListener('click', () => {
+    resultsOnly.checked = !resultsOnly.checked;
+    resultsOnly.dispatchEvent(new Event('change'));
+  });
+
+  setState('work');
+</script>
+</body>
+</html>

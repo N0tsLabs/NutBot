@@ -169,7 +169,9 @@ export class PhoneBridge {
       throw new N0tsError('这台手机没有可用的远程执行通道', { code: 'phone_offline', status: 409 });
     }
     // 优先走 USB 直连（adb）：不需要装 APK，命令立刻执行。
-    if (this.adb && (options.prefer === 'adb' || !this.phones.size)) {
+    // 只有「有在线配对手机」时才走长轮询；离线旧记录不应该把命令卡到超时。
+    const hasOnlinePhone = [...this.phones.values()].some((phone) => Date.now() - Date.parse(phone.lastSeen || 0) < 30_000);
+    if (this.adb && (options.prefer === 'adb' || !hasOnlinePhone)) {
       const info = await this.refreshAdb();
       if (info?.connected) {
         try {
@@ -179,7 +181,7 @@ export class PhoneBridge {
           throw new N0tsError(`手机执行失败：${err.message}`, { code: 'phone_adb_failed', status: 502 });
         }
       }
-      if (!this.phones.size) {
+      if (!hasOnlinePhone) {
         // 没有本地配对/USB 时，把命令转给集群里在线的安卓设备（手机 App 自己执行）。
         const remote = await this.clusterPhone();
         if (remote && this.core?.rpc) {

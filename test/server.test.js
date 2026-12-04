@@ -236,3 +236,38 @@ test('blob 接口接受原始二进制并按图片类型返回', { timeout: 30_0
   assert.equal(downloaded.headers.get('content-type'), 'image/png');
   assert.deepEqual(Buffer.from(await downloaded.arrayBuffer()), png);
 });
+
+test('blob 接口会修复被 Windows 文本管道写成 CRLF 的老 PNG', { timeout: 30_000 }, async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'n0ts-blob-crlf-'));
+  const server = await startHarness({
+    home,
+    port: 18791,
+    host: '127.0.0.1',
+    logger: silent,
+    init: { name: '测试机' },
+  });
+  t.after(async () => {
+    await server.close();
+    rmSync(home, { recursive: true, force: true });
+  });
+  const base = `http://127.0.0.1:${server.port}`;
+  const token = server.core.settings.uiToken;
+  const clean = Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    Buffer.from('IEND\n', 'latin1'),
+  ]);
+  // 模拟老版本 adb / PowerShell 把每个 \n 都写成 \r\n。
+  const corrupted = Buffer.from(clean.toString('latin1').replace(/\n/g, '\r\n'), 'latin1');
+  const upload = await fetch(`${base}/api/blobs`, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${token}`, 'content-type': 'image/png' },
+    body: corrupted,
+  });
+  assert.equal(upload.status, 200);
+  const uploaded = await upload.json();
+
+  const downloaded = await fetch(`${base}/api/blobs/${uploaded.sha}?token=${token}`);
+  assert.equal(downloaded.status, 200);
+  assert.equal(downloaded.headers.get('content-type'), 'image/png');
+  assert.deepEqual(Buffer.from(await downloaded.arrayBuffer()), clean);
+});

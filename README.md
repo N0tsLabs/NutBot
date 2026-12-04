@@ -1,8 +1,12 @@
 <div align="center">
 
+<img src="docs/brand/logo-512.png" width="96" height="96" alt="NutBot logo" />
+
 <h1>NutBot / 坚果助手</h1>
 
 <p><strong>真正记得你，也能替你动手的个人助理。</strong></p>
+
+<p>当前版本：<code>0.0.1</code></p>
 
 <p>记忆永久保留，在所有设备同步；Windows、macOS、Android 都能执行。</p>
 
@@ -47,7 +51,7 @@
 | macOS Apple Silicon | `NutBot-*-mac-arm64.dmg` |
 | Android | `NutBot-Android-*.apk` |
 
-Windows 是便携版，不需要安装；数据在 exe 同目录。macOS 首次打开请右键 → 打开。Android 当前是 debug APK，可直接安装。
+Windows 是便携版，不需要安装；数据在 exe 同目录。macOS 首次打开请右键 → 打开。Android 使用已签名 release APK，可直接安装。
 
 > 版本号由维护者决定，以 Release 页面为准。
 
@@ -72,6 +76,7 @@ Windows 是便携版，不需要安装；数据在 exe 同目录。macOS 首次�
 ## 其他能力
 
 - **多设备任务**：把任务派给任意设备，并行执行，再统一验收。
+- **子 Agent**：每个任务会话可以自己拆出临时子 Agent 并行做事，只把摘要回给父会话，不占办公室工位。
 - **自动化**：定时任务、技能、MCP 配置。
 - **消息渠道**：QQ、飞书、企业微信、Telegram。
 - **可选 OpenCode**：检测到就用，没装或关掉就回退到内置执行器。

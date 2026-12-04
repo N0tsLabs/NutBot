@@ -21,6 +21,8 @@ import {
   createTask,
   listSessionEvents,
   listSessions,
+  listSubagents,
+  MAX_SUBAGENT_DEPTH,
   markRead,
   pendingSessionEvents,
   readSession,
@@ -183,23 +185,60 @@ export class SessionService {
     }
   }
 
+  /** 父 Agent 等自己的子 Agent 到「待验收/需要决定/结束」。 */
+  async waitSubagents(parentId, ids = [], timeoutMs = 120000) {
+    const parent = String(parentId || '');
+    const wanted = (Array.isArray(ids) ? ids : [ids]).map(String).filter(Boolean);
+    const children = listSubagents(this.core, parent);
+    const targetIds = wanted.length
+      ? wanted
+      : children.filter((task) => !task.archived && !['done', 'cancelled'].includes(task.status)).map((task) => task.id);
+    const deadline = Date.now() + Math.min(600_000, Math.max(1_000, Number(timeoutMs) || 120_000));
+    for (;;) {
+      const tasks = targetIds.map((id) => readSession(this.core, id)).filter((task) => task && task.parentId === parent);
+      const missing = targetIds.filter((id) => !tasks.some((task) => task.id === id));
+      const running = tasks.filter((task) => ['idle', 'running'].includes(task.status));
+      const view = tasks.map((task) => ({
+        id: task.id,
+        title: task.title,
+        role: task.role,
+        status: task.status,
+        depth: task.depth,
+        rounds: task.rounds,
+        maxRounds: task.maxRounds,
+        lastLine: task.lastLine,
+        pendingEvents: listSessionEvents(this.core, { sid: task.id, unconsumedOnly: true, limit: 50 }).length,
+      }));
+      if (!running.length) return { ok: true, timedOut: false, tasks: view, missing };
+      if (Date.now() >= deadline) return { ok: true, timedOut: true, tasks: view, missing };
+      await new Promise((resolve) => setTimeout(resolve, 300));
+    }
+  }
+
   /* ------------------------------ 任务 ------------------------------ */
 
   /** 建一个任务；默认立刻开跑，start:false 时先排队。 */
   createTask(input = {}) {
-    // 一个任务 = 一个工作文件夹。用户没指定目录时，默认在 work 下按任务名建目录；
-    // 用户明确给了路径时，授权范围就是那个目录。
+    // 一个顶层任务 = 一个工作文件夹；子 Agent 默认继承父会话的目录，不另起项目目录。
+    const parent = input.parentId && input.parentId !== MAIN_SESSION ? this.get(input.parentId) : null;
     const base = String(input.workdir || '').trim()
+      || String(parent?.workdir || '').trim()
       || this.core.state?.get?.('config/workspace', '')
       || join(this.core.appDir || process.cwd(), 'work');
     const label = String(input.title || input.objective || '任务').slice(0, 40);
-    const workdir = String(input.workdir || '').trim() || join(base, safeFolderName(label));
+    const workdir = String(input.workdir || '').trim()
+      || String(parent?.workdir || '').trim()
+      || join(base, safeFolderName(label));
     try {
       mkdirSync(workdir, { recursive: true });
     } catch {
       /* 目录创建失败时让任务自己报错，不在这里吞掉 */
     }
-    const session = createTask(this.core, { ...input, workdir });
+    const session = createTask(this.core, {
+      ...input,
+      workdir,
+      ...(parent && !input.device ? { device: parent.device } : {}),
+    });
     if (session.serialGroup) {
       const queue = this.serialQueues.get(session.serialGroup) || [];
       queue.push(session.id);
@@ -888,13 +927,18 @@ export class SessionService {
         role: 'user',
         kind: 'text',
         text: String(text).slice(0, 4000),
+        ...(options.replyTo ? { replyTo: options.replyTo } : {}),
         at: new Date().toISOString(),
         deviceId: this.core.deviceId,
         internal: true,
       });
       return true;
     }
-    void chat.send({ text: String(text).slice(0, 4000), autoApprove: options.autoApprove === true }).catch(() => {});
+    void chat.send({
+      text: String(text).slice(0, 4000),
+      autoApprove: options.autoApprove === true,
+      ...(options.replyTo ? { replyTo: options.replyTo } : {}),
+    }).catch(() => {});
     return true;
   }
 
@@ -1001,7 +1045,8 @@ export class SessionService {
    */
   resumeOnBoot() {
     const interrupted = [];
-    for (const task of this.list().tasks) {
+    const all = this.list().allTasks || this.list().tasks;
+    for (const task of all) {
       if (task.status !== 'running' || task.archived) continue;
       const updated = updateSession(this.core, task.id, {
         status: 'waiting',
@@ -1127,6 +1172,14 @@ export class SessionService {
   submitForReview(sid, note = '', checks = []) {
     const session = readSession(this.core, sid);
     if (!session) throw new Error('会话不存在');
+    const activeChildren = listSubagents(this.core, sid)
+      .filter((child) => !child.archived && ['idle', 'running'].includes(child.status));
+    if (activeChildren.length) {
+      throw new N0tsError(`还有 ${activeChildren.length} 个子 Agent 在跑，先 wait_subagents 收结果`, {
+        code: 'subagent_busy',
+        status: 409,
+      });
+    }
     const summary = String(note || '任务提交验收').slice(0, 200);
     const updated = updateSession(this.core, sid, {
       status: 'review',
@@ -1198,7 +1251,7 @@ export class SessionService {
       });
       this.appendEvent(sid, { type: 'progress', summary: `验收通过：${note || passed}`, consumed: true });
       this.emitUpdated(sid);
-      this.notifyPrimary(`《${task.title}》已完成：${note || passed}`);
+      if (task.parentId === MAIN_SESSION) this.notifyPrimary(`《${task.title}》已完成：${note || passed}`);
       this.advanceSerial(sid);
       return updated;
     }
@@ -1252,6 +1305,21 @@ export class SessionService {
 
   /** 往主会话插一张卡片；主会话空闲就让助理读事件并做管理决策。 */
   notifyMain(task, payload) {
+    // 子 Agent 的结果只回到父会话；主助理和用户不该被每个子 Agent 刷屏。
+    if (task?.parentId && task.parentId !== MAIN_SESSION) {
+      if (['review', 'blocked', 'waiting'].includes(task.status)) {
+        const parent = readSession(this.core, task.parentId);
+        if (parent) {
+          const reason = task.status === 'review'
+            ? '提交了验收'
+            : task.status === 'blocked'
+              ? '卡住了'
+              : '需要你决定';
+          this.deliver(task.parentId, `[子 Agent] 《${task.title}》${reason}：${task.lastLine || payload?.error || ''}。用 read_subagent 看结果，用 review_subagent 验收。`);
+        }
+      }
+      return;
+    }
     const main = this.main;
     const status = task.status;
     const title = task.title || task.id;
@@ -1355,6 +1423,9 @@ function buildTaskPrompt(session) {
     '- 每次改完跑测试/构建/类型检查；失败读错误、修、再跑，直到通过。',
     '- 只改和任务相关的代码，保持项目风格；不要顺手重构或删无关文件。',
     '- 不要跑一两步就停；持续做到目标完成，或确实需要用户决定。',
+    session.depth < MAX_SUBAGENT_DEPTH
+      ? '- 如果任务里有互相独立、可并行的子问题，用 spawn_subagent 一次开多个子 Agent；它们只回摘要。开完用 wait_subagents 收结果，用 review_subagent 验收，再汇总。不要为简单的一步操作开子 Agent。'
+      : '',
     '需要用户拍板时调用 report_progress(type=needs_decision)：summary 写问题，detail 写背景，options 给 2-4 个具体选项（label + detail），然后停下。',
     '完成后调用 finish_task（status=done）提交验收；checks 必须逐条覆盖验收清单，ok 表示是否通过，evidence 写具体命令/输出/文件路径。',
     '做不下去调用 finish_task（status=blocked）说明卡在哪。',
@@ -1372,6 +1443,9 @@ function buildContinuePrompt(session, note = '') {
     session.lastLine ? `最近进展：${session.lastLine}` : '',
     note ? `主助理指示：${note}` : '',
     '先看当前计划和最近结果，做下一步；改完要验证，不要只写代码。',
+    session.depth < MAX_SUBAGENT_DEPTH
+      ? '有互相独立的子问题可 spawn_subagent 并行，完成后 wait_subagents 收结果并 review_subagent 验收。'
+      : '',
     '有阶段成果调用 report_progress；需要用户决定调用 report_progress(needs_decision)，带上 2-4 个 options 后停下；做完调用 finish_task 提交验收。',
   ]
     .filter(Boolean)

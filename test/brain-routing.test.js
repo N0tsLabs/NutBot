@@ -43,26 +43,29 @@ async function call(base, path, options = {}) {
   return { status: response.status, data };
 }
 
-test('远程界面策略：只有服务器模式对外，单机只允许本机', () => {
+test('远程界面策略：服务器/单机对外，已连主机只走手机接口', () => {
   assert.equal(isLoopback('127.0.0.1'), true);
   assert.equal(isLoopback('::ffff:127.0.0.1'), true);
   assert.equal(isLoopback('::1'), true);
   assert.equal(isLoopback('192.168.1.20'), false);
   assert.equal(isLoopback(''), false);
 
+  // 服务器模式和单机模式都允许局域网打开网页；登录仍然需要 uiToken。
   assert.equal(shouldBlockRemoteUi({ mode: 'server', address: '192.168.1.20' }), false);
-  assert.equal(shouldBlockRemoteUi({ mode: 'peer', address: '192.168.1.20' }), true);
+  assert.equal(shouldBlockRemoteUi({ mode: 'peer', address: '192.168.1.20' }), false);
+  assert.equal(shouldBlockRemoteUi({ mode: 'local', address: '192.168.1.20' }), false);
   assert.equal(shouldBlockRemoteUi({ mode: 'peer', address: '127.0.0.1' }), false);
+  // 已连主机的设备不再单独对外，避免两个大脑；远程请用主机地址。
   assert.equal(shouldBlockRemoteUi({ mode: 'client', address: '10.0.0.5' }), true);
-  assert.equal(shouldBlockRemoteUi({ mode: 'peer', address: '192.168.1.20', env: { N0TS_ALLOW_REMOTE_UI: '1' } }), false);
+  assert.equal(shouldBlockRemoteUi({ mode: 'client', address: '10.0.0.5', env: { N0TS_ALLOW_REMOTE_UI: '1' } }), false);
 
-  // 手机端接口要能从局域网访问（各自带令牌），否则单机模式下手机连不上
+  // 手机端接口要能从局域网访问（各自带令牌），否则已连主机的手机也连不上。
   for (const pathname of ['/api/phone/pair', '/api/phone/poll', '/api/phone/result', '/api/phone/inbound', '/api/phone/panel']) {
-    assert.equal(shouldBlockRemoteUi({ mode: 'peer', address: '192.168.1.20', pathname }), false, pathname);
+    assert.equal(shouldBlockRemoteUi({ mode: 'client', address: '192.168.1.20', pathname }), false, pathname);
   }
-  // 管理类接口仍然只允许本机
+  // 已连主机时，管理类接口仍然只允许本机。
   for (const pathname of ['/api/phone/status', '/api/phone/exec', '/api/chat/messages', '/api/models', '/']) {
-    assert.equal(shouldBlockRemoteUi({ mode: 'peer', address: '192.168.1.20', pathname }), true, pathname);
+    assert.equal(shouldBlockRemoteUi({ mode: 'client', address: '192.168.1.20', pathname }), true, pathname);
   }
 });
 

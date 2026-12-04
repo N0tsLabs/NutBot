@@ -20,6 +20,8 @@ jobs:
         run: npm run typecheck
       - name: 测试 + 覆盖率门槛
         run: npm run test:coverage
+      - name: 真实桌面 UI 冒烟（server + client + Electron）
+        run: npm run test:e2e
       - name: 单机链路冒烟（真实内核 + 假模型）
         run: npm run live:local
       - name: 双机链路冒烟（服务器模式 + 中继）

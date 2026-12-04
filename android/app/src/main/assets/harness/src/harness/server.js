@@ -122,16 +122,22 @@ async function handleRequest(req, res, url, core, api) {
     if (isApi) {
       sendJson(res, 403, {
         ok: false,
-        error: { code: 'remote_ui_disabled', message: '远程网页只在主机模式开放；单机请在软件窗口里使用' },
+        error: { code: 'remote_ui_disabled', message: '这台设备已连主机，请用主机的地址打开中控台' },
       });
     } else {
       res.writeHead(403, { 'content-type': 'text/plain; charset=utf-8' });
-      res.end('远程网页只在主机模式开放；单机请在软件窗口里使用。');
+      res.end('这台设备已连主机，请用主机的地址打开中控台。');
     }
     return true;
   }
 
   if (!isPeer && !isApi && !isJoin && !isLink) {
+    // 部署后的固定入口：/office 直接进入中控台（登录仍由软件处理）。
+    if ((req.method === 'GET' || req.method === 'HEAD') && (url.pathname === '/office' || url.pathname === '/console')) {
+      res.writeHead(302, { location: '/#console' });
+      res.end();
+      return;
+    }
     if (req.method === 'GET' || req.method === 'HEAD') return serveStatic(req, res, url.pathname);
     sendJson(res, 405, { ok: false, error: { code: 'method_not_allowed', message: '不支持的请求方法' } });
     return true;
@@ -305,13 +311,15 @@ export function isLoopback(address = '') {
 
 /**
  * 是否拒绝远程访问界面/本机 API。
- * 规则：服务器模式对外提供网页入口；单机/客户端设备只允许本机（除非显式 N0TS_ALLOW_REMOTE_UI=1）。
+ * 规则：
+ * - 服务器模式、单机模式对外提供网页入口（仍需 uiToken 登录）；
+ * - 已连主机的客户端不再单独对外，避免两个大脑，远程请用主机地址；
+ * - 手机端接口自带令牌校验，不受此限制。
  */
 export function shouldBlockRemoteUi({ mode = 'peer', address = '', env = process.env, pathname = '' } = {}) {
-  if (mode === 'server') return false;
+  if (mode === 'server' || mode === 'peer' || mode === 'local') return false;
   if (env.N0TS_ALLOW_REMOTE_UI === '1') return false;
-  // 手机端只走这几个接口（配对 / 长轮询 / 回结果 / 聊天），它们各自带令牌校验；
-  // 单机模式关的是「远程打开整个界面」，不是把手机挡在外面。
+  // 已连主机的设备：手机端只走这几个接口（配对 / 长轮询 / 回结果 / 聊天），它们各自带令牌校验。
   if (/^\/api\/phone\/(pair|poll|result|inbound|panel|blob)$/.test(pathname)) return false;
   return !isLoopback(address);
 }

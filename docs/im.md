@@ -102,7 +102,7 @@ Content-Type: application/json
 
 LangBot 的 `HTTP 通用接入` 是「后端 → LangBot」方向。要把它当**入站网关**，推荐用它的
 `自定义 / Webhook` 或反向代理把消息转成上面的格式；如果只想用一个模型接口，也可以让 LangBot 把
-模型指向我们的 OpenAI 兼容端点（规划中，见 `docs/plan.md`）。
+模型指向我们的 OpenAI 兼容端点（规划中）。
 
 ## 2. Koishi 适配器（直连平台）
 

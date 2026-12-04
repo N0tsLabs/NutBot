@@ -1,0 +1,419 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>服务额度小组件 · 方案预览</title>
+<style>
+  :root {
+    --bg: #0b0d0a;
+    --panel: #11130f;
+    --surface: #1b1d18;
+    --surface-2: #20221d;
+    --surface-3: #262922;
+    --line: rgba(237, 235, 227, 0.10);
+    --line-strong: rgba(237, 235, 227, 0.18);
+    --text: #edebe3;
+    --text-dim: #b9b8ad;
+    --text-faint: #8b9087;
+    --accent: #d9855c;
+    --accent-soft: rgba(217, 133, 92, 0.16);
+    --green: #30d158;
+    --yellow: #ffd60a;
+    --red: #ff453a;
+    --mono: "Cascadia Code", "SFMono-Regular", Consolas, monospace;
+    --sans: Inter, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    min-height: 100vh;
+    background:
+      radial-gradient(1200px 500px at 20% -10%, rgba(217, 133, 92, 0.08), transparent 60%),
+      var(--bg);
+    color: var(--text);
+    font-family: var(--sans);
+    -webkit-font-smoothing: antialiased;
+  }
+  .page { max-width: 1280px; margin: 0 auto; padding: 34px 28px 60px; }
+  .page-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 18px; margin-bottom: 26px; }
+  .eyebrow { font-size: 10px; letter-spacing: 0.18em; color: var(--accent); text-transform: uppercase; }
+  h1 { margin: 6px 0 6px; font-size: 24px; letter-spacing: -0.02em; }
+  .lead { margin: 0; color: var(--text-faint); font-size: 12.5px; line-height: 1.7; }
+  .legend { display: flex; gap: 14px; flex-wrap: wrap; color: var(--text-faint); font-size: 11px; }
+  .legend span { display: inline-flex; align-items: center; gap: 6px; }
+  .legend i { width: 6px; height: 6px; border-radius: 50%; display: inline-block; }
+  .legend .ok { background: var(--green); }
+  .legend .warn { background: var(--yellow); }
+  .legend .bad { background: var(--red); }
+
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(342px, 1fr)); gap: 18px; }
+  .demo {
+    border: 1px solid var(--line); border-radius: 16px; background: var(--panel);
+    padding: 16px 16px 18px; min-width: 0;
+  }
+  .demo-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; margin-bottom: 12px; }
+  .demo-no { font-family: var(--mono); font-size: 10px; color: var(--text-faint); letter-spacing: 0.06em; }
+  .demo-title { margin: 2px 0 0; font-size: 13px; font-weight: 600; letter-spacing: -0.01em; }
+  .demo-tag { font-size: 9px; color: var(--accent); background: var(--accent-soft); border-radius: 4px; padding: 3px 6px; white-space: nowrap; }
+  .demo-tag.muted { color: var(--text-faint); background: var(--surface-2); }
+  .sidebar { width: 100%; max-width: 308px; margin: 0 auto; padding: 14px 12px; border-radius: 12px; background: #131511; border: 1px solid var(--line); }
+  .nav-ghost { display: grid; gap: 2px; margin-bottom: 14px; opacity: 0.55; }
+  .nav-ghost span { display: flex; align-items: center; gap: 9px; height: 28px; padding: 0 9px; border-radius: 8px; color: var(--text-faint); font-size: 11.5px; }
+  .nav-ghost span.active { background: var(--surface-2); color: var(--text-dim); }
+  .nav-ghost b { width: 15px; height: 15px; border-radius: 5px; background: var(--surface-3); display: inline-block; }
+
+  .context { display: grid; gap: 8px; margin-top: 8px; }
+  .context > div {
+    display: flex; align-items: center; gap: 9px; min-height: 38px; padding: 0 11px;
+    border: 1px solid var(--line); border-radius: 10px; background: var(--surface); color: var(--text-dim); font-size: 11.5px;
+  }
+  .context .accent { color: var(--accent); border-color: rgba(217, 133, 92, 0.3); background: rgba(217, 133, 92, 0.09); }
+  .context .spacer { flex: 1; }
+  .context .arrow { color: var(--text-faint); }
+  .context .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--green); }
+
+  .demo-note { margin: 11px 2px 0; color: var(--text-faint); font-size: 10.5px; line-height: 1.6; }
+  .demo-note b { color: var(--text-dim); font-weight: 500; }
+
+  /* 所有方案共用的基础：禁止全局 button 的 999px 胶囊和 hover 背景 */
+  .widget button { appearance: none; -webkit-appearance: none; }
+  .widget {
+    --w-title: 9.5px;
+    font-size: 11.5px;
+  }
+  .dot { width: 6px; height: 6px; border-radius: 50%; flex: none; display: inline-block; }
+  .dot.ok { background: var(--green); }
+  .dot.warn { background: var(--yellow); }
+  .dot.bad { background: var(--red); }
+  .dot.muted { background: var(--text-faint); }
+  .name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .val { font-family: var(--mono); font-size: 10.5px; font-variant-numeric: tabular-nums; color: var(--text-dim); }
+  .val.bad { color: var(--red); }
+  .val.warn { color: var(--yellow); }
+  .more {
+    border: 0; background: transparent; padding: 0; color: var(--text-faint);
+    font-family: var(--sans); font-size: 10px; cursor: pointer; border-radius: 3px;
+    display: inline-flex; align-items: center; gap: 2px;
+  }
+  .more i { font-style: normal; font-size: 13px; line-height: 1; transform: translateY(-1px); }
+  .more:hover { color: var(--accent); background: transparent; }
+
+  /* 01 极简列表 */
+  .w-list { border-top: 1px solid var(--line); padding-top: 10px; }
+  .w-list-head { display: flex; align-items: center; justify-content: space-between; padding: 0 8px 5px; color: var(--text-faint); }
+  .w-list-head > span:first-child { font-size: var(--w-title); letter-spacing: 0.08em; }
+  .w-rows { display: grid; gap: 1px; }
+  .w-row {
+    width: 100%; border: 0; border-radius: 7px; background: transparent; color: var(--text);
+    display: grid; grid-template-columns: 6px minmax(0, 1fr) auto; align-items: center; gap: 8px;
+    padding: 7px 8px; text-align: left; cursor: pointer;
+    transition: background 0.15s ease;
+  }
+  .w-row:hover { background: rgba(237, 235, 227, 0.045); }
+  .w-row .sub { grid-column: 2 / 4; color: var(--text-faint); font-family: var(--mono); font-size: 9.5px; padding-top: 1px; }
+  .w-row:hover .name { color: var(--text); }
+
+  /* 02 卡片 + 进度条 */
+  .w-card { border: 1px solid var(--line); border-radius: 12px; background: var(--surface); padding: 11px 12px 12px; transition: border-color 0.15s ease; }
+  .w-card:hover { border-color: var(--line-strong); }
+  .w-card-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 9px; }
+  .w-card-head > span:first-child { font-size: var(--w-title); letter-spacing: 0.08em; color: var(--text-faint); }
+  .w-provider { display: grid; gap: 7px; }
+  .w-provider + .w-provider { margin-top: 11px; padding-top: 10px; border-top: 1px solid var(--line); }
+  .w-line { display: flex; align-items: center; gap: 8px; min-width: 0; }
+  .w-line .name { flex: 1; color: var(--text); }
+  .w-bars { display: grid; gap: 5px; }
+  .bar-row { display: grid; grid-template-columns: 20px minmax(0, 1fr) 34px; align-items: center; gap: 7px; color: var(--text-faint); font-size: 9.5px; }
+  .bar-row b { margin: 0; font-family: var(--mono); font-weight: 400; text-align: right; color: var(--text-dim); }
+  .bar { height: 3px; border-radius: 2px; background: var(--surface-3); overflow: hidden; }
+  .bar i { display: block; height: 100%; border-radius: 2px; background: var(--green); }
+  .bar i.warn { background: var(--yellow); }
+  .bar i.bad { background: var(--red); }
+
+  /* 03 宽松双行 */
+  .w-roomy { background: var(--surface); border: 1px solid var(--line); border-radius: 13px; padding: 13px 14px 14px; }
+  .w-roomy .w-card-head { margin-bottom: 11px; }
+  .prov { display: grid; gap: 5px; }
+  .prov + .prov { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line); }
+  .prov-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .prov-name { display: flex; align-items: center; gap: 7px; color: var(--text-dim); font-size: 11.5px; }
+  .tag { border-radius: 4px; padding: 2px 5px; font-size: 9px; line-height: 1.3; }
+  .tag.ok { color: var(--green); background: rgba(48, 209, 88, 0.10); }
+  .tag.bad { color: var(--red); background: rgba(255, 69, 58, 0.10); }
+  .big { font-family: var(--mono); font-size: 19px; line-height: 1.2; letter-spacing: -0.02em; color: var(--text); }
+  .big.bad { color: var(--red); }
+  .chips { display: flex; gap: 5px; flex-wrap: wrap; }
+  .chips span { border: 1px solid var(--line); border-radius: 4px; padding: 2px 6px; color: var(--text-faint); font-family: var(--mono); font-size: 9.5px; }
+  .chips span.warn { color: var(--yellow); border-color: rgba(255, 214, 10, 0.22); }
+
+  /* 04 双列仪表 */
+  .w-grid .tiles { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; }
+  .tile { border: 1px solid var(--line); border-radius: 9px; background: var(--surface-2); padding: 9px 9px 10px; display: grid; gap: 6px; min-width: 0; }
+  .tile-name { display: flex; align-items: center; gap: 6px; color: var(--text-dim); font-size: 10.5px; min-width: 0; }
+  .tile-name .name { flex: 1; }
+  .tile-val { font-family: var(--mono); font-size: 16px; line-height: 1.2; color: var(--text); letter-spacing: -0.02em; }
+  .tile-val.bad { color: var(--red); }
+  .tile-foot { color: var(--text-faint); font-size: 9px; line-height: 1.5; }
+  .tile-foot b { display: block; font-family: var(--mono); font-weight: 400; color: var(--text-dim); }
+
+  /* 05 折叠摘要 */
+  .w-details { border: 1px solid var(--line); border-radius: 11px; background: var(--surface); overflow: hidden; }
+  .w-details summary {
+    list-style: none; cursor: pointer; display: flex; align-items: center; gap: 8px;
+    padding: 10px 11px; color: var(--text-dim); font-size: 11px;
+  }
+  .w-details summary::-webkit-details-marker { display: none; }
+  .w-details summary:hover { color: var(--text); }
+  .w-details summary .sum-title { color: var(--text-faint); font-size: 9.5px; letter-spacing: 0.08em; }
+  .w-details summary .sum-main { font-family: var(--mono); font-size: 10.5px; }
+  .w-details summary .sum-sub { margin-left: auto; color: var(--text-faint); font-family: var(--mono); font-size: 9.5px; }
+  .w-details summary .chev { font-style: normal; color: var(--text-faint); font-size: 14px; transition: transform 0.15s ease; }
+  .w-details[open] summary .chev { transform: rotate(90deg); }
+  .w-details .w-rows { padding: 0 7px 7px; border-top: 1px solid var(--line); padding-top: 5px; }
+
+  .footnote { margin-top: 26px; padding: 14px 16px; border: 1px solid var(--line); border-radius: 12px; color: var(--text-faint); font-size: 11px; line-height: 1.8; }
+  .footnote b { color: var(--text-dim); font-weight: 500; }
+  .footnote code { font-family: var(--mono); color: var(--accent); }
+
+  @media (max-width: 720px) {
+    .page { padding: 22px 14px 40px; }
+    .page-head { display: block; }
+    .legend { margin-top: 12px; }
+    .grid { grid-template-columns: 1fr; }
+  }
+</style>
+</head>
+<body>
+<div class="page">
+  <header class="page-head">
+    <div>
+      <div class="eyebrow">Balance widget · 5 directions</div>
+      <h1>服务额度小组件 · 方案预览</h1>
+      <p class="lead">同一组数据：DeepSeek 余额正常；OpenCode Go 的 5 小时窗口已用完，周 / 月还有余量。</p>
+    </div>
+    <div class="legend">
+      <span><i class="ok"></i>正常</span>
+      <span><i class="warn"></i>注意</span>
+      <span><i class="bad"></i>用完 / 异常</span>
+    </div>
+  </header>
+
+  <div class="grid">
+    <!-- 01 -->
+    <section class="demo">
+      <div class="demo-head">
+        <div>
+          <div class="demo-no">方案 01</div>
+          <h2 class="demo-title">极简列表</h2>
+        </div>
+        <span class="demo-tag muted">最轻</span>
+      </div>
+      <div class="sidebar">
+        <div class="nav-ghost">
+          <span class="active"><b></b>对话</span>
+          <span><b></b>自动化</span>
+          <span><b></b>记忆</span>
+        </div>
+        <div class="widget">
+          <div class="w-list">
+            <div class="w-list-head"><span>服务额度</span><button class="more">查看 <i>›</i></button></div>
+            <div class="w-rows">
+              <button class="w-row">
+                <span class="dot ok"></span>
+                <span class="name">DeepSeek</span>
+                <span class="val">¥24.61</span>
+              </button>
+              <button class="w-row">
+                <span class="dot bad"></span>
+                <span class="name">OpenCode Go</span>
+                <span class="val bad">5h 0%</span>
+                <span class="sub">周 56% · 月 78%</span>
+              </button>
+            </div>
+          </div>
+        </div>
+        <div class="context">
+          <div class="accent"><span>▣</span>办公室模式<span class="spacer"></span><span class="arrow">›</span></div>
+          <div><span>☾</span>深色</div>
+          <div><span class="dot"></span>3/4 台在线<span class="spacer"></span><span class="arrow">›</span></div>
+        </div>
+      </div>
+      <p class="demo-note"><b>无卡片、最轻。</b>靠一条分隔线和留白融入侧栏；悬浮只给矩形行底，不再出现椭圆。</p>
+    </section>
+
+    <!-- 02 -->
+    <section class="demo">
+      <div class="demo-head">
+        <div>
+          <div class="demo-no">方案 02</div>
+          <h2 class="demo-title">卡片 + 进度条</h2>
+        </div>
+        <span class="demo-tag muted">信息最全</span>
+      </div>
+      <div class="sidebar">
+        <div class="nav-ghost">
+          <span class="active"><b></b>对话</span>
+          <span><b></b>自动化</span>
+          <span><b></b>记忆</span>
+        </div>
+        <div class="widget">
+          <div class="w-card">
+            <div class="w-card-head"><span>服务额度</span><button class="more">查看 <i>›</i></button></div>
+            <div class="w-provider">
+              <div class="w-line"><span class="dot ok"></span><span class="name">DeepSeek</span><span class="val">¥24.61</span></div>
+            </div>
+            <div class="w-provider">
+              <div class="w-line"><span class="dot bad"></span><span class="name">OpenCode Go</span><span class="val bad">5h 0%</span></div>
+              <div class="w-bars">
+                <div class="bar-row"><span>5h</span><div class="bar"><i class="bad" style="width:0%"></i></div><b>0%</b></div>
+                <div class="bar-row"><span>周</span><div class="bar"><i style="width:56%"></i></div><b>56%</b></div>
+                <div class="bar-row"><span>月</span><div class="bar"><i style="width:78%"></i></div><b>78%</b></div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="context">
+          <div class="accent"><span>▣</span>办公室模式<span class="spacer"></span><span class="arrow">›</span></div>
+          <div><span>☾</span>深色</div>
+          <div><span class="dot"></span>3/4 台在线<span class="spacer"></span><span class="arrow">›</span></div>
+        </div>
+      </div>
+      <p class="demo-note"><b>一眼看清三段额度。</b>5h / 周 / 月各有进度条；悬浮只变边框，不会整块变胶囊。</p>
+    </section>
+
+    <!-- 03 -->
+    <section class="demo">
+      <div class="demo-head">
+        <div>
+          <div class="demo-no">方案 03</div>
+          <h2 class="demo-title">宽松双行</h2>
+        </div>
+        <span class="demo-tag">推荐</span>
+      </div>
+      <div class="sidebar">
+        <div class="nav-ghost">
+          <span class="active"><b></b>对话</span>
+          <span><b></b>自动化</span>
+          <span><b></b>记忆</span>
+        </div>
+        <div class="widget">
+          <div class="w-roomy">
+            <div class="w-card-head"><span>服务额度</span><button class="more">查看 <i>›</i></button></div>
+            <div class="prov">
+              <div class="prov-top"><span class="prov-name"><span class="dot ok"></span>DeepSeek</span><span class="tag ok">余额正常</span></div>
+              <div class="big">¥24.61</div>
+            </div>
+            <div class="prov">
+              <div class="prov-top"><span class="prov-name"><span class="dot bad"></span>OpenCode Go</span><span class="tag bad">5h 用完</span></div>
+              <div class="big bad">5h 0%</div>
+              <div class="chips"><span>周 56%</span><span>月 78%</span></div>
+            </div>
+          </div>
+        </div>
+        <div class="context">
+          <div class="accent"><span>▣</span>办公室模式<span class="spacer"></span><span class="arrow">›</span></div>
+          <div><span>☾</span>深色</div>
+          <div><span class="dot"></span>3/4 台在线<span class="spacer"></span><span class="arrow">›</span></div>
+        </div>
+      </div>
+      <p class="demo-note"><b>最舒展。</b>把余额和关键额度放大，适合侧栏空间充足时；信息层级最清楚。</p>
+    </section>
+
+    <!-- 04 -->
+    <section class="demo">
+      <div class="demo-head">
+        <div>
+          <div class="demo-no">方案 04</div>
+          <h2 class="demo-title">双列仪表</h2>
+        </div>
+        <span class="demo-tag muted">对比</span>
+      </div>
+      <div class="sidebar">
+        <div class="nav-ghost">
+          <span class="active"><b></b>对话</span>
+          <span><b></b>自动化</span>
+          <span><b></b>记忆</span>
+        </div>
+        <div class="widget">
+          <div class="w-card w-grid">
+            <div class="w-card-head"><span>服务额度</span><button class="more">查看 <i>›</i></button></div>
+            <div class="tiles">
+              <div class="tile">
+                <div class="tile-name"><span class="dot ok"></span><span class="name">DeepSeek</span></div>
+                <div class="tile-val">¥24.61</div>
+                <div class="tile-foot">余额正常</div>
+              </div>
+              <div class="tile">
+                <div class="tile-name"><span class="dot bad"></span><span class="name">OpenCode Go</span></div>
+                <div class="tile-val bad">5h 0%</div>
+                <div class="tile-foot"><b>周 56%</b><b>月 78%</b></div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="context">
+          <div class="accent"><span>▣</span>办公室模式<span class="spacer"></span><span class="arrow">›</span></div>
+          <div><span>☾</span>深色</div>
+          <div><span class="dot"></span>3/4 台在线<span class="spacer"></span><span class="arrow">›</span></div>
+        </div>
+      </div>
+      <p class="demo-note"><b>并排对比。</b>两家服务商各占一格，数值大、扫一眼就知道谁最紧张；适合固定两家。</p>
+    </section>
+
+    <!-- 05 -->
+    <section class="demo">
+      <div class="demo-head">
+        <div>
+          <div class="demo-no">方案 05</div>
+          <h2 class="demo-title">可折叠摘要</h2>
+        </div>
+        <span class="demo-tag muted">省空间</span>
+      </div>
+      <div class="sidebar">
+        <div class="nav-ghost">
+          <span class="active"><b></b>对话</span>
+          <span><b></b>自动化</span>
+          <span><b></b>记忆</span>
+        </div>
+        <div class="widget">
+          <details class="w-details" open>
+            <summary>
+              <span class="sum-title">额度</span>
+              <span class="sum-main">DeepSeek ¥24.61</span>
+              <span class="sum-sub">Go 5h 0%</span>
+              <i class="chev">›</i>
+            </summary>
+            <div class="w-rows">
+              <button class="w-row">
+                <span class="dot ok"></span>
+                <span class="name">DeepSeek</span>
+                <span class="val">¥24.61</span>
+              </button>
+              <button class="w-row">
+                <span class="dot bad"></span>
+                <span class="name">OpenCode Go</span>
+                <span class="val bad">5h 0%</span>
+                <span class="sub">周 56% · 月 78%</span>
+              </button>
+            </div>
+          </details>
+        </div>
+        <div class="context">
+          <div class="accent"><span>▣</span>办公室模式<span class="spacer"></span><span class="arrow">›</span></div>
+          <div><span>☾</span>深色</div>
+          <div><span class="dot"></span>3/4 台在线<span class="spacer"></span><span class="arrow">›</span></div>
+        </div>
+      </div>
+      <p class="demo-note"><b>默认收起时只占一行。</b>点开才展开明细；悬浮只变文字颜色，没有胶囊背景。</p>
+    </section>
+  </div>
+
+  <div class="footnote">
+    <b>共同修复：</b>所有方案都覆盖了全局 <code>button</code> 的 <code>border-radius: 999px</code> 和 <code>button:hover</code> 背景；
+    悬浮只做矩形行底、边框或文字颜色反馈，不会再出现截图里的椭圆。<br />
+    <b>数据约定：</b>额度类服务商主数值显示最紧张的窗口（当前为 Go 的 5h），其余窗口放在第二行。
+  </div>
+</div>
+</body>
+</html>

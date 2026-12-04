@@ -17,6 +17,12 @@ export const MAX_ACTIVE_TASKS = 8;
 
 export const SESSION_STATES = ['idle', 'running', 'waiting', 'review', 'done', 'blocked', 'cancelled'];
 export const SESSION_EVENT_TYPES = ['progress', 'needs_decision', 'blocked', 'done', 'failed'];
+/** 顶层会话最多 8 个；子 Agent 另算，但总并发有上限。 */
+export const MAX_ACTIVE_SUBAGENTS = 100;
+/** 单个会话最多直接开 100 个子 Agent，够做大规模并行 fan-out。 */
+export const MAX_CHILDREN_PER_AGENT = 100;
+/** 根任务 depth=0，子 Agent depth=1，最多再往下两层。 */
+export const MAX_SUBAGENT_DEPTH = 2;
 
 /** 读一个会话。 */
 export function readSession(core, sid) {
@@ -51,6 +57,10 @@ function normalizeSession(value, sid) {
     rounds: Number(value.rounds) || 0,
     maxRounds: Number(value.maxRounds) || 20,
     parentId: value.parentId || MAIN_SESSION,
+    rootId: value.rootId || (value.parentId && value.parentId !== MAIN_SESSION ? String(value.parentId) : ''),
+    depth: Math.max(0, Number(value.depth) || (value.parentId && value.parentId !== MAIN_SESSION ? 1 : 0)),
+    role: String(value.role || '').slice(0, 40),
+    isSubagent: Boolean(value.parentId && value.parentId !== MAIN_SESSION),
     createdAt: value.createdAt || new Date().toISOString(),
     updatedAt: value.updatedAt || new Date().toISOString(),
     ...(value.decision && typeof value.decision === 'object'
@@ -113,15 +123,28 @@ export function listSessions(core) {
     })
     .map((entry) => normalizeSession(entry.value, entry.key.slice(SESSION_PREFIX.length)));
   const main = items.find((item) => item.id === MAIN_SESSION) || null;
-  const tasks = items
+  const allTasks = items
     .filter((item) => item.id !== MAIN_SESSION)
     .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
-  return { main, tasks, archived: tasks.filter((item) => item.archived) };
+  // 顶层任务是办公室/会话列表看到的；子 Agent 只属于父会话。
+  const tasks = allTasks.filter((item) => item.parentId === MAIN_SESSION);
+  const subagents = allTasks.filter((item) => item.parentId !== MAIN_SESSION);
+  return { main, tasks, subagents, allTasks, archived: tasks.filter((item) => item.archived) };
 }
 
 export function activeTaskCount(core) {
   return listSessions(core).tasks
     .filter((item) => !item.archived && ['running', 'waiting', 'idle'].includes(item.status)).length;
+}
+
+export function activeSubagentCount(core) {
+  return listSessions(core).subagents
+    .filter((item) => !item.archived && ['running', 'waiting', 'idle'].includes(item.status)).length;
+}
+
+export function listSubagents(core, parentId) {
+  const parent = String(parentId || '');
+  return listSessions(core).subagents.filter((item) => item.parentId === parent);
 }
 
 /** 会话目录：给模型看的一小段，控制 token。 */
@@ -150,14 +173,40 @@ export function acceptanceItems(acceptance = '') {
     .slice(0, 12);
 }
 
-export function createTask(core, input = {}) {  const objective = String(input.objective || '').trim();
+export function createTask(core, input = {}) {
+  const objective = String(input.objective || '').trim();
   if (!objective) throw badInput('任务要有目标');
   const title = String(input.title || objective).trim().slice(0, 40) || '未命名任务';
-  if (activeTaskCount(core) >= MAX_ACTIVE_TASKS) {
+  const parentId = String(input.parentId || MAIN_SESSION);
+  const parent = parentId === MAIN_SESSION ? null : readSession(core, parentId);
+  if (parentId !== MAIN_SESSION && !parent) throw badInput('父会话不存在，不能创建子 Agent');
+  if (parent) {
+    if (parent.depth + 1 > MAX_SUBAGENT_DEPTH) {
+      throw new N0tsError(`子 Agent 最多 ${MAX_SUBAGENT_DEPTH} 层，已经到底了`, {
+        code: 'subagent_depth_limit',
+        status: 429,
+      });
+    }
+    if (listSubagents(core, parentId).filter((item) => !item.archived && !['done', 'cancelled'].includes(item.status)).length >= MAX_CHILDREN_PER_AGENT) {
+      throw new N0tsError(`这个会话最多同时带 ${MAX_CHILDREN_PER_AGENT} 个子 Agent`, {
+        code: 'subagent_limit',
+        status: 429,
+      });
+    }
+    if (activeSubagentCount(core) >= MAX_ACTIVE_SUBAGENTS) {
+      throw new N0tsError(`同时最多 ${MAX_ACTIVE_SUBAGENTS} 个子 Agent 在跑，先等一批结束`, {
+        code: 'subagent_limit',
+        status: 429,
+      });
+    }
+  } else if (activeTaskCount(core) >= MAX_ACTIVE_TASKS) {
     throw new N0tsError(`同时最多 ${MAX_ACTIVE_TASKS} 个任务在跑，先等一个结束`, { code: 'task_limit', status: 429 });
   }
+  const id = randomId('task', 8);
+  const depth = parent ? parent.depth + 1 : 0;
+  const rootId = parent ? (parent.rootId || parent.id) : id;
   const session = saveSession(core, {
-    id: randomId('task', 8),
+    id,
     title,
     kind: 'task',
     status: 'idle',
@@ -178,7 +227,10 @@ export function createTask(core, input = {}) {  const objective = String(input.o
     lastLine: '',
     rounds: 0,
     maxRounds: Math.min(60, Math.max(1, Number(input.maxRounds) || 20)),
-    parentId: MAIN_SESSION,
+    parentId,
+    rootId,
+    depth,
+    role: String(input.role || '').slice(0, 40),
     createdAt: new Date().toISOString(),
   });
   return session;
@@ -314,8 +366,19 @@ export function listSessionEvents(core, { sid = '', unconsumedOnly = false, limi
   return items.slice(-limit);
 }
 
-export function pendingSessionEvents(core, limit = 50) {
-  return listSessionEvents(core, { unconsumedOnly: true, limit });
+export function pendingSessionEvents(core, limit = 50, parentId = MAIN_SESSION) {
+  const wanted = String(parentId || MAIN_SESSION);
+  return listSessionEvents(core, { unconsumedOnly: true, limit: 500 })
+    .filter((event) => {
+      const owner = readSession(core, event.sessionId);
+      return (owner?.parentId || MAIN_SESSION) === wanted;
+    })
+    .slice(-limit);
+}
+
+/** 父会话收自己的子 Agent 事件；主助理收不到子 Agent 的过程。 */
+export function pendingSubagentEvents(core, parentId, limit = 50) {
+  return pendingSessionEvents(core, limit, parentId);
 }
 
 /** 主助理处理完事件后置为已读。 */
