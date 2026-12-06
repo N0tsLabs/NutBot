@@ -15,7 +15,7 @@ npm ci --omit=dev
 
 if ($Restart) {
   if (Get-Command pm2 -ErrorAction SilentlyContinue) {
-    pm2 restart nutbot-server
+    pm2 restart n0ts
     pm2 save
   } else {
     Write-Host '没有安装 PM2；请手动重启服务器进程。'

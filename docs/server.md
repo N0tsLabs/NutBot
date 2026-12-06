@@ -1,7 +1,7 @@
 # 在服务器上跑坚果助手（纯 Node，不要 Docker / 不要 HTTPS 也可以）
 
-服务器就是一个 Node 进程：`n0ts server`。没有安装步骤、没有构建步骤、没有运行时依赖，
-只要 **Node ≥ 20.11**，把代码目录拷过去就能跑。
+服务器就是一个 Node 进程：`n0ts server`。没有构建步骤；核心服务只要 **Node ≥ 20.11** 就能跑。
+QQ / 飞书 / 企业微信 / Telegram 这些 IM 通道依赖 Koishi，需要生产依赖（CI 的后端包已经带好，或手动 `npm ci --omit=dev`）。
 
 ---
 
@@ -181,6 +181,43 @@ bash deploy/update.sh --restart
 脚本执行 `git pull --ff-only`、`npm ci --omit=dev`，有 PM2 或 systemd 时重启。默认不自动执行，避免在用户对话中途重启；需要定时更新可以用计划任务/cron 调用脚本。
 
 ---
+
+### 7.2 用 CI 打好的后端包部署（Linux）
+
+`Package` / `Build releases` 工作流会额外产出：
+
+```
+NutBot-server-0.0.1-linux-x64.tar.gz
+```
+
+这个包已经包含生产依赖，服务器不需要再执行 `npm install`。推荐按版本解压，再用软链切换：
+
+```bash
+sudo mkdir -p /opt/n0ts/releases /var/lib/n0ts
+sudo tar -xzf NutBot-server-0.0.1-linux-x64.tar.gz -C /opt/n0ts/releases
+sudo ln -sfn /opt/n0ts/releases/NutBot-server-0.0.1-linux-x64 /opt/n0ts/current
+```
+
+首次初始化（数据目录固定到 `/var/lib/n0ts`，不要放代码目录）：
+
+```bash
+sudo -u n0ts N0TS_HOME=/var/lib/n0ts \
+  node /opt/n0ts/current/bin/n0ts.js server \
+  --password '至少16位的长密码' \
+  --public-url http://1.2.3.4:17890 \
+  --host 0.0.0.0 --port 17890
+```
+
+之后把 `deploy/n0ts.service` 里的路径改成：
+
+```ini
+WorkingDirectory=/opt/n0ts/current
+ExecStart=/usr/bin/node /opt/n0ts/current/bin/n0ts.js server --host 0.0.0.0 --port 17890
+```
+
+升级时解压新版本到 `/opt/n0ts/releases/`，把 `current` 软链指过去，再 `systemctl restart n0ts`。回滚就是把软链切回旧版本再重启。
+
+Windows 服务器可以继续用仓库 clone + `deploy/update.ps1`，或者在 Windows 上执行 `npm ci --omit=dev && npm run dist:server:deps` 自己打带依赖的包。
 
 ## 8. 安全清单（HTTP 版）
 

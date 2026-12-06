@@ -1,4 +1,8 @@
-# 坚果助手服务器：运行时零依赖，只需要 Node。
+# 坚果助手服务器：核心服务零依赖，只需要 Node。
+# QQ / 飞书 / 企业微信 / Telegram 通道依赖 Koishi；需要这些通道时，
+# 在 COPY src 之前加上：
+#   COPY package-lock.json ./
+#   RUN npm ci --omit=dev
 # 构建：docker build -f deploy/Dockerfile -t n0tsbot .
 # 运行：docker run -d --name n0ts -p 17890:17890 \
 #         -e N0TS_SERVER_PASSWORD='你的长密码' \

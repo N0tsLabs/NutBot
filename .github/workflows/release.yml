@@ -97,10 +97,29 @@ jobs:
           path: release/*.apk
           if-no-files-found: error
 
+  backend:
+    name: Backend (Linux x64)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: Install production dependencies
+        run: npm ci --omit=dev
+      - name: Build server tarball
+        run: node scripts/package-backend.mjs --with-deps
+      - uses: actions/upload-artifact@v4
+        with:
+          name: backend
+          path: release/NutBot-server-*.tar.gz
+          if-no-files-found: error
+
   release:
     name: GitHub Release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [windows, macos, android]
+    needs: [windows, macos, android, backend]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4

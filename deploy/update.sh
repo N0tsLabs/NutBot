@@ -14,7 +14,7 @@ npm ci --omit=dev
 
 if [[ "${1:-}" == "--restart" ]]; then
   if command -v pm2 >/dev/null 2>&1; then
-    pm2 restart nutbot-server
+    pm2 restart n0ts
     pm2 save
   elif systemctl is-active --quiet n0ts 2>/dev/null; then
     sudo systemctl restart n0ts

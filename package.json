@@ -43,6 +43,8 @@
     "dist:mac:unsigned": "node scripts/backup-before-build.mjs && CSC_IDENTITY_AUTO_DISCOVERY=false electron-builder --mac --publish never",
     "dist:android": "node scripts/build-android.mjs",
     "dist:android:release": "node scripts/build-android.mjs --release",
+    "dist:server": "node scripts/package-backend.mjs",
+    "dist:server:deps": "node scripts/package-backend.mjs --with-deps",
     "dist:publish": "electron-builder --win portable --publish always"
   },
   "build": {
