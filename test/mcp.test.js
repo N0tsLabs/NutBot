@@ -80,7 +80,7 @@ test('MCP stdio：握手、列工具、调用、合并进工具表', async () =>
   }
 });
 
-test('MCP：信任的服务 autoApprove 后写工具也不再逐次批准', async () => {
+test('MCP：Browse 动作即使 autoApprove 也要批准，只读工具免批', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'n0ts-mcp-auto-'));
   const script = join(dir, 'server.mjs');
   writeFileSync(script, FAKE_SERVER, 'utf8');
@@ -94,7 +94,8 @@ test('MCP：信任的服务 autoApprove 后写工具也不再逐次批准', asyn
   try {
     await manager.reload();
     const tools = manager.asTools();
-    assert.equal(tools[toolName('browse', 'write-something')].approval, false);
+    assert.equal(tools[toolName('browse', 'echo')].approval, false, '只读工具免批');
+    assert.equal(tools[toolName('browse', 'write-something')].approval, true, '动作类工具仍需批准');
   } finally {
     manager.close();
     rmSync(dir, { recursive: true, force: true });

@@ -3,7 +3,7 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { classifyMemory, buildManualFact } from '../src/memory/remember.js';
+import { classifyMemory, buildManualFact, buildManualMemories } from '../src/memory/remember.js';
 
 test('记住一句话：名字/城市/生日/工作/偏好都能归类', () => {
   assert.equal(classifyMemory('我叫坚果').slot, 'person.name');
@@ -29,4 +29,20 @@ test('记住一句话：不同偏好不会互相覆盖', () => {
   const b = buildManualFact('我喜欢喝美式');
   assert.notEqual(a.key, b.key);
   assert.match(a.key, /^fact\/preference\./);
+});
+
+test('一句话多条事实：拆分并汇总到 profile', () => {
+  const { facts, profile } = buildManualMemories(
+    '记住：我住在杭州，平时喜欢喝美式咖啡，早上七点起床。',
+    new Date('2026-12-04T00:00:00.000Z'),
+    { source: 'chat' },
+  );
+  assert.equal(facts.length, 3);
+  assert.ok(facts.some((item) => item.value.slot === 'person.city'));
+  assert.ok(facts.some((item) => item.value.slot.startsWith('preference.')));
+  assert.ok(facts.some((item) => item.value.slot.startsWith('routine.')));
+  assert.equal(facts[0].value.source, 'chat');
+  assert.equal(profile.city, '杭州');
+  assert.ok(profile.preferences.length >= 1);
+  assert.ok(profile.routines.length >= 1);
 });

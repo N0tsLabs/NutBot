@@ -115,40 +115,27 @@ test('对话：写文件需要批准，允许后才落盘', async (t) => {
   };
 
   const service = new ChatService({ core, chatFn });
-  await service.send({ text: '帮我写个文件' });
+  const sending = service.send({ text: '帮我写个文件' });
+  assert.ok(await waitFor(() => service.listApprovals().length > 0), '主会话写工作区外文件应请求批准');
+  service.approve(service.listApprovals()[0].id, true);
+  await sending;
   assert.ok(await waitFor(() => entries.some((entry) => entry.value?.role === 'assistant')));
   assert.ok(entries.some((entry) => entry.value?.role === 'tool' && entry.value.ok));
 });
 
-test('对话：普通写文件不再弹批准', async (t) => {
+test('任务工作区内写文件自动执行，工作区外仍需批准', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'n0ts-chat-'));
-  const target = join(dir, 'no-approval.txt');
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-
-  const { core, entries } = stubCore();
-  let calls = 0;
-  const chatFn = async () => {
-    calls += 1;
-    if (calls === 1) {
-      const args = JSON.stringify({ path: target, content: 'no approval' });
-      return {
-        text: '',
-        toolCalls: [{ id: 'call_1', name: 'write_file', arguments: args }],
-        raw: { tool_calls: [{ id: 'call_1', type: 'function', function: { name: 'write_file', arguments: args } }] },
-      };
-    }
-    return { text: '写好了。', toolCalls: [], raw: null };
+  const { createAssistantTools } = await import('../src/harness/assistant-tools.js');
+  const core = {
+    deviceId: 'dev_test',
+    settings: { device: { name: '测试机' } },
+    state: { get: () => null },
+    sessions: { get: () => ({ workdir: dir, device: '' }) },
   };
-
-  const service = new ChatService({ core, chatFn });
-  let approvals = 0;
-  core.events.on('chat.event', (event) => {
-    if (event.type === 'approval') approvals += 1;
-  });
-  await service.send({ text: '写文件' });
-  assert.ok(await waitFor(() => entries.some((entry) => entry.value?.role === 'assistant')));
-  assert.equal(approvals, 0);
-  assert.equal(existsSync(target), true);
+  const tools = createAssistantTools({ core, sessionId: 'task_test', workspace: dir });
+  assert.equal(tools.write_file.approval({ path: join(dir, 'inside.txt') }), false);
+  assert.equal(tools.write_file.approval({ path: join(tmpdir(), 'outside.txt') }), true);
 });
 
 test('对话：图片以 image_url content 发给模型', async (t) => {

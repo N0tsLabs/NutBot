@@ -79,10 +79,10 @@ test('技能 / 定时 / MCP 的增删改', (t) => {
   assert.equal(state.schedules().length, 0);
 
   state.upsertMcp({ name: 'fs', transport: 'stdio', command: 'npx', args: ['-y', 'server'] });
-  assert.equal(state.mcpServers().length, 1);
+  assert.equal(state.mcpServers().filter((server) => !server.builtin).length, 1);
   assert.deepEqual(state.mcpClientConfig().mcpServers.fs.command, 'npx');
   state.removeMcp('fs');
-  assert.equal(state.mcpServers().length, 0);
+  assert.equal(state.mcpServers().filter((server) => !server.builtin).length, 0);
 });
 
 test('personaPrompt 组合人格与边界', (t) => {
@@ -104,6 +104,28 @@ test('身份：默认空昵称，可更新且随 Harness 同步', (t) => {
   state.updateIdentity({ userName: 'N0ts' });
   assert.equal(state.identity().userName, 'N0ts');
   assert.ok(state.identity().timezone, '默认带时区');
+});
+
+test('内置 MCP：browse 始终存在，可停用但不能删除', (t) => {
+  const { home, state } = makeState();
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  state.ensure();
+
+  const browse = state.mcpServers().find((server) => server.name === 'browse');
+  assert.ok(browse, '内置 browse 应该始终出现在列表里');
+  assert.equal(browse.builtin, true);
+  assert.equal(browse.deletable, false);
+  assert.equal(browse.enabled, false, '新装默认不自动连接');
+
+  state.upsertMcp({ name: 'browse', enabled: true });
+  assert.equal(state.mcp('browse').enabled, true);
+  state.upsertMcp({ name: 'browse', enabled: false });
+  assert.equal(state.mcp('browse').enabled, false);
+  assert.throws(() => state.removeMcp('browse'), /不能删除/);
+
+  state.upsertMcp({ name: 'browse', enabled: true });
+  assert.equal(state.mcp('browse').enabled, true);
+  assert.equal(state.mcp('browse').command, 'browse');
 });
 
 test('主动交互：默认开启，可关闭并保留调度参数', (t) => {

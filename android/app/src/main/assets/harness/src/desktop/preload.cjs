@@ -24,6 +24,10 @@ contextBridge.exposeInMainWorld('n0tsDesktop', {
   installUpdate: () => ipcRenderer.invoke('n0ts:update-install'),
   notify: (payload) => ipcRenderer.invoke('n0ts:notify', payload),
   getTrayState: () => ipcRenderer.invoke('n0ts:tray-state'),
+  trayAction: (action, payload) => ipcRenderer.invoke('n0ts:tray-action', action, payload),
+  onTrayRefresh: (callback) => {
+    ipcRenderer.on('n0ts:tray-refresh', () => callback());
+  },
   onUpdateStatus: (callback) => {
     ipcRenderer.on('update-status', (_event, status) => callback(status));
   },
@@ -35,5 +39,18 @@ contextBridge.exposeInMainWorld('n0tsDesktop', {
   },
   onNotifyChanged: (callback) => {
     ipcRenderer.on('n0ts:notify-changed', (_event, enabled) => callback(enabled));
+  },
+  builtinBrowser: {
+    show: (bounds) => ipcRenderer.invoke('n0ts:builtin-browser:show', bounds),
+    hide: () => ipcRenderer.invoke('n0ts:builtin-browser:hide'),
+    status: () => ipcRenderer.invoke('n0ts:builtin-browser:status'),
+    action: (action, args) => ipcRenderer.invoke('n0ts:builtin-browser:action', action, args),
+    close: () => ipcRenderer.invoke('n0ts:builtin-browser:close'),
+    onEvent: (callback) => {
+      ipcRenderer.on('n0ts:builtin-browser', (_event, payload) => callback(payload));
+    },
+  },
+  onBuiltinBrowser: (callback) => {
+    ipcRenderer.on('n0ts:builtin-browser', (_event, payload) => callback(payload));
   },
 });

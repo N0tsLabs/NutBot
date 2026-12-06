@@ -21,6 +21,19 @@ import { badRequest, notFound } from '../core/errors.js';
 
 const RESERVED = ['harness/', 'config/', 'device/', 'skill/', 'schedule/', 'mcp/'];
 
+/** 软件内置、不能删除的 MCP。用户可以停用，但不能改命令或移除。 */
+const BUILTIN_MCP = {
+  browse: {
+    name: 'browse',
+    transport: 'stdio',
+    command: 'browse',
+    args: ['mcp'],
+    description: '内置浏览器 MCP：给 OpenCode 插件 / 真实浏览器操作用；不能删除，只能停用。',
+    builtin: true,
+    deletable: false,
+  },
+};
+
 export class HarnessState {
   /**
    * @param {{ memory: any, settings: any, logger?: any }} options
@@ -388,43 +401,82 @@ export class HarnessState {
   /* -------------------------------- MCP -------------------------------- */
 
   mcpServers() {
-    return this.memory
+    const stored = new Map(this.memory
       .list({ prefix: 'mcp/', limit: 200 })
       .map((entry) => entry.value)
       .filter(Boolean)
-      .sort((a, b) => String(a.name).localeCompare(String(b.name)));
+      .map((server) => [server.name, server]));
+    // 内置服务始终出现在列表里：用户只能停用，不能删除。
+    for (const [name, builtin] of Object.entries(BUILTIN_MCP)) {
+      const current = stored.get(name);
+      stored.set(name, {
+        ...current,
+        ...builtin,
+        name,
+        // 新装默认不自动启动；用户点「启用」或接入 Browse 后再连。
+        enabled: current?.enabled === true,
+      });
+    }
+    return [...stored.values()].sort((a, b) => String(a.name).localeCompare(String(b.name)));
   }
 
   mcp(name) {
-    return this.get(`mcp/${name}`, null);
+    const current = this.get(`mcp/${name}`, null);
+    const builtin = BUILTIN_MCP[name];
+    if (!builtin) return current;
+    return {
+      ...current,
+      ...builtin,
+      name,
+      enabled: current?.enabled === true,
+    };
   }
 
   upsertMcp(server) {
     if (!server?.name) throw badRequest('MCP 服务缺少 name');
     if (!/^[A-Za-z0-9._-]{1,64}$/.test(server.name)) throw badRequest('MCP 服务名只允许字母、数字、. _ -');
+    const name = server.name;
+    const builtin = BUILTIN_MCP[name];
+    if (builtin) {
+      const current = this.get(`mcp/${name}`, null) || {};
+      const next = {
+        ...current,
+        ...builtin,
+        name,
+        enabled: server.enabled !== undefined ? server.enabled !== false : current.enabled === true,
+        updatedAt: new Date().toISOString(),
+      };
+      this.set(`mcp/${name}`, next);
+      return next;
+    }
+    // 允许只传 name + enabled 做启停；其它字段沿用已保存的值。
+    const current = this.get(`mcp/${name}`, null) || {};
+    const merged = { ...current, ...server };
+    const transport = merged.transport || (merged.url ? 'http' : 'stdio');
     const next = {
-      name: server.name,
-      transport: server.transport || (server.url ? 'http' : 'stdio'),
+      name,
+      transport,
       /** 绑定到哪台设备：空 = 各设备自己连；填了 = 只有那台设备连，别人远程调用。 */
-      deviceId: String(server.deviceId || '').slice(0, 64),
-      description: String(server.description || '').slice(0, 200),
-      enabled: server.enabled !== false,
+      deviceId: String(merged.deviceId || '').slice(0, 64),
+      description: String(merged.description || '').slice(0, 200),
+      enabled: merged.enabled !== false,
       /** 信任服务：不再对每个写操作弹批准（用于用户明确接入的浏览器等本机工具）。 */
-      autoApprove: server.autoApprove === true,
-      command: server.transport === 'stdio' || (!server.url && server.command) ? String(server.command || '') : '',
-      args: Array.isArray(server.args) ? server.args.map(String).slice(0, 32) : [],
-      env: sanitizeMap(server.env),
-      url: server.url ? String(server.url) : '',
-      headers: sanitizeMap(server.headers),
+      autoApprove: merged.autoApprove === true,
+      command: transport === 'stdio' || (!merged.url && merged.command) ? String(merged.command || '') : '',
+      args: Array.isArray(merged.args) ? merged.args.map(String).slice(0, 32) : [],
+      env: sanitizeMap(merged.env),
+      url: merged.url ? String(merged.url) : '',
+      headers: sanitizeMap(merged.headers),
       updatedAt: new Date().toISOString(),
     };
     if (next.transport === 'stdio' && !next.command) throw badRequest('stdio 类型需要 command');
     if (next.transport !== 'stdio' && !/^https?:\/\//.test(next.url)) throw badRequest('http/sse 类型需要合法 url');
-    this.set(`mcp/${server.name}`, next);
+    this.set(`mcp/${name}`, next);
     return next;
   }
 
   removeMcp(name) {
+    if (BUILTIN_MCP[name]) throw badRequest('内置 MCP 不能删除，只能停用');
     if (!this.mcp(name)) throw notFound(`MCP 服务不存在：${name}`);
     this.remove(`mcp/${name}`);
     return true;

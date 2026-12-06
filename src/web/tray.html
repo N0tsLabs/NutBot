@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>坚果助手</title>
+<style>
+  :root {
+    color-scheme: dark;
+    --bg: #1c1b19;
+    --panel: #24221e;
+    --line: rgba(247, 234, 208, 0.12);
+    --text: #f7ead0;
+    --dim: #b9ad97;
+    --faint: #7d7568;
+    --accent: #c76a4a;
+    --green: #45c46a;
+    --yellow: #e0b84e;
+    --red: #e46a5f;
+  }
+  @media (prefers-color-scheme: light) {
+    :root {
+      color-scheme: light;
+      --bg: #f4f0e8;
+      --panel: #fffdf8;
+      --line: rgba(60, 50, 35, 0.14);
+      --text: #2b2721;
+      --dim: #6d6458;
+      --faint: #9a9083;
+      --accent: #b5502f;
+      --green: #1f9d4d;
+      --yellow: #b58112;
+      --red: #c23b32;
+    }
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; width: 100%; height: 100%; background: transparent; }
+  body {
+    font-family: system-ui, -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif;
+    color: var(--text);
+    user-select: none;
+    overflow: hidden;
+  }
+  .tray {
+    width: 100%;
+    height: 100%;
+    display: flex;
+    flex-direction: column;
+    background: var(--bg);
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    box-shadow: 0 18px 50px rgba(0, 0, 0, 0.35);
+    overflow: hidden;
+  }
+  header {
+    padding: 13px 13px 8px;
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+  }
+  .brand { min-width: 0; }
+  .brand b { display: block; font-size: 13px; }
+  .brand span { display: block; margin-top: 3px; font-size: 10px; color: var(--faint); }
+  .spacer { flex: 1; }
+  .icon-btn {
+    width: 26px; height: 26px;
+    display: grid; place-items: center;
+    border: 1px solid var(--line); border-radius: 8px;
+    background: transparent; color: var(--dim);
+    font: inherit; font-size: 14px; cursor: pointer;
+  }
+  .icon-btn:hover { background: var(--panel); color: var(--text); }
+  .balance { flex: 1; overflow: auto; padding: 0 9px 8px; }
+  .section-label {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 3px 5px 7px; font-size: 10px; color: var(--faint);
+  }
+  .rows { display: grid; gap: 2px; }
+  .row {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 9px;
+    padding: 9px 8px;
+    border-radius: 10px;
+    cursor: pointer;
+  }
+  .row:hover { background: var(--panel); }
+  .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--faint); flex: none; }
+  .dot.ok { background: var(--green); }
+  .dot.warn { background: var(--yellow); }
+  .dot.bad { background: var(--red); }
+  .dot.muted { background: var(--faint); }
+  .main { min-width: 0; }
+  .name { font-size: 12.5px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .sub { margin-top: 2px; font-size: 10px; color: var(--faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .value { text-align: right; flex: none; }
+  .value b { display: block; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 16px; font-weight: 650; letter-spacing: -0.02em; }
+  .value span { display: block; margin-top: 1px; font-size: 9.5px; color: var(--faint); }
+  .bar { height: 3px; margin-top: 5px; border-radius: 999px; background: var(--line); overflow: hidden; }
+  .bar i { display: block; height: 100%; border-radius: 999px; background: var(--accent); }
+  .bar i.warn { background: var(--yellow); }
+  .bar i.bad { background: var(--red); }
+  .empty { padding: 20px 12px; text-align: center; font-size: 11px; color: var(--faint); }
+  footer { padding: 7px 9px 9px; border-top: 1px solid var(--line); display: grid; gap: 6px; }
+  .actions { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 4px; }
+  .actions button {
+    height: 30px; border: 1px solid var(--line); border-radius: 8px;
+    background: transparent; color: var(--dim); font: inherit; font-size: 11px; cursor: pointer;
+  }
+  .actions button:hover { background: var(--panel); color: var(--text); }
+  .foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 10px; color: var(--faint); }
+  .check { display: flex; align-items: center; gap: 6px; cursor: pointer; }
+  .check input { accent-color: var(--accent); }
+  .foot button { border: 0; background: none; color: var(--dim); padding: 2px 4px; font: inherit; cursor: pointer; }
+  .foot button:hover { color: var(--text); }
+  ::-webkit-scrollbar { width: 6px; }
+  ::-webkit-scrollbar-thumb { background: var(--line); border-radius: 999px; }
+</style>
+</head>
+<body>
+<div class="tray">
+  <header>
+    <div class="brand">
+      <b id="name">坚果助手</b>
+      <span id="status">正在读取…</span>
+    </div>
+    <span class="spacer"></span>
+    <button class="icon-btn" id="refresh" title="刷新额度">↻</button>
+  </header>
+  <main class="balance">
+    <div class="section-label"><span>服务额度</span><span id="updated"></span></div>
+    <div class="rows" id="rows"><div class="empty">正在读取…</div></div>
+  </main>
+  <footer>
+    <div class="actions">
+      <button data-action="open-main">主窗口</button>
+      <button data-action="open-office">办公室</button>
+      <button data-action="open-models">模型</button>
+    </div>
+    <div class="foot">
+      <label class="check"><input type="checkbox" id="notify"> 任务通知</label>
+      <span><button data-action="open-settings">设置</button><button data-action="quit">退出</button></span>
+    </div>
+  </footer>
+</div>
+<script src="/tray.js?v=2"></script>
+</body>
+</html>

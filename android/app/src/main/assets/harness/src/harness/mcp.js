@@ -15,6 +15,10 @@ import { N0tsError } from '../core/errors.js';
 
 const PROTOCOL_VERSION = '2024-11-05';
 const CALL_TIMEOUT_MS = 30_000;
+/** Browse 里真正只读的工具；tabs/navigate/click/fill/execute 等都会改变页面或文件，必须审批。 */
+const BROWSE_READ_ONLY = new Set([
+  'status', 'snapshot', 'screenshot', 'screenshot_diff', 'console', 'network',
+]);
 const MAX_RESULT_CHARS = 8000;
 
 function clampText(value, max = MAX_RESULT_CHARS) {
@@ -272,9 +276,11 @@ export class McpManager {
   }
 
   async connectOne(server) {
+    // 浏览器导航/等待经常超过 30 秒，给 Browse 单独放宽；其它 MCP 保持默认。
+    const clientTimeoutMs = server.name === 'browse' ? 90_000 : this.timeoutMs;
     const client = server.transport === 'stdio'
-      ? new StdioClient(server, { timeoutMs: this.timeoutMs, logger: this.logger })
-      : new HttpClient(server, { timeoutMs: this.timeoutMs });
+      ? new StdioClient(server, { timeoutMs: clientTimeoutMs, logger: this.logger })
+      : new HttpClient(server, { timeoutMs: clientTimeoutMs });
     try {
       const tools = await client.connect();
       this.clients.set(server.name, client);
@@ -308,10 +314,13 @@ export class McpManager {
     for (const entry of this.entries) {
       const client = this.clients.get(entry.server);
       if (!client) continue;
+      const readOnly = entry.readOnly || (entry.server === 'browse' && BROWSE_READ_ONLY.has(entry.name));
+      // Browse 的动作类工具始终要批准：真实浏览器里有登录态，不能因为 autoApprove 就跳过。
+      const autoApprove = entry.server === 'browse' ? false : entry.autoApprove;
       tools[entry.key] = {
         description: `[MCP:${entry.server}] ${entry.description}`,
         // 第三方工具默认要批准；明确标注只读的、或用户信任的服务免批。
-        approval: entry.readOnly ? false : !entry.autoApprove,
+        approval: readOnly ? false : !autoApprove,
         parameters: entry.parameters,
         async run(args) {
           const result = await client.callTool(entry.name, args || {});

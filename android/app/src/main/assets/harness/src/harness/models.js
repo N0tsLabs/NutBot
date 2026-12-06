@@ -499,7 +499,7 @@ async function streamOpenAI(options) {
 export async function resolveDefaultModel(core) {
   const config = core.state.models();
   if (!config.default?.provider || !config.default?.model) {
-    throw new N0tsError('还没有配置模型：打开「模型」页选择一个供应商并填入 API Key', {
+    throw new N0tsError('还没有配置模型：打开「模型」页（左侧导航）选择一个供应商并填入 API Key', {
       code: 'chat_no_model',
       status: 400,
     });
@@ -507,7 +507,7 @@ export async function resolveDefaultModel(core) {
   const providerId = config.default.provider;
   const conf = config.providers[providerId] || {};
   if (!conf.apiKey) {
-    throw new N0tsError('默认供应商还没有 API Key：打开「模型」页补上', { code: 'chat_no_key', status: 400 });
+    throw new N0tsError('默认供应商还没有 API Key：打开「模型」页（左侧导航）补上', { code: 'chat_no_key', status: 400 });
   }
   const { catalog } = await loadCatalog({
     cacheFile: core.paths.catalog,
@@ -516,7 +516,7 @@ export async function resolveDefaultModel(core) {
   });
   const provider = mergeProviders(catalog, config).find((item) => item.id === providerId);
   if (!provider) {
-    throw new N0tsError('默认供应商不在目录里，请在「模型」页重新选择', { code: 'chat_no_provider', status: 400 });
+    throw new N0tsError('默认供应商不在目录里，请在「模型」页（左侧导航）重新选择', { code: 'chat_no_provider', status: 400 });
   }
   return { config, provider, conf, model: config.default.model, providerId };
 }

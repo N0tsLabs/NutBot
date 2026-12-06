@@ -198,26 +198,56 @@ export function createDeviceTools({ core }) {
       },
     },
 
-    browser: {
-      description: '通过本机的 Kimi 浏览器扩展操作浏览器（navigate/snapshot/click/fill/screenshot/close_session）。',
+    builtin_browser: {
+      description: '操作本机内置浏览器（桌面版）。动作：navigate/snapshot/click/fill/screenshot/status/close。',
       parameters: {
         type: 'object',
         properties: {
-          action: { type: 'string', enum: ['navigate', 'snapshot', 'click', 'fill', 'screenshot', 'close_session'] },
-          args: { type: 'object', description: 'Kimi action 参数' },
+          action: { type: 'string', enum: ['navigate', 'snapshot', 'click', 'fill', 'screenshot', 'status', 'close', 'back', 'forward', 'reload'] },
+          url: { type: 'string' },
+          ref: { type: 'string', description: 'snapshot 返回的元素 ref，例如 e1' },
+          selector: { type: 'string', description: 'CSS 选择器（没有 ref 时用）' },
+          value: { type: 'string', description: 'fill 的文本' },
         },
         required: ['action'],
         additionalProperties: false,
       },
-      async run(args, context = {}) {
-        const action = String(args?.action || '');
-        const allowed = ['navigate', 'snapshot', 'click', 'fill', 'screenshot', 'close_session'];
-        if (!allowed.includes(action)) {
-          throw new N0tsError(`不支持的浏览器动作：${action}`, { code: 'tool_bad_args', status: 400 });
+      async run(args = {}) {
+        const bridge = core?.builtinBrowser;
+        if (!bridge?.available) {
+          throw new N0tsError('内置浏览器只在桌面版可用', { code: 'builtin_browser_unavailable', status: 503 });
         }
-        if (!core.browser) throw new N0tsError('浏览器桥未初始化', { code: 'browser_unavailable', status: 503 });
-        const result = await core.browser.command(action, args?.args || {});
-        return { action, ...result };
+        const action = String(args.action || '').toLowerCase();
+        if (action === 'navigate') return bridge.navigate(String(args.url || ''));
+        if (action === 'snapshot') return bridge.snapshot();
+        if (action === 'screenshot') return bridge.screenshot();
+        if (action === 'status') return bridge.status();
+        if (action === 'close') return bridge.close();
+        if (action === 'click') return bridge.click(String(args.ref || args.selector || ''));
+        if (action === 'fill') return bridge.fill(String(args.ref || args.selector || ''), String(args.value ?? ''));
+        if (['back', 'forward', 'reload'].includes(action)) return bridge[action]();
+        throw new N0tsError(`不支持的内置浏览器动作：${action}`, { code: 'tool_bad_args', status: 400 });
+      },
+    },
+
+    browse: {
+      description: '通过本机的 OpenCode Browse MCP 操作真实浏览器（navigate/snapshot/click/fill/screenshot/status/tabs）。',
+      parameters: {
+        type: 'object',
+        properties: {
+          action: { type: 'string', enum: ['navigate', 'snapshot', 'click', 'fill', 'screenshot', 'status', 'tabs'] },
+          args: { type: 'object' },
+        },
+        required: ['action'],
+        additionalProperties: false,
+      },
+      async run(args = {}) {
+        if (!core?.mcp?.call) throw new N0tsError('MCP 还没准备好', { code: 'mcp_missing', status: 503 });
+        const action = String(args.action || '').trim();
+        if (!['navigate', 'snapshot', 'click', 'fill', 'screenshot', 'status', 'tabs'].includes(action)) {
+          throw new N0tsError(`不支持的 Browse 动作：${action}`, { code: 'tool_bad_args', status: 400 });
+        }
+        return core.mcp.call('browse', action, args.args || {});
       },
     },
 

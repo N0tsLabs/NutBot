@@ -12,9 +12,9 @@ const STATUS_LABEL = {
 };
 const TERMINAL = ['succeeded', 'failed', 'canceled', 'timeout', 'rejected'];
 const MODE_LABELS = {
-  server: '主机',
+  server: '服务器主机',
   client: '已连主机',
-  peer: '单机',
+  peer: '主机',
   local: '单机',
 };
 function modeLabel(mode) {
@@ -28,6 +28,17 @@ const PLATFORM_LABELS = {
 };
 function platformLabel(platform) {
   return PLATFORM_LABELS[String(platform || '').toLowerCase()] || String(platform || '未知');
+}
+
+/** 同名设备在列表/下拉框里加平台或地址后缀，避免只看到两个一模一样的名字。 */
+function deviceLabel(device, all = state.devices || []) {
+  const name = device?.name || device?.id || '未知设备';
+  const duplicates = (all || []).filter((item) => (item.name || item.id) === name);
+  if (duplicates.length <= 1) return name;
+  const suffix = device?.platform
+    ? platformLabel(device.platform)
+    : String(device?.endpoint || device?.id || '').replace(/^https?:\/\//, '').slice(0, 32);
+  return `${name} · ${suffix}`;
 }
 const SCHEDULE_STATUS = {
   ran: '已触发',
@@ -103,15 +114,10 @@ const TOOL_LABELS = {
   read_file: '读取文件',
   write_file: '写入文件',
   run: '执行命令',
+  browser: '操作浏览器',
   copy_file: '跨设备复制',
   read_base64: '读取文件（二进制）',
   write_base64: '写入文件（二进制）',
-  browser_navigate: '打开网页',
-  browser_snapshot: '读取页面',
-  browser_click: '点击元素',
-  browser_fill: '填写表单',
-  browser_screenshot: '页面截图',
-  browser_close: '关闭浏览器',
   manage_skills: '管理技能',
   manage_schedule: '管理定时任务',
   manage_mcp: '管理 MCP',
@@ -143,13 +149,8 @@ const TOOL_ICONS = {
   read_file: '📄',
   write_file: '💾',
   run: '⌘',
+  browser: '🌐',
   copy_file: '📦',
-  browser_navigate: '🌐',
-  browser_snapshot: '📸',
-  browser_click: '👆',
-  browser_fill: '⌨️',
-  browser_screenshot: '🖼',
-  browser_close: '🚪',
   manage_skills: '🧩',
   manage_schedule: '⏰',
   manage_mcp: '🔌',
@@ -176,16 +177,11 @@ const TOOL_ICONS = {
 
 /** 当前正在做什么：只显示一句，不堆工具卡。 */
 const TOOL_ACTIVITY = {
-  browser_navigate: '正在打开网页',
-  browser_snapshot: '正在查看网页',
-  browser_click: '正在点击元素',
-  browser_fill: '正在填写表单',
-  browser_screenshot: '正在截图',
-  browser_close: '正在关闭浏览器',
   read_file: '正在读取文件',
   write_file: '正在写入文件',
   list_dir: '正在查看目录',
   run: '正在执行命令',
+  browser: '正在操作浏览器',
   copy_file: '正在传输文件',
   list_devices: '正在查看设备',
   update_persona: '正在更新记忆',
@@ -257,6 +253,35 @@ function walletSvg(className) {
     const path = document.createElementNS(ns, 'path');
     path.setAttribute('d', d);
     svg.append(path);
+  }
+  return svg;
+}
+
+/** Secret 输入框右侧的小眼睛。 */
+function eyeSvg(visible = false) {
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('class', 'secret-eye-icon');
+  svg.setAttribute('fill', 'none');
+  svg.setAttribute('stroke', 'currentColor');
+  svg.setAttribute('stroke-width', '1.7');
+  svg.setAttribute('stroke-linecap', 'round');
+  svg.setAttribute('stroke-linejoin', 'round');
+  svg.setAttribute('aria-hidden', 'true');
+  const eye = document.createElementNS(ns, 'path');
+  eye.setAttribute('d', 'M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6S2 12 2 12z');
+  svg.append(eye);
+  if (visible) {
+    const pupil = document.createElementNS(ns, 'circle');
+    pupil.setAttribute('cx', '12');
+    pupil.setAttribute('cy', '12');
+    pupil.setAttribute('r', '3');
+    svg.append(pupil);
+  } else {
+    const slash = document.createElementNS(ns, 'path');
+    slash.setAttribute('d', 'M4 4l16 16');
+    svg.append(slash);
   }
   return svg;
 }
@@ -458,6 +483,29 @@ function h(tag, attrs = {}, ...children) {
 /** 设置里的开关统一用滑块，避免原生复选框在暗色界面里显得突兀。 */
 function switchInput(attrs = {}) {
   return h('input', { ...attrs, type: 'checkbox', class: `switch ${attrs.class || ''}`.trim() });
+}
+
+/** 默认隐藏的密钥输入框，右侧小眼睛可临时查看。 */
+function secretInput(attrs = {}) {
+  const input = h('input', { ...attrs, type: 'password' });
+  const eye = h('button', {
+    type: 'button',
+    class: 'secret-eye',
+    title: '显示 Key',
+    'aria-label': '显示 Key',
+    onclick: () => {
+      const show = input.type === 'password';
+      input.type = show ? 'text' : 'password';
+      eye.replaceChildren(eyeSvg(show));
+      eye.title = show ? '隐藏 Key' : '显示 Key';
+      eye.setAttribute('aria-label', eye.title);
+      input.focus();
+    },
+  }, eyeSvg(false));
+  return {
+    input,
+    el: h('div', { class: 'secret-input' }, input, eye),
+  };
 }
 
 function append(node, children) {
@@ -1205,11 +1253,7 @@ function renderChrome() {
   $('#page-sub').textContent = subtitle;
   // 助手页不需要顶栏（左上角已经有软件信息），把空间还给对话。
   document.body.dataset.route = state.route;
-  const navActive = ['devices', 'channels'].includes(state.route)
-    ? 'connect'
-    : state.route === 'models'
-      ? 'settings'
-      : state.route;
+  const navActive = ['devices', 'channels'].includes(state.route) ? 'connect' : state.route;
   for (const button of document.querySelectorAll('#nav button')) {
     button.classList.toggle('active', button.dataset.route === navActive);
   }
@@ -1410,6 +1454,15 @@ function noteSessionStatus(session) {
   const prev = state.sessionStatus.get(session.id);
   state.sessionStatus.set(session.id, session.status);
   if (prev && prev !== session.status) maybeNotifySession(session);
+  const current = state.chat.sessionId || 'main';
+  if (session.id === current && !['running', 'waiting'].includes(session.status)) {
+    state.chat.pending = false;
+    state.chat.runId = null;
+    state.chat.streaming = '';
+    state.chat.activity = '';
+    state.chat.approvals = [];
+    updateChatChrome();
+  }
 }
 
 function trackSessionStatuses(tasks) {
@@ -2109,7 +2162,7 @@ function chatNodes() {
           button.disabled = false;
         }
       },
-    }, state.chat.loadingOlder ? '加载中…' : '加载更早的消息'))), 'state:more', String(state.chat.loadingOlder));
+    }, state.chat.loadingOlder ? '加载中…' : '加载更早的消息')), 'state:more', String(state.chat.loadingOlder)));
   } else if (state.chat.messages.length) {
     nodes.push(keyed(h('div', { class: 'chat-more done' }, '没有更早的消息了'), 'state:more', 'done'));
   }
@@ -2500,12 +2553,12 @@ function currentProviderBalanceText() {
     return `${provider.name} ${money(provider.currency, value)}`;
   }
   if (provider.kind === 'quota') {
-    const windows = quotaWindows(provider);
-    if (!windows.length) return '';
-    const lowest = [...windows].sort((left, right) => left.remainingPercent - right.remainingPercent)[0];
+    const windows = orderedQuotaWindows(provider);
+    const primary = windows[0];
+    if (!primary) return '';
     const monthly = windows.find((window) => window.id === 'monthly');
-    const extra = monthly && monthly.id !== lowest.id ? ` · 月 ${monthly.remainingPercent}%` : '';
-    return `${provider.name} ${lowest.short} ${lowest.remainingPercent}%${extra}`;
+    const extra = monthly && monthly.id !== primary.id ? ` · 月 ${monthly.remainingPercent}%` : '';
+    return `${provider.name} ${primary.short} ${primary.remainingPercent}%${extra}`;
   }
   return '';
 }
@@ -2581,8 +2634,13 @@ async function refreshSessions() {
     if (data.main?.status === 'running') {
       state.chat.pending = true;
       updateChatChrome();
-    } else if (!state.chat.runId) {
+    } else {
+      // 会话已经 idle 就说明这一轮结束了；不能因为漏收 run.end 就永远显示“正在处理”。
       state.chat.pending = false;
+      state.chat.runId = null;
+      state.chat.streaming = '';
+      state.chat.activity = '';
+      state.chat.approvals = [];
       updateChatChrome();
     }
   } else {
@@ -2625,12 +2683,23 @@ function balanceTone(provider) {
 }
 
 const QUOTA_SHORT = { rolling: '5h', weekly: '周', monthly: '月' };
+const QUOTA_WINDOW_ORDER = { rolling: 0, weekly: 1, monthly: 2 };
 
 function quotaWindows(provider) {
   return (provider.windows || []).map((window) => ({
     ...window,
     short: QUOTA_SHORT[window.id] || window.label,
   }));
+}
+
+/** 额度窗口按时间从短到长：5 小时 → 周 → 月。 */
+function orderedQuotaWindows(provider) {
+  return quotaWindows(provider).sort((left, right) =>
+    (QUOTA_WINDOW_ORDER[left.id] ?? 9) - (QUOTA_WINDOW_ORDER[right.id] ?? 9));
+}
+
+function primaryQuotaWindow(provider) {
+  return orderedQuotaWindows(provider)[0] || null;
 }
 
 function balanceShort(provider) {
@@ -2640,9 +2709,9 @@ function balanceShort(provider) {
     return Number.isFinite(value) ? `${symbol}${value.toFixed(2)}` : '—';
   }
   if (provider.kind === 'quota') {
-    // 主数值显示最紧的窗口，避免“5 小时已经用完了，但主数字还是月剩 78%”造成误判。
-    const lowest = quotaWindows(provider).sort((left, right) => left.remainingPercent - right.remainingPercent)[0];
-    return lowest ? `${lowest.short} ${lowest.remainingPercent}%` : '套餐';
+    // 套餐按时间窗口从短到长展示；主数值优先 5 小时窗口。
+    const primary = primaryQuotaWindow(provider);
+    return primary ? `${primary.short} ${primary.remainingPercent}%` : '套餐';
   }
   if (provider.status === 'error') return '查询失败';
   if (provider.kind === 'local') return '本地模型';
@@ -2691,7 +2760,7 @@ async function refreshBalance(force = false) {
 }
 
 function updateBalanceLoadingState() {
-  const button = document.querySelector('.balance-dialog-head button');
+  const button = document.getElementById('balance-refresh');
   if (!button) return;
   button.disabled = state.balance.loading;
   button.textContent = state.balance.loading ? '读取中…' : '刷新';
@@ -2700,9 +2769,7 @@ function updateBalanceLoadingState() {
 function updateBalanceTimestamp() {
   const node = document.getElementById('balance-updated');
   if (!node) return;
-  node.textContent = state.balance.updatedAt
-    ? `更新于 ${fmtTime(state.balance.updatedAt)} · 约 10 秒自动刷新`
-    : '正在读取…';
+  node.textContent = state.balance.updatedAt ? `更新于 ${fmtTime(state.balance.updatedAt)}` : '正在读取…';
 }
 
 function renderBalanceWidget() {
@@ -2796,23 +2863,67 @@ function balanceChipLabel(provider, tone) {
   return '正常';
 }
 
-function balanceProviderNode(provider) {
-  const tone = balanceTone(provider);
-  const planKeys = Object.keys(provider.plans || {});
-  const activePlan = planKeys.includes(state.goPlan) ? state.goPlan : planKeys[0] || '';
-  const planLimit = activePlan ? Number(provider.plans?.[activePlan]) || 0 : 0;
+function balancePrimary(provider) {
+  if (provider.kind === 'balance') return { value: money(provider.currency, provider.balance), label: '余额' };
+  if (provider.kind === 'quota') {
+    const window = primaryQuotaWindow(provider);
+    return window
+      ? { value: `${window.remainingPercent}%`, label: `${window.short} 剩余` }
+      : { value: '—', label: '套餐额度' };
+  }
+  if (provider.status === 'error') return { value: '查询失败', label: '' };
+  if (provider.kind === 'local') return { value: '本地', label: '模型' };
+  return { value: '—', label: '后台查看' };
+}
+
+function balanceSecondary(provider) {
+  if (provider.kind === 'quota') {
+    const window = primaryQuotaWindow(provider);
+    return window ? formatReset(window.resetsAt) : '';
+  }
+  if (provider.kind === 'balance') return `${provider.modelCount || 0} 个模型`;
+  if (provider.status === 'error') return provider.error || '查询失败';
+  if (provider.kind === 'local') return '本地运行';
+  return provider.note || '';
+}
+
+function balanceWindowChips(provider) {
+  const windows = orderedQuotaWindows(provider);
+  if (!windows.length) return null;
+  return h('div', { class: 'balance-chips' },
+    ...windows.map((window) => {
+      const level = window.status === 'rate-limited' || window.remainingPercent <= 0
+        ? 'bad'
+        : window.remainingPercent <= 10 ? 'warn' : '';
+      return h('span', { class: `balance-chip ${level}`, title: formatReset(window.resetsAt) || window.label },
+        h('span', {}, window.short),
+        h('b', {}, `${window.remainingPercent}%`),
+      );
+    }),
+  );
+}
+
+function balanceLinks(provider) {
+  const links = [];
+  if (provider.billingUrl) links.push(h('button', { class: 'link-btn', onclick: () => openExternalUrl(provider.billingUrl) }, '充值 / 套餐'));
+  if (provider.docsUrl) links.push(h('button', { class: 'link-btn', onclick: () => openExternalUrl(provider.docsUrl) }, '接口说明'));
+  return links.length ? h('div', { class: 'balance-actions' }, ...links) : null;
+}
+
+function balanceDetails(provider) {
   const detail = [];
-  if (provider.kind === 'balance') {
-    detail.push(h('div', { class: 'balance-amount' }, money(provider.currency, provider.balance)));
-    if (provider.items?.length) {
-      detail.push(h('div', { class: 'balance-items' },
-        ...provider.items.map((item) => h('div', { class: 'balance-item' },
-          h('span', {}, item.label),
-          h('b', {}, money(provider.currency, item.value)),
-        )),
-      ));
-    }
-  } else if (provider.kind === 'quota') {
+  if (provider.kind === 'balance' && provider.items?.length) {
+    detail.push(h('div', { class: 'balance-items' },
+      ...provider.items.map((item) => h('div', { class: 'balance-item' },
+        h('span', {}, item.label),
+        h('b', {}, money(provider.currency, item.value)),
+      )),
+    ));
+  }
+  if (provider.kind === 'quota') {
+    const planKeys = Object.keys(provider.plans || {});
+    const activePlan = planKeys.includes(state.goPlan) ? state.goPlan : planKeys[0] || '';
+    const planLimit = activePlan ? Number(provider.plans?.[activePlan]) || 0 : 0;
     if (planKeys.length) {
       const select = h('select', {
         class: 'quota-plan-select',
@@ -2826,37 +2937,52 @@ function balanceProviderNode(provider) {
       detail.push(h('div', { class: 'quota-plan' },
         h('span', {}, '套餐'),
         select,
-        planLimit
-          ? h('span', { class: 'muted small' },
-            `按 ${provider.model || '当前模型'}：月度上限 ${money('USD', planLimit)}`)
-          : null,
+        planLimit ? h('span', { class: 'muted small' }, `${provider.model || '当前模型'} · 月上限 ${money('USD', planLimit)}`) : null,
       ));
     }
-    detail.push(...(provider.windows || []).map((window) => quotaWindowNode(provider, window, planLimit)));
+    detail.push(...orderedQuotaWindows(provider).map((window) => quotaWindowNode(provider, window, planLimit)));
   }
   if (provider.note) detail.push(h('p', { class: 'muted small balance-note' }, provider.note));
   if (provider.error) detail.push(h('p', { class: 'error small balance-note' }, provider.error));
-  const links = [];
-  if (provider.billingUrl) {
-    links.push(h('button', { class: 'link-btn', onclick: () => openExternalUrl(provider.billingUrl) }, '去充值 / 管理套餐'));
-  }
-  if (provider.docsUrl) {
-    links.push(h('button', { class: 'link-btn', onclick: () => openExternalUrl(provider.docsUrl) }, '接口说明'));
-  }
-  return h('div', { class: 'balance-card' },
-    h('div', { class: 'balance-card-head' },
-      h('div', { class: 'balance-card-title' },
-        h('span', { class: `balance-card-dot ${tone}` }),
-        h('b', {}, provider.name),
-        h('span', { class: `chiptone ${tone}` }, balanceChipLabel(provider, tone)),
-        provider.keyHint ? h('span', { class: 'muted small' }, provider.keyHint) : null,
-        h('span', { class: 'muted small' },
-          `${provider.modelCount || 0} 个模型${provider.isDefault ? ' · 当前默认' : ''}`),
-      ),
-      provider.cached ? h('span', { class: 'muted small' }, '缓存') : null,
+  const links = balanceLinks(provider);
+  if (links) detail.push(links);
+  return detail;
+}
+
+function balanceTile(provider) {
+  const tone = balanceTone(provider);
+  const primary = balancePrimary(provider);
+  const secondary = balanceSecondary(provider);
+  const detail = balanceDetails(provider);
+  const detailNode = detail.length
+    ? h('div', { class: 'balance-tile-detail', hidden: true }, ...detail)
+    : null;
+  const more = detail.length
+    ? h('button', {
+      class: 'balance-tile-more',
+      type: 'button',
+      title: '展开详情',
+      onclick: (event) => {
+        event.stopPropagation();
+        if (detailNode) detailNode.hidden = !detailNode.hidden;
+      },
+    }, '⋯')
+    : null;
+  return h('div', { class: 'balance-tile' },
+    h('div', { class: 'balance-tile-head' },
+      h('span', { class: `balance-card-dot ${tone}` }),
+      h('b', {}, provider.name),
+      h('span', { class: `chiptone ${tone}` }, balanceChipLabel(provider, tone)),
+      provider.isDefault ? h('span', { class: 'muted small' }, '默认') : null,
+      more,
     ),
-    ...detail,
-    links.length ? h('div', { class: 'balance-actions' }, ...links) : null,
+    h('div', { class: 'balance-tile-value' },
+      h('b', {}, primary.value),
+      h('span', {}, primary.label),
+    ),
+    balanceWindowChips(provider),
+    secondary ? h('div', { class: 'balance-tile-sub' }, secondary) : null,
+    detailNode,
   );
 }
 
@@ -2874,36 +3000,38 @@ function openBalanceModal(force = false) {
       toast(lowNotify.checked ? '额度提醒已开启' : '额度提醒已关闭');
     },
   });
+  const list = providers.length
+    ? h('div', { class: 'balance-grid' }, ...providers.map(balanceTile))
+    : h('p', { class: 'muted' }, '还没有配置服务商。到「模型」里填 API Key 后，这里会显示余额或套餐额度。');
   const content = h('div', { class: 'balance-dialog' },
     h('div', { class: 'balance-dialog-head' },
       h('div', {},
         h('h2', {}, '服务商额度'),
         h('div', { id: 'balance-updated', class: 'muted small' },
-          state.balance.updatedAt ? `更新于 ${fmtTime(state.balance.updatedAt)} · 约 10 秒自动刷新` : '正在读取…'),
+          state.balance.updatedAt ? `更新于 ${fmtTime(state.balance.updatedAt)}` : '正在读取…'),
       ),
-      h('button', {
-        class: 'primary sm', type: 'button', disabled: state.balance.loading,
-        onclick: () => openBalanceModal(true),
-      }, state.balance.loading ? '读取中…' : '刷新'),
+      h('div', { class: 'balance-head-actions' },
+        h('button', {
+          id: 'balance-refresh',
+          class: 'primary sm', type: 'button', disabled: state.balance.loading,
+          onclick: () => openBalanceModal(true),
+        }, state.balance.loading ? '读取中…' : '刷新'),
+      ),
     ),
-    h('label', { class: 'row balance-alert-switch' },
+    h('label', {
+      class: 'row balance-alert-line',
+      title: '提醒会写进主会话；软件不在前台时再弹系统通知。',
+    },
       lowNotify,
-      h('div', {},
-        h('div', {}, '额度快用完时让助理提醒我'),
-        h('div', { class: 'muted small' }, '默认开启。提醒会写进主会话；软件不在前台时再弹系统通知。'),
-      ),
+      h('span', {}, '额度快用完时提醒'),
     ),
     state.balance.error ? h('p', { class: 'error small' }, state.balance.error) : null,
-    providers.length
-      ? h('div', { class: 'balance-list' }, ...providers.map(balanceProviderNode))
-      : h('p', { class: 'muted' }, '还没有配置服务商。到「模型」里填 API Key 后，这里会显示余额或套餐额度。'),
-    h('p', { class: 'muted small balance-footnote' },
-      '余额来自各服务商官方接口；OpenCode Go 的 5 小时 / 周 / 月是官方额度窗口，美元金额按当前所选套餐的月度上限换算。'),
+    list,
   );
   const previous = document.querySelector('.modal.balance-modal');
   const scrollTop = previous?.scrollTop || 0;
   openModal(content, {
-    className: 'balance-modal',
+    className: 'balance-modal balance-view-cards',
     onClose: () => { state.balanceModalOpen = false; },
   });
   // openModal 会先 closeModal，触发上一个弹窗的 onClose；所以这个标记要放在后面。
@@ -2968,7 +3096,7 @@ function pendingTasks() {
     .filter((task) => !task.archived && ['waiting', 'blocked'].includes(task.status))
     .sort((a, b) => {
       const rank = (task) => (task.status === 'waiting' ? 0 : 1);
-      return rank(a) - rank(b) || String(b.updatedAt || b.createdAt || '').localeCompare(String(a.updatedAt || a.createdAt || ''));
+      return rank(a) - rank(b) || String(b.lastMessageAt || b.updatedAt || b.createdAt || '').localeCompare(String(a.lastMessageAt || a.updatedAt || a.createdAt || ''));
     });
 }
 
@@ -3193,7 +3321,7 @@ async function openSessionPickerAsync() {
           h('span', { class: 'name' }, session.title || '未命名任务'),
           h('span', { class: 'last' }, session.lastLine || session.objective || '没有更多信息'),
         ),
-        h('span', { class: 'time' }, session.updatedAt || session.createdAt ? fmtTime(session.updatedAt || session.createdAt).split(' ').pop().slice(0, 5) : ''),
+        h('span', { class: 'time' }, session.lastMessageAt || session.updatedAt || session.createdAt ? fmtTime(session.lastMessageAt || session.updatedAt || session.createdAt).split(' ').pop().slice(0, 5) : ''),
         ));
       });
     }
@@ -4288,46 +4416,6 @@ function diagnoseCard() {
   return box;
 }
 
-/* --------------------------------- 手机 --------------------------------- */
-
-function phoneCard() {
-  const box = h('div', { class: 'card', style: 'display:grid;gap:10px' }, h('div', { class: 'muted small' }, '正在读取手机状态…'));
-  const render = async () => {
-    try {
-      const data = await api('/api/phone/status');
-      const adb = data.adb || {};
-      const phones = data.phones || [];
-      const onlinePhones = phones.filter((phone) => phone.online);
-      const transport = adb.connected
-        ? `USB 调试 · ${String(adb.model || '').split('\n').pop() || adb.serial || '已连接'}`
-        : onlinePhones.length
-          ? `手机 App · ${onlinePhones.map((phone) => phone.name).join('、')}`
-          : '未连接';
-      box.replaceChildren(
-        h('div', { class: 'row' },
-          h('span', { class: `dot ${adb.connected || onlinePhones.length ? 'ok' : 'off'}` }),
-          h('strong', {}, transport),
-          h('span', { class: 'spacer' }),
-          h('button', { class: 'ghost sm', onclick: render }, '重新检测'),
-        ),
-        h('div', { class: 'muted small' },
-          adb.connected
-            ? '当前走 ADB：不需要装 App，但读界面比无障碍慢；手机 App 配对后会走无障碍，通常快一个量级。'
-            : onlinePhones.length
-              ? '当前走手机 App 的无障碍通道，速度通常比 ADB 快。'
-              : '插 USB 并打开调试，或在手机上用 NutBot App 配对。'),
-        adb.connected && onlinePhones.length
-          ? h('div', { class: 'muted small' }, `同时检测到 App：${onlinePhones.map((phone) => phone.name).join('、')}；实际会优先走已配对通道。`)
-          : null,
-      );
-    } catch (err) {
-      box.replaceChildren(h('div', { class: 'muted small' }, `读取失败：${err.message}`));
-    }
-  };
-  void render();
-  return box;
-}
-
 /* -------------------------------- 审计 --------------------------------- */
 
 function auditCard() {
@@ -4374,16 +4462,19 @@ function usageCard() {
     try {
       const data = await api('/api/usage');
       const total = Number(data.input || 0) + Number(data.output || 0);
-      box.replaceChildren(
+      const hasUsage = total > 0 || Number(data.messages || 0) > 0;
+      const nodes = [
         h('div', { class: 'row' },
           h('div', {},
             h('div', { class: 'muted small' }, '本机累计 tokens'),
-            h('div', { style: 'font-size:18px;font-weight:650' }, total.toLocaleString('zh-CN')),
+            h('div', { style: 'font-size:18px;font-weight:650' }, hasUsage ? total.toLocaleString('zh-CN') : '—'),
           ),
           h('span', { class: 'spacer' }),
           h('button', { class: 'ghost sm', onclick: render }, '刷新'),
         ),
-        h('div', { class: 'muted small' }, `输入 ${Number(data.input || 0).toLocaleString('zh-CN')} · 输出 ${Number(data.output || 0).toLocaleString('zh-CN')} · ${data.messages || 0} 条带用量消息`),
+        hasUsage
+          ? h('div', { class: 'muted small' }, `输入 ${Number(data.input || 0).toLocaleString('zh-CN')} · 输出 ${Number(data.output || 0).toLocaleString('zh-CN')} · ${data.messages || 0} 条带用量消息`)
+          : h('div', { class: 'muted small' }, '当前供应商没有返回 token 用量，暂时无法统计；这不影响聊天。'),
         data.models?.length
           ? h('div', { class: 'muted small', style: 'display:grid;gap:3px' },
               ...data.models.map((item) => h('div', { class: 'row' },
@@ -4394,7 +4485,8 @@ function usageCard() {
             )
           : null,
         h('div', { class: 'muted small' }, '只统计 NutBot 保存的消息用量，不包含供应商后台的隐藏费用。'),
-      );
+      ];
+      box.replaceChildren(...nodes.filter(Boolean));
     } catch (err) {
       box.replaceChildren(h('div', { class: 'muted small' }, `读取失败：${err.message}`));
     }
@@ -4560,12 +4652,12 @@ async function installUpdate() {
   renderUpdateBadge();
 }
 
-function browseCardView(browse, onRefresh, onConnect) {
+function browseCardView(browse, onRefresh, onConnect, onRepair) {
   const connected = Boolean(browse.connected);
   const configured = Boolean(browse.configured);
   const browserName = browse.browser?.name || '';
   const statusText = connected
-    ? `已连接${browserName ? ` · ${browserName}` : ''}`
+    ? `已连接${browserName ? ` · ${browserName}` : ''}${browse.browser?.tabs ? ` · ${browse.browser.tabs} 个标签页` : ''}${browse.warning ? ` · ${browse.warning}` : ''}`
     : !browse.installed
       ? '还没有安装 Browse CLI'
       : !configured
@@ -4588,6 +4680,13 @@ function browseCardView(browse, onRefresh, onConnect) {
           onclick: (event) => onConnect?.(event.currentTarget),
         }, '接入 Browse')
         : null,
+      !connected && browse.error
+        ? h('button', {
+          class: 'ghost sm',
+          title: '尝试重启 relay 并重新配对，运行 browse install',
+          onclick: (event) => onRepair?.(event.currentTarget),
+        }, '修复连接')
+        : null,
       h('button', {
         class: 'ghost sm',
         title: '只重新检测这一块，不刷新整页',
@@ -4595,23 +4694,26 @@ function browseCardView(browse, onRefresh, onConnect) {
       }, '重新检测'),
     ),
     connected
-      ? h('div', { class: 'hint-box' },
-          `Agent 通过 OpenCode Browse 操作你日常登录的浏览器${browse.browser?.tabs ? `，当前 ${browse.browser.tabs} 个标签页` : ''}。它不内置 AI，只暴露浏览器操作；登录、2FA、支付会交还给你。`)
+      ? null
       : h('div', { class: 'hint-box', style: 'display:grid;gap:10px' },
           h('div', {}, !browse.installed
             ? '先安装 OpenCode Browse CLI，然后在 Chrome / Edge 里安装它的扩展。'
             : !configured
-              ? '已检测到 Browse CLI 和扩展。点「接入 Browse」后，助理就能通过 MCP 使用你日常浏览器的登录态。'
+              ? '已检测到 Browse CLI 和扩展。点「接入 Browse」后，助理就能通过 MCP 使用你日常浏览器的登录态。这一步只注册 MCP；扩展配对仍需在浏览器里完成。'
               : 'Browse 已接入，但浏览器扩展还没连上。打开扩展完成配对后再点「重新检测」。'),
-          !configured
+          browse.fix ? h('div', { class: 'muted small' }, `修复：${browse.fix}`) : null,
+          !connected
+            ? h('div', { class: 'muted small' }, '没有添加浏览器插件？打开下面的安装页，在 Chrome / Edge 里添加 browse 扩展。')
+            : null,
+          !connected
             ? h('div', { class: 'row', style: 'flex-wrap:wrap' },
                 h('a', {
-                  href: browse.installUrl || 'https://opencode.ai/zh/product/browse',
+                  href: browse.installUrl || 'https://opencode.ai/product/browse',
                   target: '_blank',
                   rel: 'noreferrer',
                   class: 'primary',
                   style: 'text-decoration:none',
-                }, '打开 Browse 安装页'),
+                }, '没有插件？去这里添加'),
                 h('a', {
                   href: browse.sourceUrl || 'https://github.com/anomalyco/browse',
                   target: '_blank',
@@ -4847,7 +4949,7 @@ const views = {
     const currentKey = quick?.default ? `${quick.default.provider}::${quick.default.model}` : '';
     const modelOptions = quick?.options?.length
       ? quick.options.map((item) => ({ value: `${item.provider}::${item.model}`, label: `${item.providerName} · ${item.name}` }))
-      : [{ value: '', label: '未配置模型（去「模型」页添加）' }];
+      : [{ value: '__models__', label: '未配置模型 → 打开模型页' }];
     const modelMenu = menuSelect({
       id: 'chat-model',
       align: 'right',
@@ -4857,6 +4959,10 @@ const views = {
       searchable: true,
       searchPlaceholder: '搜索模型或服务商…',
       onChange: async (value) => {
+        if (value === '__models__') {
+          navigate('models');
+          return;
+        }
         const [provider, model] = value.split('::');
         if (!provider || !model) return;
         try {
@@ -5125,7 +5231,7 @@ const views = {
 
       const device = menuSelect({
         value: config?.deviceId || '',
-        options: [{ value: '', label: '跟随大脑（默认）' }, ...devices.map((d) => ({ value: d.id, label: `${d.name}${d.self ? '（本机）' : ''}` }))],
+        options: [{ value: '', label: '跟随大脑（默认）' }, ...devices.map((d) => ({ value: d.id, label: `${deviceLabel(d, devices)}${d.self ? '（本机）' : ''}` }))],
       });
 
       const primaryEl = switchInput({ checked: config?.primary === true });
@@ -5770,8 +5876,28 @@ const views = {
     const onlyConfigured = localStorage.getItem('n0ts.modelConfiguredOnly') === '1';
     const providers = catalog.providers
       .filter((provider) => !onlyConfigured || provider.configured)
-      .sort((left, right) => Number(favorites.includes(right.id)) - Number(favorites.includes(left.id)));
+      .sort((left, right) => {
+        // 已配置的放最上面，默认供应商再优先，其次收藏，最后按名称排。
+        const configured = Number(Boolean(right.configured)) - Number(Boolean(left.configured));
+        if (configured) return configured;
+        const defaultProvider = data.default?.provider;
+        const isDefault = Number(right.id === defaultProvider) - Number(left.id === defaultProvider);
+        if (isDefault) return isDefault;
+        const favorite = Number(favorites.includes(right.id)) - Number(favorites.includes(left.id));
+        if (favorite) return favorite;
+        return String(left.name || left.id).localeCompare(String(right.name || right.id), 'zh-CN');
+      });
     const list = providers.slice(0, 60);
+    if (state.modelFocus) {
+      setTimeout(() => {
+        const input = $('#models-search');
+        if (input) {
+          input.focus();
+          input.setSelectionRange(input.value.length, input.value.length);
+        }
+        state.modelFocus = false;
+      }, 0);
+    }
     const toggleFavorite = (id) => {
       const index = favorites.indexOf(id);
       if (index >= 0) favorites.splice(index, 1);
@@ -5815,6 +5941,7 @@ const views = {
           value: state.modelQuery,
           oninput: (event) => {
             state.modelQuery = event.target.value;
+            state.modelFocus = true;
             search();
           },
         }),
@@ -5822,7 +5949,7 @@ const views = {
         h('button', {
           class: `ghost sm${onlyConfigured ? ' active' : ''}`,
           onclick: toggleConfigured,
-        }, onlyConfigured ? '只看已配置' : '显示全部'),
+        }, onlyConfigured ? '显示全部' : '只看已配置'),
       ),
       h(
         'div',
@@ -5942,16 +6069,41 @@ const views = {
             h('thead', {}, h('tr', {}, h('th', {}, '名称'), h('th', {}, '类型'), h('th', {}, '命令 / 地址'), h('th', {}, '状态'), h('th', {}, ''))),
             h('tbody', {}, mcp.servers.map((server) =>
               h('tr', {},
-                h('td', {}, server.name),
+                h('td', {},
+                  h('div', { class: 'row', style: 'gap:6px;flex-wrap:wrap' },
+                    h('b', {}, server.name),
+                    server.builtin ? h('span', { class: 'badge' }, '内置') : null,
+                  ),
+                  h('div', { class: 'muted small' },
+                    server.builtin
+                      ? '给 OpenCode 插件 / 真实浏览器操作用；不能删除，只能停用。'
+                      : server.description || ''),
+                ),
                 h('td', {}, server.transport),
                 h('td', { class: 'mono small' }, truncate(server.transport === 'stdio' ? `${server.command} ${(server.args || []).join(' ')}` : server.url, 70)),
-                h('td', {}, server.enabled ? h('span', { style: 'color:var(--green)' }, '启用') : h('span', { class: 'muted' }, '停用')),
-                h('td', {}, h('button', { class: 'sm danger', onclick: async () => {
+                h('td', {},
+                  server.enabled ? h('span', { style: 'color:var(--green)' }, '启用') : h('span', { class: 'muted' }, '停用'),
+                  h('span', { class: 'muted small' }, ` · ${server.connected ? `已连接${server.tools ? ` ${server.tools} 个工具` : ''}` : '未连接'}`),
+                ),
+                h('td', {}, h('div', { class: 'row', style: 'gap:6px;justify-content:flex-end' },
+                  h('button', {
+                    class: 'sm ghost',
+                    onclick: async () => {
+                      try {
+                        await api('/api/mcp', { method: 'PUT', body: { name: server.name, enabled: !server.enabled } });
+                        render({ silent: true });
+                      } catch (err) {
+                        toast(err.message, true);
+                      }
+                    },
+                  }, server.enabled ? '停用' : '启用'),
+                  server.builtin ? null : h('button', { class: 'sm danger', onclick: async () => {
                     const ok = await confirmDialog({ title: '删除 MCP', message: `删除 MCP 服务「${server.name}」？`, confirmText: '删除', danger: true });
                     if (!ok) return;
                     await api(`/api/mcp?name=${encodeURIComponent(server.name)}`, { method: 'DELETE' });
                     render({ silent: true });
-                  } }, '删除')),
+                  } }, '删除'),
+                )),
               ),
             )),
           )))
@@ -6012,7 +6164,7 @@ const views = {
         { value: '', label: '跟随大脑（默认）' },
         ...(deviceData.devices || []).map((device) => ({
           value: device.id,
-          label: `${device.name || device.id}${device.self ? '（本机）' : ''}`,
+          label: `${deviceLabel(device, deviceData.devices || [])}${device.self ? '（本机）' : ''}`,
         })),
       ],
     });
@@ -6401,17 +6553,6 @@ const views = {
       ]),
 
       only('connect', [
-      h('div', { class: 'section-title' }, h('h2', {}, '模型')),
-      h('div', { class: 'card', style: 'display:flex;align-items:center;gap:12px;flex-wrap:wrap' },
-        h('div', { style: 'flex:1;min-width:200px' },
-          h('div', { style: 'font-weight:600' }, '模型与供应商'),
-          h('div', { class: 'muted small' }, '配置 API Key、默认模型、收藏供应商。聊天输入框里也可以直接快切。'),
-        ),
-        h('button', { class: 'primary sm', onclick: () => navigate('models') }, '管理模型'),
-      ),
-      ]),
-
-      only('connect', [
       h('div', { class: 'section-title' }, h('h2', {}, '浏览器')),
       (() => {
         // 只换这一张卡片：不要因为检测浏览器把整页（包括正在填的表单）重渲染。
@@ -6440,6 +6581,19 @@ const views = {
             } catch (err) {
               button.disabled = false;
               button.textContent = '接入 Browse';
+              toast(err.message, true);
+            }
+          },
+          async (button) => {
+            button.disabled = true;
+            button.textContent = '修复中…';
+            try {
+              const next = await api('/api/browse/repair', { method: 'POST' });
+              button.closest('.card')?.replaceWith(makeCard(next));
+              toast(next.connected ? `已修复并连接${next.browser?.name ? `：${next.browser.name}` : ''}` : (next.output || '修复完成，仍在等待扩展连接'), !next.connected);
+            } catch (err) {
+              button.disabled = false;
+              button.textContent = '修复连接';
               toast(err.message, true);
             }
           },
@@ -6505,11 +6659,6 @@ const views = {
               },
             }, '重新检测'),
           ),
-          h('div', { class: 'hint-box' }, !enabled
-            ? '已关闭。代码/项目任务用内置执行器，内置已具备读写文件、搜索、精确改文件、执行命令和跑测试的能力。'
-            : status.installed
-              ? '可选增强。代码/项目类任务可以交给 OpenCode；消息、工具调用、待决策和验收仍保存在 NutBot。OpenCode 不可用时会自动改用内置执行器。'
-              : '可选，不装也能用。内置执行器已经带有读写文件、搜索、精确改文件、执行命令和跑测试的能力；装好 OpenCode 后可以让它接管代码任务。'),
           );
         };
         return makeCard(config.opencode || {});
@@ -6676,11 +6825,6 @@ const views = {
       only('backup', [
       h('div', { class: 'section-title' }, h('h2', {}, '诊断')),
       diagnoseCard(),
-      ]),
-
-      only('connect', [
-      h('div', { class: 'section-title' }, h('h2', {}, '手机连接')),
-      phoneCard(),
       ]),
 
       only('security', [
@@ -7010,8 +7154,7 @@ async function openProviderDialog(providerId) {
   }
 
   const conf = summary || {};
-  const key = h('input', {
-    type: 'password',
+  const key = secretInput({
     placeholder: conf.hasKey ? `已保存 ${conf.keyHint}，留空则不修改` : '粘贴 API Key',
   });
   const base = h('input', { value: provider.baseURL || provider.api || '' });
@@ -7049,7 +7192,7 @@ async function openProviderDialog(providerId) {
     try {
       const result = await api('/api/models/test', {
         method: 'POST',
-        body: { providerId, apiKey: key.value || undefined, model: selectedModel },
+        body: { providerId, apiKey: key.input.value || undefined, model: selectedModel },
       });
       status.textContent = `连接正常 · ${result.latencyMs}ms`;
       status.style.color = 'var(--green)';
@@ -7060,7 +7203,7 @@ async function openProviderDialog(providerId) {
   };
 
   const save = async () => {
-    if (!key.value.trim() && !conf.hasKey) return toast('请先填写 API Key', true);
+    if (!key.input.value.trim() && !conf.hasKey) return toast('请先填写 API Key', true);
     try {
       await api('/api/models', {
         method: 'PUT',
@@ -7070,7 +7213,7 @@ async function openProviderDialog(providerId) {
             name: provider.name,
             baseURL: base.value.trim(),
             custom: Boolean(provider.custom),
-            ...(key.value.trim() ? { apiKey: key.value.trim() } : {}),
+            ...(key.input.value.trim() ? { apiKey: key.input.value.trim() } : {}),
             ...(provider.custom && models.length ? { models } : {}),
           },
           makeDefault: { model: selectedModel },
@@ -7090,7 +7233,7 @@ async function openProviderDialog(providerId) {
       conf.configured ? h('span', { class: 'badge succeeded' }, '已配置') : null,
     ),
     h('div', { class: 'modal-body' },
-      h('div', { class: 'field' }, h('span', {}, 'API Key'), key),
+      h('div', { class: 'field' }, h('span', {}, 'API Key'), key.el),
       h('div', { class: 'field' }, h('span', {}, '接口地址'), base),
       h('div', { class: 'field' }, h('span', {}, '模型'), h('div', { class: 'model-picker' }, modelList)),
       h('div', { class: 'row' }, h('button', { class: 'sm', onclick: test }, '测试连接'), status),
@@ -7106,7 +7249,7 @@ async function openProviderDialog(providerId) {
 function openCustomProvider() {
   const name = h('input', { placeholder: '比如：公司网关 / 本地 Ollama' });
   const base = h('input', { placeholder: 'https://api.example.com/v1' });
-  const key = h('input', { type: 'password', placeholder: 'API Key（本地服务可留空）' });
+  const key = secretInput({ placeholder: 'API Key（本地服务可留空）' });
   const modelId = h('input', { placeholder: '模型 ID，例如 llama3.1' });
   const kind = menuSelect({
     value: 'openai',
@@ -7131,7 +7274,7 @@ function openCustomProvider() {
             baseURL: base.value.trim(),
             kind: kind.value,
             custom: true,
-            ...(key.value.trim() ? { apiKey: key.value.trim() } : {}),
+            ...(key.input.value.trim() ? { apiKey: key.input.value.trim() } : {}),
             models: [{ id: modelId.value.trim(), name: modelId.value.trim() }],
           },
           makeDefault: { model: modelId.value.trim() },
@@ -7150,7 +7293,7 @@ function openCustomProvider() {
     h('div', { class: 'modal-body' },
       h('div', { class: 'field' }, h('span', {}, '名称'), name),
       h('div', { class: 'field' }, h('span', {}, '接口地址'), base),
-      h('div', { class: 'field' }, h('span', {}, 'API Key'), key),
+      h('div', { class: 'field' }, h('span', {}, 'API Key'), key.el),
       h('div', { class: 'field' }, h('span', {}, '模型 ID'), modelId),
       h('div', { class: 'field' }, h('span', {}, '协议'), kind.el),
       h('div', { class: 'hint-box' }, 'OpenAI 兼容：地址填到 /v1 或根路径均可，程序会自动尝试 /chat/completions。本地 Ollama 用 http://127.0.0.1:11434/v1。'),
@@ -7619,7 +7762,7 @@ const WIZARD_STEPS = {
   create: [
     ['name', '先给它起个名字', '以后它会用这个名字介绍自己。'],
     ['nickname', '它该怎么称呼你？', '这个昵称会随 Harness 同步到所有设备。'],
-    ['join-password', '设置局域网加入密码', '作为主机必须设置密码；其它设备在同一局域网搜到后，输入这个密码加入。'],
+    ['join-password', '设置局域网加入密码', '只在本机使用可以留空；要让其它设备加入时再设置密码。'],
     ['persona', '你希望它是什么性格？', '之后可以随时在设置里修改。'],
     ['model', '接入一个模型', '选供应商、填 API Key；也可以先跳过。'],
     ['confirm', '准备就绪', '确认一下，马上开始。'],
@@ -7720,10 +7863,10 @@ function wizardBody(id) {
   }
 
   if (id === 'join-password') {
-    const input = h('input', { type: 'password', value: wizard.data.joinPassword, placeholder: '设置这台主机的加入密码', oninput: (event) => { wizard.data.joinPassword = event.target.value; } });
+    const input = h('input', { type: 'password', value: wizard.data.joinPassword, placeholder: '可以留空，之后在连接页设置', oninput: (event) => { wizard.data.joinPassword = event.target.value; } });
     return [
-      h('div', { class: 'field' }, h('span', {}, '局域网加入密码'), input),
-      h('div', { class: 'hint-box' }, '只有设置了密码的主机才会在同一局域网显示出来；其它设备输入这个密码加入。'),
+      h('div', { class: 'field' }, h('span', {}, '局域网加入密码（可选）'), input),
+      h('div', { class: 'hint-box' }, '只在本机使用可以留空；要让其它设备加入时，再到「连接 → 设置加入密码」设置。'),
     ];
   }
 
@@ -7862,7 +8005,7 @@ function modelStep() {
     parts.push(h('div', { class: 'field' }, h('span', {}, '模型'), select));
   }
 
-  const key = h('input', { type: 'password', value: wizard.data.model.apiKey || '', placeholder: '粘贴 API Key', oninput: (event) => { wizard.data.model.apiKey = event.target.value; } });
+  const key = secretInput({ value: wizard.data.model.apiKey || '', placeholder: '粘贴 API Key', oninput: (event) => { wizard.data.model.apiKey = event.target.value; } });
   const status = h('span', { class: 'muted small' }, '');
   const test = h('button', {
     class: 'sm',
@@ -7886,7 +8029,7 @@ function modelStep() {
   }, '测试连接');
 
   parts.push(
-    h('div', { class: 'field' }, h('span', {}, 'API Key'), key),
+    h('div', { class: 'field' }, h('span', {}, 'API Key'), key.el),
     h('div', { class: 'row' }, test, status,
       h('span', { class: 'spacer' }),
       h('button', { class: 'ghost sm', onclick: () => {
@@ -8025,7 +8168,6 @@ async function verifyWizardPassword() {
 
 function validateWizardStep(id) {
   if (id === 'name' && !wizard.data.name.trim()) return '给助手起个名字';
-  if (id === 'join-password' && !wizard.data.joinPassword.trim()) return '作为主机需要设置加入密码';
   if (id === 'discover' && !wizard.data.join.endpoint.trim()) return '选择附近的设备，或填写地址';
   if (id === 'password' && !wizard.data.join.passwordless && !wizard.data.join.password) return '填写加入密码';
   if (id === 'model' && wizard.data.model.apiKey && !wizard.data.model.model) return '选择一个模型，或清空 Key 跳过';
@@ -8168,4 +8310,72 @@ window.addEventListener('message', (event) => {
   }
 });
 
+function setupBuiltinBrowser() {
+  const panel = $('#builtin-browser');
+  if (!panel) return;
+  const body = $('#bb-body');
+  const address = $('#bb-address');
+  const bridge = window.n0tsDesktop?.builtinBrowser;
+  const toggle = $('#builtin-browser-toggle');
+  const setMeta = (payload = {}) => {
+    if (payload.url && document.activeElement !== address) address.value = payload.url;
+    panel.dataset.loading = payload.loading ? '1' : '';
+  };
+  const sendBounds = () => {
+    if (!bridge || panel.classList.contains('hidden')) return;
+    const rect = body.getBoundingClientRect();
+    if (rect.width < 20 || rect.height < 20) return;
+    bridge.show({
+      x: Math.round(rect.x),
+      y: Math.round(rect.y),
+      width: Math.round(rect.width),
+      height: Math.round(rect.height),
+    });
+  };
+  const show = (payload = {}) => {
+    panel.classList.remove('hidden');
+    setMeta(payload);
+    requestAnimationFrame(sendBounds);
+  };
+  const hide = () => {
+    panel.classList.add('hidden');
+    bridge?.hide();
+  };
+  const normalizeUrl = (value) => {
+    const text = String(value || '').trim();
+    if (!text) return '';
+    if (/^(https?:|about:blank)/i.test(text)) return text;
+    return `https://${text}`;
+  };
+  bridge?.onEvent?.((payload = {}) => {
+    if (payload.type === 'open') show(payload);
+    else if (payload.type === 'close') panel.classList.add('hidden');
+    else if (payload.type === 'updated' || payload.type === 'loading') setMeta(payload);
+    else if (payload.type === 'error') toast(payload.error || '内置浏览器加载失败', true);
+  });
+  $('#bb-close')?.addEventListener('click', hide);
+  $('#bb-back')?.addEventListener('click', () => bridge?.action('back'));
+  $('#bb-forward')?.addEventListener('click', () => bridge?.action('forward'));
+  $('#bb-reload')?.addEventListener('click', () => bridge?.action('reload'));
+  address?.addEventListener('keydown', (event) => {
+    if (event.key !== 'Enter') return;
+    const url = normalizeUrl(address.value);
+    if (url) bridge?.action('navigate', { url });
+  });
+  toggle?.addEventListener('click', async () => {
+    if (!bridge) {
+      toast('内置浏览器只在桌面版可用', true);
+      return;
+    }
+    if (!panel.classList.contains('hidden')) {
+      hide();
+      return;
+    }
+    await bridge.action('navigate', { url: 'https://example.com' }).catch((err) => toast(err.message, true));
+  });
+  window.addEventListener('resize', sendBounds);
+  document.addEventListener('scroll', sendBounds, true);
+}
+
+setupBuiltinBrowser();
 boot();

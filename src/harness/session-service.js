@@ -15,6 +15,7 @@ import { join } from 'node:path';
 import {
   MAIN_SESSION,
   acceptanceItems,
+  normalizeAcceptanceItem,
   appendSessionEvent,
   bumpRound,
   consumeSessionEvents,
@@ -1228,10 +1229,12 @@ export class SessionService {
     if (['accept', 'approve', 'done', 'pass'].includes(action)) {
       const items = acceptanceItems(task.acceptance);
       if (items.length) {
-        const byItem = new Map(effectiveChecks.map((check) => [String(check?.item || ''), check]));
-        const missing = items.filter((item) => {
-          const hit = byItem.get(item);
-          return !hit?.ok;
+        const byItem = new Map(effectiveChecks.map((check) => [normalizeAcceptanceItem(check?.item), check]));
+        const missing = items.filter((item, index) => {
+          const hit = byItem.get(normalizeAcceptanceItem(item))
+            || (effectiveChecks.length === items.length ? effectiveChecks[index] : null);
+          // 条件型/无法验证的条目允许显式标记 skipped，而不是逼模型伪造 ok。
+          return !(hit && (hit.ok === true || hit.skipped === true || hit.ok === 'na'));
         });
         if (missing.length) {
           throw new N0tsError(`还有 ${missing.length} 条验收项没有通过：${missing.slice(0, 4).join('；')}`, {
@@ -1427,7 +1430,7 @@ function buildTaskPrompt(session) {
       ? '- 如果任务里有互相独立、可并行的子问题，用 spawn_subagent 一次开多个子 Agent；它们只回摘要。开完用 wait_subagents 收结果，用 review_subagent 验收，再汇总。不要为简单的一步操作开子 Agent。'
       : '',
     '需要用户拍板时调用 report_progress(type=needs_decision)：summary 写问题，detail 写背景，options 给 2-4 个具体选项（label + detail），然后停下。',
-    '完成后调用 finish_task（status=done）提交验收；checks 必须逐条覆盖验收清单，ok 表示是否通过，evidence 写具体命令/输出/文件路径。',
+    '完成后调用 finish_task（status=done）提交验收；checks 必须逐条覆盖验收清单，ok 表示是否通过，evidence 写具体命令/输出/文件路径；条件型/确实不适用的条目写 skipped=true，不要伪造。',
     '做不下去调用 finish_task（status=blocked）说明卡在哪。',
   ]
     .filter(Boolean)

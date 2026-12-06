@@ -53,12 +53,10 @@ const RUN_TIMEOUT_MS = 60 * 60 * 1000;
 /** 单个工具的执行上限；没有列出的工具用默认值。参考 DSH 的 tool-call-timeout-policy。 */
 const TOOL_TIMEOUTS = {
   run: 120_000,
-  browser_navigate: 45_000,
-  browser_snapshot: 45_000,
-  browser_click: 45_000,
-  browser_fill: 45_000,
-  browser_screenshot: 45_000,
+  browser: 90_000,
   copy_file: 120_000,
+  mcp_browse_execute: 90_000,
+  mcp_browse_navigate: 90_000,
   read_file: 30_000,
   write_file: 30_000,
   edit_file: 30_000,
@@ -146,7 +144,7 @@ const MAX_OUTPUT_TOKENS = 8192;
 /** 这些工具只读，可以并行执行；写操作保持串行，避免互相踩。 */
 const READ_ONLY_TOOLS = new Set([
   'list_devices', 'list_dir', 'read_file', 'grep', 'glob', 'memory_search',
-  'browser_snapshot', 'browser_screenshot', 'phone_status', 'phone_tree',
+  'phone_status', 'phone_tree',
   'phone_screenshot', 'phone_current', 'screenshot_computer', 'list_tasks', 'read_task',
 ]);
 const PROFILE_LABELS = {
@@ -921,7 +919,7 @@ export class ChatService {
             '只改和任务相关的代码，保持项目现有风格和结构；不要顺手重构、删无关文件或改无关配置。',
             '需要事实时先读代码/文档/命令输出；拿不准的接口不要猜。命令失败时先读错误再换写法，不要直接放弃。',
             '不要跑一两步就停下等指示；持续做到目标完成，或者确实需要用户决定时才用 report_progress(type=needs_decision) 停下。',
-            '完成时用 finish_task 提交验收；checks 逐条对应验收标准，evidence 写具体证据（命令、输出摘要、文件路径、测试结果），不要只写“已完成”。',
+            '完成时用 finish_task 提交验收；checks 逐条对应验收标准，evidence 写具体证据（命令、输出摘要、文件路径、测试结果），不要只写“已完成”；条件型/确实不适用的条目写 skipped=true。',
             'finish_task 的 note 只写结果、关键证据和剩余风险，不要写流水账。',
           ].join('\n'),
       process.platform === 'android'
@@ -940,8 +938,8 @@ export class ChatService {
       process.platform === 'android'
         ? ''
         : browseReady
-          ? '浏览器操作用 mcp_browse_execute（OpenCode Browse）：它在你日常登录的浏览器里执行 Playwright JS，可以在一条脚本里完成 page.goto / snapshot / ref 点击 / 填写。登录、2FA、支付确认要用 handoff() 交还用户，绝不代付；不要再用 Kimi 的 browser_*。'
-          : '浏览器操作优先用 browser_* 工具（Kimi 浏览器扩展）；如果返回未连接，提示用户到设置页安装/连接扩展，不要改用 run 启动浏览器代替。',
+          ? '浏览器优先用 browser 工具：mode=builtin 操作桌面内置浏览器（会弹出实时小窗），mode=real 操作 OpenCode Browse 的真实浏览器（复用登录态）。动作类会审批；登录、2FA、支付确认要交还用户，绝不代付。工具返回未连接/超时时，提示用户到设置页修复；如果没有添加浏览器插件，让他打开 https://opencode.ai/product/browse 添加，不要用 run 启动浏览器代替。'
+          : '浏览器优先用 browser 工具：mode=builtin 操作桌面内置浏览器（会弹出实时小窗）；mode=real 需要用户先在「设置 → 连接与引擎」接入 OpenCode Browse。没有添加浏览器插件时，让他打开 https://opencode.ai/product/browse 添加。不要用 run 启动浏览器代替。',
       '需要操作安卓手机时用 phone_* 工具：先 phone_status 看在线设备，手机已作为集群设备在线就直接用（phone_tree 看界面、phone_screenshot 看不清时截图），不要再提配对码；只有 phone_status 的 online 为 false 时才让用户检查手机 App 是否打开、是否和电脑在同一网络。',
       '手机界面读不到文字（phone_tree 返回很少节点或带 suggestion）时，改用 phone_screenshot：截图会作为图片给你看，再按坐标点击。只是自己观察界面时传 share=false；用户明确要图时才让它发到聊天，避免刷屏。',
       '手机上遇到登录墙、验证码、支付确认，必须停下来让用户自己处理，绝不代替用户登录或付款。',
@@ -1001,13 +999,6 @@ export class ChatService {
     const tools = process.platform === 'android'
       ? filterAndroidTools({ ...this.tools, ...mcpTools, ...remoteMcpTools }, { task: this.sessionId !== 'main' })
       : { ...this.tools, ...mcpTools, ...remoteMcpTools };
-    // 接入了 OpenCode Browse 就不再把旧的 Kimi browser_* 暴露给模型。
-    if (tools.mcp_browse_execute) {
-      for (const name of [
-        'browser_navigate', 'browser_snapshot', 'browser_click',
-        'browser_fill', 'browser_screenshot', 'browser_close',
-      ]) delete tools[name];
-    }
     // 只把当前角色该用的工具交给模型：任务不能再开任务/验收，主会话也不提交验收。
     // 工具对象本身保留守卫，程序化调用仍会得到明确错误。
     if (this.sessionId === 'main') {
@@ -1027,8 +1018,7 @@ export class ChatService {
     // 计划模式只允许探索：别让“先出计划”变成偷偷改文件/开任务执行。
     if (this.sessionId === 'main' && this.core.state.get('chat/planMode', false)) {
       for (const name of [
-        'write_file', 'edit_file', 'copy_file', 'run', 'spawn_task',
-        'browser_navigate', 'browser_click', 'browser_fill',
+        'write_file', 'edit_file', 'copy_file', 'run', 'spawn_task', 'browser',
         'phone_tap', 'phone_type', 'phone_swipe', 'phone_key', 'phone_open_app',
         'send_photo', 'screenshot_computer', 'manage_schedule', 'manage_mcp',
       ]) delete tools[name];
@@ -1198,7 +1188,7 @@ export class ChatService {
           try {
             if (argsError) throw new N0tsError(argsError, { code: 'tool_bad_args', status: 400 });
             if (!tool) throw new N0tsError(`不认识这个工具：${call.name}`, { code: 'tool_unknown' });
-            const needsApproval = typeof tool.approval === 'function' ? Boolean(tool.approval()) : Boolean(tool.approval);
+            const needsApproval = typeof tool.approval === 'function' ? Boolean(tool.approval(args)) : Boolean(tool.approval);
             if (needsApproval) {
               const globalAutoApprove = this.core.state?.get?.('config/autoApprove', false) === true;
               if (this.autoApprove || this.runAutoApprove || globalAutoApprove || this.sessionAllowed.has(call.name)) {

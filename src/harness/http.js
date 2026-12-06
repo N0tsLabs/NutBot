@@ -2,16 +2,25 @@
  * 手写 HTTP 工具：不引框架，是为了让「安装包」真的只有 Electron + Node 两个前提。
  * 路由、鉴权、SSE、静态文件都在这一层收口。
  */
+import { gzipSync } from 'node:zlib';
 import { toHttpError } from '../core/errors.js';
 
 const JSON_LIMIT = 8 * 1024 * 1024;
 
+function acceptsGzip(res) {
+  return /\bgzip\b/i.test(String(res?.req?.headers?.['accept-encoding'] || ''));
+}
+
 export function sendJson(res, status, body, headers = {}) {
-  const payload = JSON.stringify(body);
+  const raw = Buffer.from(JSON.stringify(body));
+  // 模型目录这类 JSON 很大；本地回环也值得压，手机/远程更明显。
+  const gzip = acceptsGzip(res) && raw.length > 1024;
+  const payload = gzip ? gzipSync(raw) : raw;
   res.writeHead(status, {
     'content-type': 'application/json; charset=utf-8',
-    'content-length': Buffer.byteLength(payload),
+    'content-length': payload.length,
     'cache-control': 'no-store',
+    ...(gzip ? { 'content-encoding': 'gzip', vary: 'Accept-Encoding' } : {}),
     ...headers,
   });
   res.end(payload);

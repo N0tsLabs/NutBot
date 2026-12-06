@@ -5,7 +5,7 @@
  * （见 core-service.cjs）。这样内核长跑、界面可随时关闭重开，互不拖累
  * —— 也避免 Chromium 主线程和同步/任务执行抢事件循环。
  */
-const { app, BrowserWindow, Menu, Notification, Tray, dialog, ipcMain, nativeImage, shell, utilityProcess } = require('electron');
+const { app, BrowserWindow, Menu, Notification, Tray, dialog, ipcMain, nativeImage, screen, shell, utilityProcess, WebContentsView } = require('electron');
 const { cpSync, existsSync, mkdirSync, rmSync, writeFileSync } = require('node:fs');
 const { execFileSync } = require('node:child_process');
 const { dirname, join, resolve } = require('node:path');
@@ -122,6 +122,12 @@ try {
 
 let mainWindow = null;
 let tray = null;
+/** @type {BrowserWindow | null} 自定义托盘面板 */
+let trayWindow = null;
+/** @type {WebContentsView | null} 内置浏览器；只在桌面版存在。 */
+let builtinView = null;
+let builtinBounds = null;
+let builtinAttached = false;
 let coreProcess = null;
 let coreInfo = null;
 /** @type {any} */
@@ -215,8 +221,8 @@ async function bootstrap() {
 
   coreInfo = await startCore(home);
   createWindow();
-  createTray();
   wireIpc();
+  createTray();
   updater = createUpdater({
     send: (state) => {
       if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('update-status', state);
@@ -249,6 +255,10 @@ function startCore(home) {
     timer.unref?.();
 
     coreProcess.on('message', (message) => {
+      if (message?.type === 'builtin-browser') {
+        void handleBuiltinBrowserMessage(message);
+        return;
+      }
       if (message?.type === 'ready') {
         clearTimeout(timer);
         resolve(message);
@@ -361,6 +371,242 @@ function createWindow() {
   if (isDev) mainWindow.webContents.openDevTools({ mode: 'detach' });
 }
 
+/* --------------------------- 内置浏览器（桌面版） --------------------------- */
+
+function builtinSend(type, payload = {}) {
+  try {
+    mainWindow?.webContents.send('n0ts:builtin-browser', { type, ...payload });
+  } catch {
+    /* 窗口可能正在关闭 */
+  }
+}
+
+function clampBuiltinBounds(bounds) {
+  if (!mainWindow) return null;
+  const [width, height] = mainWindow.getContentSize();
+  const preferred = bounds || builtinBounds || {
+    x: width - 492,
+    y: height - 420,
+    width: 480,
+    height: 380,
+  };
+  const w = Math.max(240, Math.min(Number(preferred.width) || 480, Math.max(240, width - 24)));
+  const h = Math.max(180, Math.min(Number(preferred.height) || 380, Math.max(180, height - 24)));
+  const x = Math.max(0, Math.min(Number(preferred.x) || 0, Math.max(0, width - w)));
+  const y = Math.max(0, Math.min(Number(preferred.y) || 0, Math.max(0, height - h)));
+  return { x: Math.round(x), y: Math.round(y), width: Math.round(w), height: Math.round(h) };
+}
+
+function ensureBuiltinView() {
+  if (!mainWindow) return null;
+  if (builtinView && !builtinView.webContents.isDestroyed()) return builtinView;
+  builtinView = new WebContentsView({
+    webPreferences: {
+      // 和主 UI 隔离：内置浏览器默认没有用户的 Cookie，避免把登录态暴露给任意网页。
+      partition: 'persist:n0ts-builtin-browser',
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  });
+  builtinView.setBackgroundColor('#ffffff');
+  const wc = builtinView.webContents;
+  wc.setWindowOpenHandler(({ url }) => {
+    if (/^https?:/i.test(url)) wc.loadURL(url).catch(() => {});
+    return { action: 'deny' };
+  });
+  wc.on('page-title-updated', () => builtinSend('updated', { title: wc.getTitle(), url: wc.getURL() }));
+  wc.on('did-navigate', (_event, url) => builtinSend('updated', { title: wc.getTitle(), url }));
+  wc.on('did-start-loading', () => builtinSend('loading', { loading: true }));
+  wc.on('did-stop-loading', () => builtinSend('loading', { loading: false, title: wc.getTitle(), url: wc.getURL() }));
+  wc.on('did-fail-load', (_event, code, description, validatedURL) => {
+    if (code !== -3) builtinSend('error', { error: `${description || '加载失败'} (${code})`, url: validatedURL });
+  });
+  if (!builtinAttached) {
+    mainWindow.contentView.addChildView(builtinView);
+    builtinAttached = true;
+  }
+  builtinView.setVisible(false);
+  return builtinView;
+}
+
+function builtinStatus() {
+  const view = builtinView;
+  if (!view || view.webContents.isDestroyed()) {
+    return { ok: true, available: true, visible: false, url: '', title: '', canGoBack: false, canGoForward: false };
+  }
+  const wc = view.webContents;
+  const history = wc.navigationHistory;
+  return {
+    ok: true,
+    available: true,
+    visible: Boolean(view.getVisible?.()),
+    url: wc.getURL(),
+    title: wc.getTitle(),
+    loading: wc.isLoading(),
+    canGoBack: Boolean(history?.canGoBack?.() ?? wc.canGoBack?.()),
+    canGoForward: Boolean(history?.canGoForward?.() ?? wc.canGoForward?.()),
+  };
+}
+
+function showBuiltinView(bounds, notify = true) {
+  if (!mainWindow) return builtinStatus();
+  const view = ensureBuiltinView();
+  if (!view) return builtinStatus();
+  builtinBounds = clampBuiltinBounds(bounds);
+  view.setBounds(builtinBounds);
+  view.setVisible(true);
+  // 渲染层回报 bounds 时不要再发 open，否则会形成 open → sendBounds → open 的循环。
+  if (notify) builtinSend('open', { ...builtinStatus(), bounds: builtinBounds });
+  return builtinStatus();
+}
+
+function hideBuiltinView() {
+  try {
+    builtinView?.setVisible(false);
+  } catch {
+    /* ignore */
+  }
+  builtinSend('close', {});
+  return builtinStatus();
+}
+
+function destroyBuiltinView() {
+  try {
+    builtinView?.setVisible(false);
+    if (builtinView && builtinAttached) mainWindow?.contentView.removeChildView(builtinView);
+    builtinView?.webContents.close();
+  } catch {
+    /* ignore */
+  }
+  builtinView = null;
+  builtinAttached = false;
+  builtinBounds = null;
+}
+
+const BUILTIN_SNAPSHOT_SCRIPT = `(() => {
+  const nodes = [...document.querySelectorAll('a,button,input,textarea,select,[role="button"],[contenteditable="true"]')].slice(0, 120);
+  nodes.forEach((el, index) => el.setAttribute('data-n0ts-ref', 'e' + (index + 1)));
+  return {
+    title: document.title,
+    url: location.href,
+    text: (document.body?.innerText || '').slice(0, 6000),
+    elements: nodes.slice(0, 80).map((el, index) => ({
+      ref: 'e' + (index + 1),
+      tag: el.tagName.toLowerCase(),
+      text: String(el.innerText || el.value || el.getAttribute('aria-label') || el.getAttribute('placeholder') || '').trim().slice(0, 120),
+      type: el.getAttribute('type') || '',
+      href: el.href || '',
+    })),
+  };
+})()`;
+
+async function builtinAction(action, args = {}) {
+  const view = ensureBuiltinView();
+  if (!view) throw new Error('内置浏览器只能在桌面版使用');
+  const wc = view.webContents;
+  const act = String(action || '').toLowerCase();
+
+  if (act === 'status') return builtinStatus();
+  if (act === 'close' || act === 'hide') return hideBuiltinView();
+
+  showBuiltinView(args?.bounds);
+
+  if (act === 'navigate') {
+    const url = String(args?.url || '').trim();
+    if (!/^(https?:|about:blank)/i.test(url)) throw new Error('只支持 http/https 网址');
+    await Promise.race([
+      wc.loadURL(url),
+      new Promise((_, reject) => setTimeout(() => reject(new Error('页面加载超时')), 30_000)),
+    ]);
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    return builtinStatus();
+  }
+  if (act === 'snapshot') {
+    return await wc.executeJavaScript(BUILTIN_SNAPSHOT_SCRIPT, true);
+  }
+  if (act === 'screenshot') {
+    // WebContentsView 在窗口被遮挡/未合成时 capturePage 会报 display surface 不可用；
+    // CDP 的 Page.captureScreenshot 更稳定。
+    let data = '';
+    try {
+      if (!wc.debugger.isAttached()) wc.debugger.attach('1.3');
+      const shot = await wc.debugger.sendCommand('Page.captureScreenshot', { format: 'png' });
+      data = String(shot?.data || '');
+    } catch {
+      const image = await wc.capturePage();
+      data = image.toPNG().toString('base64');
+    }
+    return {
+      ...builtinStatus(),
+      dataUrl: data ? `data:image/png;base64,${data}` : '',
+    };
+  }
+  if (act === 'back') {
+    const history = wc.navigationHistory;
+    if (history?.canGoBack?.() ?? wc.canGoBack?.()) {
+      if (history?.goBack) history.goBack(); else wc.goBack();
+      await new Promise((resolve) => setTimeout(resolve, 400));
+    }
+    return builtinStatus();
+  }
+  if (act === 'forward') {
+    const history = wc.navigationHistory;
+    if (history?.canGoForward?.() ?? wc.canGoForward?.()) {
+      if (history?.goForward) history.goForward(); else wc.goForward();
+      await new Promise((resolve) => setTimeout(resolve, 400));
+    }
+    return builtinStatus();
+  }
+  if (act === 'reload') {
+    wc.reload();
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    return builtinStatus();
+  }
+  if (act === 'click' || act === 'fill') {
+    const ref = String(args?.ref || '').replace(/["\\]/g, '');
+    const selector = ref ? `[data-n0ts-ref="${ref}"]` : String(args?.selector || '');
+    if (!selector) throw new Error('click/fill 需要 ref 或 selector');
+    const value = String(args?.value ?? '');
+    const result = await wc.executeJavaScript(`(() => {
+      const el = document.querySelector(${JSON.stringify(selector)});
+      if (!el) return { ok: false, error: '找不到元素' };
+      el.scrollIntoView({ block: 'center', inline: 'center' });
+      ${act === 'click'
+        ? `el.click(); return { ok: true, tag: el.tagName.toLowerCase(), text: String(el.innerText || el.value || '').slice(0, 120) };`
+        : `const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+      if (setter && el instanceof HTMLInputElement) setter.call(el, ${JSON.stringify(value)});
+      else if (setter && el instanceof HTMLTextAreaElement) setter.call(el, ${JSON.stringify(value)});
+      else if (el.isContentEditable) el.textContent = ${JSON.stringify(value)};
+      else el.value = ${JSON.stringify(value)};
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+      el.dispatchEvent(new Event('change', { bubbles: true }));
+      return { ok: true, tag: el.tagName.toLowerCase(), value: String(el.value ?? el.textContent ?? '').slice(0, 120) };`}
+    })()`, true);
+    return { ...result, ...builtinStatus() };
+  }
+  throw new Error(`不支持的浏览器动作：${action}`);
+}
+
+async function handleBuiltinBrowserMessage(message) {
+  try {
+    const result = await builtinAction(message.action, message.args || {});
+    coreProcess?.postMessage({ type: 'builtin-browser-result', id: message.id, ok: true, result });
+  } catch (error) {
+    coreProcess?.postMessage({ type: 'builtin-browser-result', id: message.id, ok: false, error: error?.message || String(error) });
+  }
+}
+
+ipcMain.handle('n0ts:builtin-browser:show', (_event, bounds) => showBuiltinView(bounds, false));
+ipcMain.handle('n0ts:builtin-browser:hide', () => hideBuiltinView());
+ipcMain.handle('n0ts:builtin-browser:status', () => builtinStatus());
+ipcMain.handle('n0ts:builtin-browser:action', async (_event, action, args) => builtinAction(action, args));
+ipcMain.handle('n0ts:builtin-browser:close', () => {
+  destroyBuiltinView();
+  builtinSend('close', {});
+  return { ok: true };
+});
+
 /** 状态栏（托盘）用的轻量数据缓存：不阻塞菜单，后台刷新。 */
 const trayData = { sessions: [], balance: null, config: null, at: 0, balanceAt: 0, balanceLoading: false };
 let trayBalanceTimer = null;
@@ -428,8 +674,13 @@ function trayBalanceLabel(provider) {
     return `${provider.name} · ${symbol}${Number.isFinite(value) ? value.toFixed(2) : '—'}`;
   }
   if (provider.kind === 'quota') {
-    const monthly = (provider.windows || []).find((window) => window.id === 'monthly');
-    return `${provider.name} · 月剩 ${monthly ? monthly.remainingPercent : '—'}%`;
+    const order = ['rolling', 'weekly', 'monthly'];
+    const window = order
+      .map((id) => (provider.windows || []).find((item) => item.id === id))
+      .find(Boolean) || (provider.windows || [])[0];
+    return window
+      ? `${provider.name} · ${window.label || window.id} ${window.remainingPercent}%`
+      : `${provider.name} · 查看后台`;
   }
   if (provider.status === 'error') return `${provider.name} · 查询失败`;
   return `${provider.name} · 查看后台`;
@@ -479,6 +730,84 @@ async function toggleTrayNotify(item) {
   } catch (err) {
     showNotification({ title: '通知设置保存失败', body: String(err?.message || err), tag: 'notify-toggle-error' });
   }
+}
+
+/** 托盘面板要用的轻量数据。 */
+function trayStatePayload() {
+  return {
+    name: '坚果助手',
+    deviceName: coreInfo?.deviceName || '',
+    sessions: (trayData.sessions || []).map((session) => ({
+      id: session.id,
+      title: session.title,
+      status: session.status,
+    })),
+    config: trayData.config?.ui || {},
+    balance: (trayData.balance?.providers || []).map((provider) => ({
+      id: provider.id,
+      name: provider.name,
+      kind: provider.kind,
+      status: provider.status,
+      available: provider.available,
+      balance: provider.balance,
+      currency: provider.currency,
+      modelCount: provider.modelCount,
+      isDefault: provider.isDefault,
+      windows: provider.windows,
+    })),
+    balanceLoading: trayData.balanceLoading,
+    updatedAt: trayData.balance?.updatedAt || '',
+  };
+}
+
+async function handleTrayAction(action, payload) {
+  const act = String(action || '');
+  if (act === 'open-main') {
+    showWindow();
+    trayWindow?.hide();
+    return true;
+  }
+  if (act === 'open-office' || act === 'open-models' || act === 'open-settings') {
+    sendRoute(act === 'open-office' ? 'console' : act.slice(5));
+    trayWindow?.hide();
+    return true;
+  }
+  if (act === 'close') {
+    trayWindow?.hide();
+    return true;
+  }
+  if (act === 'resize') {
+    const height = Math.max(280, Math.min(620, Math.round(Number(payload?.height) || 0)));
+    if (height && trayWindow && !trayWindow.isDestroyed()) {
+      const [width, current] = trayWindow.getSize();
+      if (Math.abs(current - height) > 2) {
+        trayWindow.setSize(width, height, false);
+        positionTrayWindow();
+      }
+    }
+    return true;
+  }
+  if (act === 'refresh-balance') {
+    await refreshTrayBalance(true).catch(() => {});
+    return trayStatePayload();
+  }
+  if (act === 'toggle-notify') {
+    const enabled = Boolean(payload?.enabled);
+    try {
+      await trayFetch('/api/config', { method: 'PUT', body: { ui: { notify: enabled } } });
+      trayData.config = { ...(trayData.config || {}), ui: { ...(trayData.config?.ui || {}), notify: enabled } };
+      mainWindow?.webContents.send('n0ts:notify-changed', enabled);
+    } catch (err) {
+      showNotification({ title: '通知设置保存失败', body: String(err?.message || err), tag: 'notify-toggle-error' });
+    }
+    return trayStatePayload();
+  }
+  if (act === 'quit') {
+    quitting = true;
+    app.quit();
+    return true;
+  }
+  return false;
 }
 
 function buildTrayMenu() {
@@ -540,16 +869,94 @@ function buildTrayMenu() {
   ]);
 }
 
+function createTrayWindow() {
+  if (trayWindow && !trayWindow.isDestroyed()) return trayWindow;
+  if (!coreInfo?.port) return null;
+  trayWindow = new BrowserWindow({
+    width: 372,
+    height: 520,
+    show: false,
+    frame: false,
+    transparent: true,
+    hasShadow: true,
+    resizable: true,
+    movable: false,
+    minimizable: false,
+    maximizable: false,
+    fullscreenable: false,
+    skipTaskbar: true,
+    alwaysOnTop: true,
+    backgroundColor: '#00000000',
+    webPreferences: {
+      preload: join(__dirname, 'preload.cjs'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      additionalArguments: [`--n0ts-token=${coreInfo.token}`],
+    },
+  });
+  trayWindow.loadURL(`http://127.0.0.1:${coreInfo.port}/tray.html?v=${Date.now()}`);
+  trayWindow.on('blur', () => {
+    if (!trayWindow?.webContents.isDevToolsOpened()) trayWindow?.hide();
+  });
+  trayWindow.on('closed', () => { trayWindow = null; });
+  trayWindow.webContents.on('did-finish-load', () => {
+    trayWindow?.webContents.send('n0ts:tray-refresh');
+  });
+  return trayWindow;
+}
+
+function positionTrayWindow() {
+  if (!trayWindow || !tray) return;
+  const bounds = tray.getBounds();
+  const hasBounds = bounds.width > 0 && bounds.height > 0;
+  const display = hasBounds
+    ? screen.getDisplayNearestPoint({
+      x: Math.round(bounds.x + bounds.width / 2),
+      y: Math.round(bounds.y + bounds.height / 2),
+    })
+    : screen.getPrimaryDisplay();
+  const area = display.workArea;
+  const anchor = hasBounds
+    ? bounds
+    : { x: area.x + area.width - 24, y: area.y + area.height - 24, width: 0, height: 0 };
+  const size = trayWindow.getBounds();
+  const above = anchor.y > area.y + area.height / 2;
+  let x = Math.round(anchor.x + anchor.width / 2 - size.width / 2);
+  let y = above
+    ? Math.round(anchor.y - size.height - 8)
+    : Math.round(anchor.y + anchor.height + 8);
+  x = Math.max(area.x + 8, Math.min(x, area.x + area.width - size.width - 8));
+  y = Math.max(area.y + 8, Math.min(y, area.y + area.height - size.height - 8));
+  trayWindow.setPosition(x, y, false);
+}
+
+function toggleTrayWindow() {
+  const win = createTrayWindow();
+  if (!win) return;
+  if (win.isVisible()) {
+    win.hide();
+    return;
+  }
+  positionTrayWindow();
+  win.show();
+  win.focus();
+  win.webContents.send('n0ts:tray-refresh');
+  void refreshTrayData(true).catch(() => {});
+  void refreshTrayBalance().catch(() => {});
+}
+
 function createTray() {
   const trayIcon = iconPath(32);
   tray = new Tray(trayIcon ? nativeImage.createFromPath(trayIcon) : nativeImage.createEmpty());
   tray.setToolTip('NutBot · 坚果助手');
   tray.on('click', () => showWindow());
   tray.on('right-click', () => {
-    // 先弹已经缓存的内容，避免网络慢时右键要等几秒；随后后台刷新，下次就是最新的。
-    tray.popUpContextMenu(buildTrayMenu());
-    void refreshTrayData(true).catch(() => {});
+    // 右键打开自定义 HTML 面板；先显示缓存，后台再刷新。
+    toggleTrayWindow();
   });
+  // 提前把面板加载好，第一次右键不用等页面启动。
+  createTrayWindow();
   void refreshTrayData(true).catch(() => {});
   void refreshTrayBalance(true).catch(() => {});
   // 客户端刚启动时服务器可能还没连上；失败后每 30 秒重试，不要等用户手动右键。
@@ -596,25 +1003,9 @@ function wireIpc() {
       checked: node.checked === true,
       submenu: node.submenu ? node.submenu.items.map(item) : null,
     });
-    return {
-      sessions: trayData.sessions.map((session) => ({
-        id: session.id,
-        title: session.title,
-        status: session.status,
-      })),
-      config: trayData.config?.ui || {},
-      balance: (trayData.balance?.providers || []).map((provider) => ({
-        id: provider.id,
-        name: provider.name,
-        kind: provider.kind,
-        status: provider.status,
-        balance: provider.balance,
-        currency: provider.currency,
-        windows: provider.windows,
-      })),
-      items: menu.items.map(item),
-    };
+    return { ...trayStatePayload(), items: menu.items.map(item) };
   });
+  ipcMain.handle('n0ts:tray-action', (_event, action, payload) => handleTrayAction(action, payload));
   ipcMain.handle('n0ts:open-path', (_event, target) => shell.openPath(String(target || APP_HOME)));
   ipcMain.handle('n0ts:version', () => app.getVersion());
   ipcMain.handle('n0ts:update-status', () => updater?.status() || {
@@ -635,6 +1026,7 @@ function iconPath(size) {
 }
 
 app.on('before-quit', async (event) => {
+  destroyBuiltinView();
   if (!coreProcess) return;
   event.preventDefault();
   const processRef = coreProcess;

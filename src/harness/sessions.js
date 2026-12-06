@@ -40,7 +40,12 @@ function normalizeSession(value, sid) {
     owner: value.owner === 'user' ? 'user' : 'assistant',
     objective: String(value.objective || ''),
     acceptance: String(value.acceptance || ''),
-    acceptanceChecks: Array.isArray(value.acceptanceChecks) ? value.acceptanceChecks.slice(0, 20) : [],
+    acceptanceChecks: Array.isArray(value.acceptanceChecks)
+      ? value.acceptanceChecks.slice(0, 20).map((item) => ({
+        ...item,
+        skipped: item?.skipped === true,
+      }))
+      : [],
     serialGroup: String(value.serialGroup || ''),
     serialIndex: Number.isFinite(value.serialIndex) ? Number(value.serialIndex) : 0,
     worker: value.worker === 'opencode' ? 'opencode' : '',
@@ -81,8 +86,10 @@ function normalizeSession(value, sid) {
   };
 }
 
-export function saveSession(core, session) {
-  const next = { ...session, updatedAt: new Date().toISOString() };
+export function saveSession(core, session, options = {}) {
+  const next = options.touch === false
+    ? { ...session }
+    : { ...session, updatedAt: new Date().toISOString() };
   core.state.set(`${SESSION_PREFIX}${next.id}`, next);
   core.kick?.();
   return next;
@@ -165,10 +172,19 @@ export function sessionDirectory(core, { limit = 10, currentId = MAIN_SESSION } 
 }
 
 /** 把验收标准文本拆成可勾选条目：换行/分号分隔，去掉序号和列表符号。 */
+/** 验收项归一化：忽略编号、空白和末尾标点，避免“少一个句号就判不过”。 */
+export function normalizeAcceptanceItem(value = '') {
+  return String(value || '')
+    .replace(/\s+/g, ' ')
+    .replace(/^\s*(?:[-*•]|\d+[.)、])\s*/, '')
+    .replace(/[。.!！?？;；]+$/, '')
+    .trim();
+}
+
 export function acceptanceItems(acceptance = '') {
   return String(acceptance || '')
     .split(/[\n;；]+/)
-    .map((item) => String(item).replace(/^\s*(?:[-*•]|\d+[.)、])\s*/, '').trim())
+    .map((item) => normalizeAcceptanceItem(item))
     .filter(Boolean)
     .slice(0, 12);
 }
@@ -236,7 +252,7 @@ export function createTask(core, input = {}) {
   return session;
 }
 
-export function updateSession(core, sid, patch = {}) {
+export function updateSession(core, sid, patch = {}, options = {}) {
   const session = readSession(core, sid);
   if (!session) throw badInput('会话不存在');
   const next = /** @type {any} */ ({ ...session });
@@ -260,6 +276,7 @@ export function updateSession(core, sid, patch = {}) {
       ? patch.acceptanceChecks.slice(0, 20).map((item) => ({
         item: String(item?.item || '').slice(0, 200),
         ok: item?.ok === true,
+        skipped: item?.skipped === true,
         evidence: String(item?.evidence || '').slice(0, 500),
         at: item?.at || new Date().toISOString(),
       })).filter((item) => item.item)
@@ -288,7 +305,7 @@ export function updateSession(core, sid, patch = {}) {
     }
   }
   if (patch.archived !== undefined) next.archived = Boolean(patch.archived);
-  return saveSession(core, next);
+  return saveSession(core, next, options);
 }
 
 export function bumpRound(core, sid) {
@@ -298,7 +315,8 @@ export function bumpRound(core, sid) {
 }
 
 export function markRead(core, sid) {
-  return updateSession(core, sid, { unread: 0 });
+  // 点开会话只清未读，不刷新 updatedAt；时间应跟随最后一条消息/实际状态变化。
+  return updateSession(core, sid, { unread: 0 }, { touch: false });
 }
 
 /** 归档 = 从标签栏和默认列表里收起来，但内容和记录都还在，可以还原。 */

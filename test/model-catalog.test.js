@@ -34,8 +34,23 @@ test('模型目录：按 id 精确取供应商，不受 q 的模糊命中影响'
   const missing = await fetch(`${base}/api/models/catalog?id=no-such-provider`, { headers });
   assert.equal(missing.status, 404);
 
-  // 搜索仍然可用（q 不再被 id 查询影响）
+  // 搜索仍然可用（q 不再被 id 查询影响），并且供应商名命中排在模型命中前面。
   const search = await fetch(`${base}/api/models/catalog?q=deepseek&limit=5`, { headers }).then((res) => res.json());
   assert.equal(search.ok, true);
   assert.ok(search.providers.length > 0);
+  assert.equal(search.providers[0].id, 'deepseek');
+  assert.ok((search.providers[0].models || []).length > 0, 'DeepSeek 应带出自己的模型');
+
+  // 已配置的供应商要排在最前，默认供应商再优先。
+  await fetch(`${base}/api/models`, {
+    method: 'PUT',
+    headers: { ...headers, 'content-type': 'application/json' },
+    body: JSON.stringify({
+      provider: { id: 'openai', apiKey: 'sk-test', models: [{ id: 'gpt-test', name: 'GPT Test' }] },
+      makeDefault: { model: 'gpt-test' },
+    }),
+  });
+  const list = await fetch(`${base}/api/models/catalog`, { headers }).then((res) => res.json());
+  assert.equal(list.providers[0].id, 'openai', '已配置且默认的供应商应在第一个');
+  assert.equal(list.providers[0].configured, true);
 });

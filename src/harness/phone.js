@@ -5,6 +5,7 @@
  *   - 手机端（APK）负责「看」和「做」：读元素树、截图、注入手势；
  *   - 这里负责「排队、认领、等结果」，并把它暴露成助理可调用的工具。
  *
+ * 只走手机 App 这一条通道，不再用 adb 直接驱动设备。
  * 传输用 HTTP 长轮询而不是 WebSocket：手机在后台被系统冻结时，
  * 长轮询断开重连的成本更低，也更容易在 Android 上稳定保活。
  */
@@ -25,10 +26,6 @@ export class PhoneBridge {
   constructor(options) {
     this.core = options.core;
     this.logger = options.logger || null;
-    /** 可选：用 adb 直接驱动一台真机（没装 APK 时也能用）。 */
-    this.adb = options.adb || null;
-    this.adbSnapshot = null;
-    this.adbCheckedAt = 0;
     /** phoneId -> { id, name, model, token, capabilities, lastSeen } */
     this.phones = new Map();
     /** phoneId -> 命令队列 */
@@ -160,7 +157,6 @@ export class PhoneBridge {
     if (!PHONE_ACTIONS.includes(action)) {
       throw new N0tsError(`手机不支持这个动作：${action}`, { code: 'phone_bad_action', status: 400 });
     }
-    if (options.phoneId === 'adb') options = { ...options, prefer: 'adb', phoneId: '' };
     if (typeof options.phoneId === 'string' && options.phoneId.startsWith('dev:')) {
       const deviceId = options.phoneId.slice(4);
       if (this.core?.rpc) {
@@ -168,33 +164,19 @@ export class PhoneBridge {
       }
       throw new N0tsError('这台手机没有可用的远程执行通道', { code: 'phone_offline', status: 409 });
     }
-    // 优先走 USB 直连（adb）：不需要装 APK，命令立刻执行。
-    // 只有「有在线配对手机」时才走长轮询；离线旧记录不应该把命令卡到超时。
-    const hasOnlinePhone = [...this.phones.values()].some((phone) => Date.now() - Date.parse(phone.lastSeen || 0) < 30_000);
-    if (this.adb && (options.prefer === 'adb' || !hasOnlinePhone)) {
-      const info = await this.refreshAdb();
-      if (info?.connected) {
-        try {
-          const result = await this.adb.call(action, args);
-          return { ok: true, result, via: 'adb' };
-        } catch (err) {
-          throw new N0tsError(`手机执行失败：${err.message}`, { code: 'phone_adb_failed', status: 502 });
-        }
+    // 没有指定手机时，优先用最近 30 秒内有心跳的配对手机；
+    // 都没有就把命令转给集群里在线的安卓设备（手机 App 自己执行）。
+    let phoneId = options.phoneId || this.onlinePhone()?.id || '';
+    if (!phoneId) {
+      const remote = await this.clusterPhone();
+      if (remote && this.core?.rpc) {
+        return this.core.rpc(remote.id, 'POST', '/api/phone/exec', { action, args }, { plain: true });
       }
-      if (!hasOnlinePhone) {
-        // 没有本地配对/USB 时，把命令转给集群里在线的安卓设备（手机 App 自己执行）。
-        const remote = await this.clusterPhone();
-        if (remote && this.core?.rpc) {
-          return this.core.rpc(remote.id, 'POST', '/api/phone/exec', { action, args }, { plain: true });
-        }
-        const reason = info?.state === 'unauthorized'
-          ? '手机还没授权 USB 调试：在手机上点「允许」，或让手机 App 连上同一集群'
-          : '没有检测到手机（手机 App 没连上，也没有可用的 USB 调试）';
-        throw new N0tsError(reason, { code: 'phone_offline', status: 409 });
-      }
+      throw new N0tsError('没有在线的手机：请先在手机上打开坚果助手，确认已加入同一集群', {
+        code: 'phone_offline',
+        status: 409,
+      });
     }
-    const phoneId = options.phoneId || this.defaultPhone()?.id;
-    if (!phoneId) throw new N0tsError('没有已连接的手机，先在电脑上配对', { code: 'phone_offline', status: 409 });
     const phone = this.phones.get(phoneId);
     if (!phone) throw new N0tsError('手机未配对', { code: 'phone_unauthorized', status: 401 });
 
@@ -227,22 +209,15 @@ export class PhoneBridge {
       }
     });
 
-    // App 里截图/读树失败时，只要 USB 还连着就退回 adb 执行——两条通道互补。
-    if (!this.adb || !['screenshot', 'tree', 'current'].includes(action)) return pending;
-    try {
-      return await pending;
-    } catch (err) {
-      const info = await this.refreshAdb();
-      if (!info?.connected) throw err;
-      this.logger?.warn?.('手机执行失败，改走 adb', { action, error: err.message });
-      const result = await this.adb.call(action, args);
-      return { ok: true, result, via: 'adb-fallback' };
-    }
+    return pending;
   }
 
-  defaultPhone() {
-    const list = [...this.phones.values()].sort((a, b) => String(b.lastSeen).localeCompare(String(a.lastSeen)));
-    return list[0] || null;
+  /** 最近 30 秒内有心跳的配对手机。 */
+  onlinePhone() {
+    const now = Date.now();
+    return [...this.phones.values()]
+      .filter((phone) => now - Date.parse(phone.lastSeen || 0) < 30_000)
+      .sort((a, b) => String(b.lastSeen).localeCompare(String(a.lastSeen)))[0] || null;
   }
 
   status() {
@@ -251,7 +226,6 @@ export class PhoneBridge {
       pairing: this.pairing && this.pairing.expiresAt > now
         ? { code: this.pairing.code, expiresAt: new Date(this.pairing.expiresAt).toISOString() }
         : null,
-      adb: this.adbSnapshot,
       phones: [...this.phones.values()].map((phone) => ({
         id: phone.id,
         name: phone.name,
@@ -262,6 +236,38 @@ export class PhoneBridge {
         online: now - Date.parse(phone.lastSeen || 0) < 30_000,
       })),
     };
+  }
+
+  /** 可操作的手机列表：本机配对的 App + 集群里的安卓设备，统一格式。 */
+  async listPhones() {
+    const now = Date.now();
+    const phones = /** @type {any[]} */ ([...this.phones.values()].map((phone) => ({
+      id: phone.id,
+      name: phone.name,
+      model: phone.model,
+      capabilities: phone.capabilities,
+      lastSeen: phone.lastSeen,
+      // 30 秒内有心跳就算在线
+      online: now - Date.parse(phone.lastSeen || 0) < 30_000,
+    })));
+    const cluster = await this.core?.cluster?.().catch(() => null);
+    const androidDevices = (cluster?.devices || [])
+      .filter((device) => String(device.platform || '').toLowerCase() === 'android')
+      .map((device) => ({ id: device.id, name: device.name, online: device.online !== false, role: device.role || 'device' }));
+    // 集群里的安卓设备也是可操作的手机；统一放进 phones，模型/界面不用再猜。
+    for (const device of androidDevices) {
+      if (phones.some((phone) => phone.id === device.id || phone.id === `dev:${device.id}`)) continue;
+      phones.push({
+        id: `dev:${device.id}`,
+        deviceId: device.id,
+        name: device.name,
+        model: 'Android',
+        online: device.online,
+        remote: true,
+        capabilities: [],
+      });
+    }
+    return { phones, devices: androidDevices };
   }
 
   /** 集群里另一台在线的安卓设备（手机 App 自己就是一台设备）。 */
@@ -275,19 +281,6 @@ export class PhoneBridge {
     } catch {
       return null;
     }
-  }
-
-  /** 刷新 adb 直连状态（USB 调试），给状态接口和工具用。 */
-  async refreshAdb(force = false) {
-    if (!this.adb) return null;
-    if (!force && this.adbSnapshot && Date.now() - this.adbCheckedAt < 10_000) return this.adbSnapshot;
-    try {
-      this.adbSnapshot = await this.adb.detect();
-    } catch (err) {
-      this.adbSnapshot = { connected: false, state: 'error', error: err.message };
-    }
-    this.adbCheckedAt = Date.now();
-    return this.adbSnapshot;
   }
 
   forget(phoneId) {

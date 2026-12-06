@@ -1411,6 +1411,9 @@
     border: 2px solid var(--edge-soft); border-radius: 2px;
     background: var(--hud-2); color: var(--hud-text);
   }
+  /* 时钟按钮在深色 HUD 上；时间和“夜晚/白天”必须用 HUD 文本色，不能继承页面 --muted。 */
+  .topbar .clock-btn b, .topbar .clock-btn span { color: var(--hud-text); }
+  .topbar .clock-btn span { font-size: 11.5px; font-weight: 600; }
   .topbar .btn { box-shadow: 2px 2px 0 var(--hard-shadow); }
   .topbar .btn:hover, .topbar .clock-btn:hover, .topbar .icon-btn:hover { background: var(--wood); border-color: var(--edge); color: var(--hud-text); }
 
@@ -1822,6 +1825,6 @@
   </div>
 </div>
 
-<script src="/office.js?v=4"></script>
+<script src="/office.js?v=5"></script>
 </body>
 </html>

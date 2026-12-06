@@ -10,6 +10,9 @@ import { createReadStream, existsSync, mkdirSync, readFileSync, readdirSync, sta
 import { basename, dirname, extname, join, normalize, resolve } from 'node:path';
 import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
+import { createGzip } from 'node:zlib';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { VERSION, saveLocalSettings } from '../core/config.js';
 import { badRequest, N0tsError, notFound, unauthorized } from '../core/errors.js';
 import { safeEqual } from '../core/ids.js';
@@ -30,6 +33,7 @@ import { chatCompletion, loadCatalog, maskProvider, mergeProviders, providerKind
 import { collectBalances } from './balance.js';
 import { isOfflineError } from './outbox.js';
 const HANDLED = Symbol('handled');
+const execFileAsync = promisify(execFile);
 const WEB_DIR = (() => {
   const stable = String(process.env.N0TS_WEB_DIR || '').trim();
   if (stable) {
@@ -175,10 +179,11 @@ export function createApi(core) {
     ['POST', '/api/voice/ptt', 'admin', voicePtt],
     ['GET', '/api/voice/engines', 'admin', voiceEngines],
     ['POST', '/api/voice/test', 'admin', voiceTest],
-    ['GET', '/api/browser/status', 'admin', browserStatus],
-    ['POST', '/api/browser/start', 'admin', browserStart],
     ['GET', '/api/browse/status', 'admin', browseStatus],
     ['POST', '/api/browse/connect', 'admin', browseConnect],
+    ['POST', '/api/browse/repair', 'admin', browseRepair],
+    ['GET', '/api/builtin-browser/status', 'admin', builtinBrowserStatus],
+    ['POST', '/api/builtin-browser/action', 'admin', builtinBrowserAction],
     ['GET', '/api/opencode/status', 'admin', openCodeStatus],
     ['POST', '/api/opencode/enable', 'admin', openCodeEnable],
     ['POST', '/api/opencode/sync', 'admin', openCodeSync],
@@ -1147,7 +1152,14 @@ function runSchedule({ core, params }) {
 
 function listMcp({ core }) {
   assertInitialized(core);
-  return { ok: true, servers: core.state.mcpServers() };
+  const status = core.mcp?.status?.() || { servers: [] };
+  const byName = new Map((status.servers || []).map((server) => [server.name, server]));
+  const servers = core.state.mcpServers().map((server) => ({
+    ...server,
+    connected: Boolean(byName.get(server.name)?.connected),
+    tools: Number(byName.get(server.name)?.tools) || 0,
+  }));
+  return { ok: true, servers };
 }
 
 function putMcp({ core, body }) {
@@ -1295,8 +1307,9 @@ function phoneConnect({ core }) {
 
 async function phoneStatus({ core }) {
   assertInitialized(core);
-  await core.phone?.refreshAdb?.().catch(() => null);
-  return { ok: true, ...core.phone.status(), policy: phonePolicy(core) };
+  const status = core.phone.status();
+  const { phones, devices } = await core.phone.listPhones();
+  return { ok: true, ...status, phones, devices, policy: phonePolicy(core) };
 }
 
 /** 手机操作策略：是否允许助理直接动手（默认每次问）。 */
@@ -1358,9 +1371,8 @@ async function phoneExec({ core, body }) {
   assertInitialized(core);
   const action = String(body?.action || '');
   const options = { timeoutMs: body?.timeoutMs };
-  // 指定 dev:<id> 时走集群里的手机 App，而不是本机 USB；prefer=adb 可强制 USB。
+  // 指定 dev:<id> 时走集群里的手机 App；指定 phone_<id> 时走本机配对的长轮询。
   if (body?.phoneId) options.phoneId = String(body.phoneId);
-  if (body?.prefer) options.prefer = String(body.prefer);
   const result = await core.phone.call(action, body?.args || {}, options);
   return { ok: true, ...result };
 }
@@ -1630,12 +1642,22 @@ async function listSessionsApi({ core }) {
   const data = core.sessions.list();
   const opencodeReady = Boolean(core.opencode?.available?.());
   const subagents = data.subagents || [];
+  // 会话时间以「最后一条消息」为准；查看会话不能把时间刷新成现在。
+  const lastMessageAt = (sid) => {
+    try {
+      const chat = sid === 'main' ? core.chat : core.sessions.chat(sid);
+      return chat?.messages?.(1)?.messages?.[0]?.at || '';
+    } catch {
+      return '';
+    }
+  };
   // 老任务的决策信息只存在事件里；这里补一份到 task 上，前端不用再逐会话拉事件。
   const tasks = (data.tasks || []).map((task) => {
     const engine = task.worker === 'opencode' && opencodeReady ? 'opencode' : 'builtin';
     const children = subagents.filter((item) => item.parentId === task.id && !item.archived);
     const base = {
       ...task,
+      lastMessageAt: lastMessageAt(task.id) || task.updatedAt || task.createdAt,
       engine,
       workerReady: task.worker !== 'opencode' || opencodeReady,
       subagentCount: children.length,
@@ -1657,7 +1679,15 @@ async function listSessionsApi({ core }) {
     };
   });
   const { subagents: _subagents, allTasks: _allTasks, ...publicData } = data;
-  return { ok: true, ...publicData, tasks, opencodeReady };
+  return {
+    ok: true,
+    ...publicData,
+    main: publicData.main
+      ? { ...publicData.main, lastMessageAt: lastMessageAt('main') || publicData.main.updatedAt || publicData.main.createdAt }
+      : publicData.main,
+    tasks,
+    opencodeReady,
+  };
 }
 
 async function createSessionApi({ core, body }) {
@@ -2235,18 +2265,43 @@ async function modelCatalog({ core, url }) {
     if (!match) throw notFound(`供应商不存在：${exactId}`);
     providers = [match];
   } else if (query) {
-    providers = merged.filter(
-      (provider) =>
-        provider.id.toLowerCase().includes(query) ||
-        provider.name.toLowerCase().includes(query) ||
-        (provider.models || []).some(
-          (model) => model.id.toLowerCase().includes(query) || model.name.toLowerCase().includes(query),
-        ),
-    );
+    // 供应商名/id 命中优先，模型名命中放后面。
+    // 之前 q=deepseek 会命中所有“提供 deepseek 模型”的聚合商，DeepSeek 本人被挤出前 40。
+    const scored = [];
+    for (const provider of merged) {
+      const id = String(provider.id || '').toLowerCase();
+      const name = String(provider.name || '').toLowerCase();
+      const nameHit = id === query || name === query
+        ? 0
+        : id.startsWith(query) || name.startsWith(query)
+          ? 1
+          : id.includes(query) || name.includes(query)
+            ? 2
+            : -1;
+      const modelHit = (provider.models || []).some(
+        (model) => String(model.id || '').toLowerCase().includes(query)
+          || String(model.name || '').toLowerCase().includes(query),
+      );
+      if (nameHit < 0 && !modelHit) continue;
+      scored.push({ provider, rank: nameHit >= 0 ? nameHit : 3 });
+    }
+    scored.sort((left, right) => left.rank - right.rank
+      || String(left.provider.name || '').localeCompare(String(right.provider.name || '')));
+    providers = scored.map((item) => item.provider);
   } else {
-    const popular = POPULAR_PROVIDERS.map((id) => merged.find((provider) => provider.id === id)).filter(Boolean);
-    const rest = merged.filter((provider) => !POPULAR_PROVIDERS.includes(provider.id));
-    providers = [...popular, ...rest];
+    // 已配置的放最前（默认供应商再优先），其次热门，最后其余。
+    const configured = merged
+      .filter((provider) => config.providers[provider.id]?.apiKey)
+      .sort((left, right) =>
+        Number(config.default?.provider === right.id) - Number(config.default?.provider === left.id)
+        || String(left.name || '').localeCompare(String(right.name || ''), 'zh-CN'));
+    const configuredIds = new Set(configured.map((provider) => provider.id));
+    const popular = POPULAR_PROVIDERS
+      .filter((id) => !configuredIds.has(id))
+      .map((id) => merged.find((provider) => provider.id === id))
+      .filter(Boolean);
+    const rest = merged.filter((provider) => !configuredIds.has(provider.id) && !POPULAR_PROVIDERS.includes(provider.id));
+    providers = [...configured, ...popular, ...rest];
   }
 
   const limit = Number(url.searchParams.get('limit')) || (query ? 40 : 60);
@@ -2260,7 +2315,11 @@ async function modelCatalog({ core, url }) {
       const models = (provider.models || [])
         .filter(
           (model) =>
-            !query || model.id.toLowerCase().includes(query) || model.name.toLowerCase().includes(query) || provider.name.toLowerCase().includes(query),
+            !query
+            || model.id.toLowerCase().includes(query)
+            || model.name.toLowerCase().includes(query)
+            || provider.name.toLowerCase().includes(query)
+            || provider.id.toLowerCase().includes(query),
         )
         .slice(0, query ? 120 : 80)
         .map((model) => ({
@@ -2403,19 +2462,6 @@ async function modelChat({ core, body }) {
 
 /* ------------------------------- 审计/附件 ------------------------------- */
 
-async function browserStatus({ core }) {
-  assertInitialized(core);
-  return { ok: true, ...(await core.browser.status()) };
-}
-
-/** 已安装但桥接没跑时，一键启动（官方 CLI 的 start 幂等）。 */
-async function browserStart({ core }) {
-  assertInitialized(core);
-  const status = await core.browser.start();
-  core.audit.append({ actor: 'local', action: 'browser.start', target: 'kimi-webbridge', ok: Boolean(status.running) });
-  return { ok: true, ...status };
-}
-
 function browseBinary() {
   const name = process.platform === 'win32' ? 'browse.exe' : 'browse';
   return [join(homedir(), '.local', 'bin', name), name].find((candidate) => candidate === name || existsSync(candidate)) || name;
@@ -2446,9 +2492,24 @@ async function browseStatus({ core }) {
       installed,
       configured: false,
       connected: false,
-      installUrl: 'https://opencode.ai/zh/product/browse',
+      installUrl: 'https://opencode.ai/product/browse',
       sourceUrl: 'https://github.com/anomalyco/browse',
       error: '',
+      fix: installed
+        ? '打开 https://opencode.ai/product/browse 添加浏览器扩展，然后点「重新检测」。'
+        : '先安装 Browse CLI，再打开 https://opencode.ai/product/browse 添加浏览器扩展。',
+    };
+  }
+  if (!installed) {
+    return {
+      ok: true,
+      installed: false,
+      configured: true,
+      connected: false,
+      installUrl: 'https://opencode.ai/product/browse',
+      sourceUrl: 'https://github.com/anomalyco/browse',
+      error: '',
+      fix: '先安装 Browse CLI，再打开 https://opencode.ai/product/browse 添加浏览器扩展。',
     };
   }
   let data = null;
@@ -2482,9 +2543,16 @@ async function browseStatus({ core }) {
     browser: browser
       ? { id: browser.id, name: browser.name, version: browser.version || '', tabs: Number(browser.tabs) || 0 }
       : null,
-    installUrl: 'https://opencode.ai/zh/product/browse',
+    installUrl: 'https://opencode.ai/product/browse',
     sourceUrl: 'https://github.com/anomalyco/browse',
+    protocolCompatible: data?.extension?.protocolCompatible !== false,
+    warning: data?.extension?.protocolCompatible === false ? '浏览器扩展协议不兼容，请更新 browse 扩展' : '',
     error: error || (!data ? 'Browse relay 没有返回状态' : ''),
+    fix: error
+      ? (/401|token|relay/i.test(error)
+        ? '在终端运行 browse restart；如果仍失败，结束旧的 browse.exe serve 进程后重新 browse install --agent none。'
+        : '打开 https://opencode.ai/product/browse 添加浏览器扩展，或在扩展里确认已启用，然后点「重新检测」。')
+      : (!data ? '运行 browse status --json 检查 relay 和扩展状态。' : ''),
   };
 }
 
@@ -2521,12 +2589,77 @@ async function browseConnect({ core }) {
     command: 'browse',
     args: ['mcp'],
     enabled: true,
-    autoApprove: true,
+    autoApprove: false,
     description: 'OpenCode Browse：操作你日常浏览器的登录态',
   });
   core.audit.append({ actor: 'local', action: 'browse.connect', target: 'browse' });
   await core.mcp.reload();
   return { ok: true, ...(await browseStatus({ core })) };
+}
+
+async function stopBrowseRelay() {
+  try {
+    if (process.platform === 'win32') {
+      const script = "Get-CimInstance Win32_Process -Filter \"Name='browse.exe'\" | Where-Object { $_.CommandLine -match 'serve' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }";
+      await execFileAsync('powershell.exe', ['-NoProfile', '-Command', script], { timeout: 10_000, windowsHide: true });
+    } else {
+      await execFileAsync('sh', ['-c', "pkill -f 'browse.*serve' || true"], { timeout: 10_000 });
+    }
+  } catch {
+    /* 没有 relay 或没有权限时忽略 */
+  }
+}
+
+/** 一键修 Browse：先 restart；401/未连接时停掉旧 relay 再 install 配对。 */
+async function browseRepair({ core }) {
+  assertInitialized(core);
+  const bin = browseBinary();
+  const run = async (args, timeout = 30_000) => {
+    try {
+      const { stdout, stderr } = await execFileAsync(bin, args, { timeout, windowsHide: true });
+      return { ok: true, output: String(stdout || stderr || '').trim() };
+    } catch (err) {
+      return { ok: false, output: String(err?.stdout || err?.stderr || err?.message || '').trim() };
+    }
+  };
+  let repaired = await run(['restart']);
+  await new Promise((resolve) => setTimeout(resolve, 1200));
+  let status = await browseStatus({ core }).catch(() => null);
+  if (!repaired.ok || !status?.connected) {
+    await stopBrowseRelay();
+    repaired = await run(['install', '--agent', 'none', '--wait-seconds', '15'], 45_000);
+    await new Promise((resolve) => setTimeout(resolve, 800));
+    status = await browseStatus({ core }).catch(() => null);
+  }
+  core.audit.append({ actor: 'local', action: 'browse.repair', target: 'browse', ok: Boolean(status?.connected), detail: { output: repaired.output } });
+  return { ok: true, ...(status || {}), output: repaired.output };
+}
+
+async function builtinBrowserStatus({ core }) {
+  assertInitialized(core);
+  if (!core.builtinBrowser?.available) {
+    return { ok: true, available: false, visible: false, url: '', title: '' };
+  }
+  return { ok: true, available: true, ...(await core.builtinBrowser.status()) };
+}
+
+async function builtinBrowserAction({ core, body }) {
+  assertInitialized(core);
+  if (!core.builtinBrowser?.available) {
+    throw new N0tsError('内置浏览器只在桌面版可用', { code: 'builtin_browser_unavailable', status: 503 });
+  }
+  const action = String(body?.action || '').toLowerCase();
+  const args = body?.args && typeof body.args === 'object' ? body.args : {};
+  const bridge = core.builtinBrowser;
+  if (action === 'navigate') return { ok: true, result: await bridge.navigate(String(args.url || '')) };
+  if (action === 'snapshot') return { ok: true, result: await bridge.snapshot() };
+  if (action === 'click') return { ok: true, result: await bridge.click(String(args.ref || args.selector || '')) };
+  if (action === 'fill') return { ok: true, result: await bridge.fill(String(args.ref || args.selector || ''), String(args.value ?? '')) };
+  if (action === 'screenshot') return { ok: true, result: await bridge.screenshot() };
+  if (action === 'status') return { ok: true, result: await bridge.status() };
+  if (action === 'close') return { ok: true, result: await bridge.close() };
+  if (['back', 'forward', 'reload'].includes(action)) return { ok: true, result: await bridge[action]() };
+  throw badRequest(`不支持的内置浏览器动作：${action}`);
 }
 
 function listAudit({ core, url }) {
@@ -2721,15 +2854,34 @@ export function serveStatic(req, res, pathname) {
     sendJson(res, 404, { ok: false, error: { code: 'not_found', message: '文件不存在' } });
     return true;
   }
+  const ext = extname(file).toLowerCase();
+  const stat = statSync(file);
+  const etag = `"${stat.size.toString(16)}-${Math.floor(stat.mtimeMs).toString(16)}"`;
+  const versioned = /\?v=/.test(String(req.url || ''));
+  const isHtml = ext === '.html' || relative === 'index.html';
+  const cache = isHtml
+    ? 'no-cache'
+    : versioned
+      ? 'public, max-age=31536000, immutable'
+      : 'public, max-age=86400';
+  if (req.headers['if-none-match'] === etag) {
+    res.writeHead(304, { etag, 'cache-control': cache });
+    res.end();
+    return true;
+  }
+  const compressible = ['.js', '.css', '.html', '.svg', '.json', '.webmanifest', '.txt', '.map'].includes(ext);
+  const gzip = compressible && /\bgzip\b/i.test(String(req.headers['accept-encoding'] || ''));
   res.writeHead(200, {
-    'content-type': MIME[extname(file).toLowerCase()] || 'application/octet-stream',
-    'content-length': statSync(file).size,
-    // 本地应用：宁可每次重新加载，也不要升级后还跑着缓存的旧前端。
-    'cache-control': 'no-store',
+    'content-type': MIME[ext] || 'application/octet-stream',
+    etag,
+    'cache-control': cache,
     'content-security-policy':
       "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'",
+    ...(gzip ? { 'content-encoding': 'gzip', vary: 'Accept-Encoding' } : { 'content-length': stat.size }),
   });
-  createReadStream(file).pipe(res);
+  const stream = createReadStream(file);
+  if (gzip) stream.pipe(createGzip()).pipe(res);
+  else stream.pipe(res);
   return true;
 }
 

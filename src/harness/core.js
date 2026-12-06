@@ -25,7 +25,7 @@ import { SessionService } from './session-service.js';
 import { OpenCodeWorker } from './opencode.js';
 import { ensureMainSession } from './sessions.js';
 import { PhoneBridge } from './phone.js';
-import { AdbPhone } from './phone-adb.js';
+
 import { AgentMirror } from './mirror.js';
 import { OfflineQueue } from './queue.js';
 import { McpManager } from './mcp.js';
@@ -34,7 +34,6 @@ import { createDeviceTools } from './device-tools.js';
 import { ProactiveService } from './proactive.js';
 import { BalanceMonitor } from './balance-monitor.js';
 import { VoiceService } from './voice.js';
-import { KimiBrowser } from './browser.js';
 import { generateServerCredentials, joinWithPassword, verifyJoinPassword, deriveJoinKey } from './join.js';
 import { buildRekey, pushRekeyPackages, recoverKeyFrom, applyRekeyPackage, isRekeyError } from './rekey.js';
 import { ChatOutbox } from './outbox.js';
@@ -89,6 +88,8 @@ export class HarnessCore {  /**
     this.audit = null;
     this.chat = null;
     this.deviceTools = null;
+    /** @type {{ available?: boolean, navigate?: Function, snapshot?: Function, click?: Function, fill?: Function, screenshot?: Function, status?: Function, close?: Function, back?: Function, forward?: Function, reload?: Function } | null} */
+    this.builtinBrowser = null;
     this.proactive = null;
     this.voice = null;
     this.linkServer = null;
@@ -561,11 +562,10 @@ export class HarnessCore {  /**
     this.sessions.resumeOnBoot();
 
     // 手机桥：安卓端长轮询领命令、回结果（无障碍树 / 截图 / 点击 / 输入）。
-    // 同时挂上 adb 驱动：没装 App 或 App 被系统冻住时，USB 直连可以兜底。
+    // 所有手机动作都走手机 App，不再挂 adb 直连。
     this.phone = new PhoneBridge({
       core: this,
       logger: this.logger.child('phone'),
-      adb: new AdbPhone({ core: this, logger: this.logger.child('phone:adb') }),
     });
     // 任务跑完 / 要权限时，更新会话状态并回报主会话。
     this.events.on('chat.event', (payload) => {
@@ -595,7 +595,6 @@ export class HarnessCore {  /**
     this.backups = new BackupService({ core: this, logger: this.logger.child('backup') });
     this.backups.start();
     this.voice = new VoiceService({ core: this });
-    this.browser = new KimiBrowser();
     if (this.state.voice().enabled) this.voice.start();
 
     // 身份的可读镜像：op log 是机器格式，agent/ 是给人（和别的 AI）读的派生文本。

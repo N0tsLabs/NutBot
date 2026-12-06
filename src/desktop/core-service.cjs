@@ -35,6 +35,34 @@ async function main() {
     }
   };
 
+  // 内置浏览器：Harness 通过 main 进程的 WebContentsView 执行动作，桌面版才有。
+  const browserPending = new Map();
+  let browserSeq = 0;
+  const browserRequest = (action, args = {}) => new Promise((resolve, reject) => {
+    const id = `bb_${Date.now()}_${++browserSeq}`;
+    const timer = setTimeout(() => {
+      browserPending.delete(id);
+      reject(new Error('内置浏览器操作超时'));
+    }, 60_000);
+    browserPending.set(id, { resolve, reject, timer });
+    send({ type: 'builtin-browser', id, action, args });
+  });
+  if (parentPort) {
+    handle.core.builtinBrowser = {
+      available: true,
+      navigate: (url) => browserRequest('navigate', { url }),
+      snapshot: () => browserRequest('snapshot'),
+      click: (ref) => browserRequest('click', { ref }),
+      fill: (ref, value) => browserRequest('fill', { ref, value }),
+      screenshot: () => browserRequest('screenshot'),
+      status: () => browserRequest('status'),
+      close: () => browserRequest('close'),
+      back: () => browserRequest('back'),
+      forward: () => browserRequest('forward'),
+      reload: () => browserRequest('reload'),
+    };
+  }
+
   send({
     type: 'ready',
     port: handle.port,
@@ -46,6 +74,16 @@ async function main() {
 
   parentPort?.on('message', async (event) => {
     const data = event?.data;
+    if (data?.type === 'builtin-browser-result') {
+      const pending = browserPending.get(data.id);
+      if (pending) {
+        clearTimeout(pending.timer);
+        browserPending.delete(data.id);
+        if (data.ok) pending.resolve(data.result);
+        else pending.reject(new Error(data.error || '内置浏览器操作失败'));
+      }
+      return;
+    }
     if (data?.type === 'shutdown') {
       await handle?.close().catch(() => {});
       process.exit(0);

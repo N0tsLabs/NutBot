@@ -42,10 +42,22 @@ test('自我管理：技能 / 定时任务 / MCP 都能由工具直接创建', {
   writeFileSync(mcpScript, FAKE_MCP, 'utf8');
 
   let server = null;
+  const removeDir = async (dir) => {
+    // Windows 上 MCP 子进程刚被 kill 时，目录句柄可能还没释放；重试几次再放弃。
+    for (let attempt = 0; attempt < 20; attempt += 1) {
+      try {
+        rmSync(dir, { recursive: true, force: true });
+        return;
+      } catch (err) {
+        if (attempt === 19) throw err;
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+    }
+  };
   t.after(async () => {
     await server?.close();
-    rmSync(home, { recursive: true, force: true });
-    rmSync(mcpDir, { recursive: true, force: true });
+    await removeDir(home);
+    await removeDir(mcpDir);
   });
 
   server = await startHarness({
@@ -123,8 +135,9 @@ test('自我管理：技能 / 定时任务 / MCP 都能由工具直接创建', {
   assert.ok(core.state.mcp('fake'));
 
   const status = await tools.manage_mcp.run({ action: 'list' });
-  assert.equal(status.servers.length, 1);
-  assert.equal(status.servers[0].connected, true);
+  const fake = status.servers.find((server) => server.name === 'fake');
+  assert.ok(fake, '列表里应该有刚添加的 fake MCP');
+  assert.equal(fake.connected, true);
   assert.ok(core.mcp.asTools().mcp_fake_echo, 'MCP 工具应合并进对话工具表');
 
   await tools.manage_mcp.run({ action: 'remove', name: 'fake' });

@@ -5,6 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <meta name="theme-color" content="#131511" />
     <title>坚果助手</title>
+    <meta name="description" content="坚果助手：记得你、能替你动手的个人助理。记忆跨设备同步，可在电脑和 Android 上执行任务。" />
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
     <link rel="icon" href="/favicon-32.png" sizes="32x32" type="image/png" />
     <link rel="icon" href="/favicon-16.png" sizes="16x16" type="image/png" />
@@ -13,7 +14,7 @@
     <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-title" content="坚果助手" />
-    <link rel="stylesheet" href="/style.css?v=14" />
+    <link rel="stylesheet" href="/style.css?v=21" />
   </head>
   <body>
     <div id="boot" class="boot">
@@ -64,6 +65,10 @@
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 4 7l8 4 8-4-8-4z"/><path d="M4 12l8 4 8-4"/><path d="M4 17l8 4 8-4"/></svg>
             <span class="nav-label">记忆</span>
           </button>
+          <button data-route="models" title="模型">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="5" width="16" height="14" rx="3"/><path d="M8 9h8M8 12h8M8 15h5"/></svg>
+            <span class="nav-label">模型</span>
+          </button>
           <button data-route="connect" title="连接">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7 0l2-2a5 5 0 0 0-7-7l-1 1"/><path d="M14 11a5 5 0 0 0-7 0l-2 2a5 5 0 0 0 7 7l1-1"/></svg>
             <span class="nav-label">连接</span><span class="nav-badge hidden" id="nav-badge-connect"></span>
@@ -83,6 +88,10 @@
             <span class="nav-badge hidden" id="nav-badge-office"></span>
             <span class="spacer"></span>
             <span class="console-toggle-arrow">›</span>
+          </button>
+          <button id="builtin-browser-toggle" class="theme-toggle" type="button" title="打开内置浏览器">
+            <span class="theme-icon">◎</span>
+            <span>内置浏览器</span>
           </button>
           <button id="theme-toggle" class="theme-toggle" type="button" title="切换深色 / 浅色主题">
             <span class="theme-icon" id="theme-icon">☾</span>
@@ -112,8 +121,20 @@
     </div>
 
     <div id="modal-root" class="modal-root hidden"></div>
+
+    <div id="builtin-browser" class="builtin-browser hidden">
+      <div class="builtin-browser-head">
+        <button id="bb-back" type="button" title="后退">‹</button>
+        <button id="bb-forward" type="button" title="前进">›</button>
+        <button id="bb-reload" type="button" title="刷新">⟳</button>
+        <input id="bb-address" placeholder="输入网址，回车打开" />
+        <button id="bb-close" type="button" class="ghost sm">关闭</button>
+      </div>
+      <div id="bb-body" class="builtin-browser-body"></div>
+    </div>
+
     <div id="toast" class="toast"></div>
 
-    <script type="module" src="/app.js?v=14"></script>
+    <script type="module" src="/app.js?v=21"></script>
   </body>
 </html>

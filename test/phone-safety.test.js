@@ -25,6 +25,7 @@ function stubCore({ pkg = 'com.coolapk.market', nodes = [], config = {} } = {}) 
     },
     phone: {
       status: () => ({ phones: [{ id: 'p1', online: true }] }),
+      listPhones: async () => ({ phones: [{ id: 'p1', online: true }], devices: [] }),
       call: async (action) => {
         if (action === 'current') return { ok: true, result: { package: pkg } };
         if (action === 'tree') return { ok: true, result: { package: pkg, nodes } };

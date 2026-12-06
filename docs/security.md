@@ -59,6 +59,10 @@ sig = base64url(HMAC-SHA256(harnessKey, canonical))
 2. 危险命令黑名单（`rm -rf /`、`format`、`shutdown`、`curl | sh`…）→ 直接拒绝；
 3. 默认动作：`allowlist` 命中即执行，未命中按 `onMiss`（默认 `ask`）转人工批准。
 
+当前实现：任务在自身工作区内写文件/跑命令自动执行；跨工作区写文件、跨设备操作、手机操作和配置变更由对话层审批。`run` 的黑名单始终在设备端生效。
+
+浏览器分两种后端：`builtin` 使用独立的 `persist:n0ts-builtin-browser` profile，默认没有用户 Cookie；`real` 使用 OpenCode Browse 操作真实浏览器，动作类工具审批，登录/2FA/支付交还用户。
+
 `full` 模式会跳过审批，只建议在隔离虚拟机里用。
 
 ## 5. 局域网发现
