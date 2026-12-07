@@ -7,6 +7,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { startHarness } from '../src/harness/server.js';
+import { createLocalTools } from '../src/harness/tools.js';
 import { createLogger } from '../src/core/logger.js';
 
 const silent = createLogger('test', { level: 'silent' });
@@ -51,7 +52,10 @@ test('文件附件：落盘到 data/uploads，模型能在上下文里看到路�
   const saved = sent.userMessage.files[0].path;
   assert.equal(existsSync(saved), true, '附件应该真的写到磁盘');
   assert.equal(saved.startsWith(core.paths.uploadsDir), true);
-  assert.equal(readFileSync(saved, 'utf8'), '附件内容 hello');
+  assert.doesNotMatch(readFileSync(saved, 'utf8'), /附件内容 hello/, '上传副本应加密落盘');
+  const tools = createLocalTools({ core });
+  const read = await tools.read_file.run({ path: saved });
+  assert.equal(read.text, '附件内容 hello');
 
   await waitFor(() => core.chat.messages(10).messages.some((message) => message.text === '收到附件'));
   assert.match(seen, /笔记\.txt/);

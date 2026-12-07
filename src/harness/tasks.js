@@ -11,10 +11,11 @@
  *   策略拒绝 --> rejected（终态）
  */
 import { EventEmitter } from 'node:events';
-import { appendFileSync, existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
-import { badRequest, conflict, notFound } from '../core/errors.js';
+import { appendFileSync, chmodSync, existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { badRequest, conflict, notFound, N0tsError } from '../core/errors.js';
 import { randomId } from '../core/ids.js';
 import { clampTimeout, compilePolicy, evaluatePolicy } from '../core/policy.js';
+import { deriveSecretKeys, encryptJson, isEncrypted, openWithKeys } from '../core/secrets.js';
 
 const TERMINAL = new Set(['succeeded', 'failed', 'canceled', 'timeout', 'rejected']);
 const MAX_OUTPUT = 256 * 1024;
@@ -48,6 +49,8 @@ export class TaskService {
     this.runTask = options.runTask;
     this.events = new EventEmitter();
     this.maxConcurrent = Number(options.maxConcurrent) || DEFAULT_CONCURRENCY;
+    this.keys = deriveSecretKeys(this.settings || {});
+    this.needsEncryption = false;
 
     /** @type {Map<string, any>} */
     this.tasks = new Map();
@@ -69,12 +72,21 @@ export class TaskService {
     for (const line of raw.split('\n')) {
       if (!line.trim()) continue;
       try {
-        const record = JSON.parse(line);
+        const parsed = JSON.parse(line);
+        if (!isEncrypted(parsed) && this.keys.length) this.needsEncryption = true;
+        const record = openWithKeys(parsed, this.keys);
         if (record?.type === 'task' && record.task?.id) this.tasks.set(record.task.id, record.task);
-      } catch {
+      } catch (err) {
+        if (err.code === 'vault_key_missing') {
+          throw new N0tsError(`任务历史已加密，但本机没有可用的解密密钥：${this.file}`, {
+            code: 'vault_key_missing',
+            status: 500,
+          });
+        }
         corrupt += 1;
       }
     }
+    if (this.needsEncryption) this.compact();
     // 进程重启后不可能还有任务在跑。
     for (const task of this.tasks.values()) {
       if (task.status === 'running' || task.status === 'queued') {
@@ -405,9 +417,12 @@ export class TaskService {
       clearTimeout(pending);
       this.dirty.delete(task.id);
     }
-    const line = `${JSON.stringify({ type: 'task', at: new Date().toISOString(), task })}\n`;
+    const record = { type: 'task', at: new Date().toISOString(), task };
+    const encoded = this.keys.length ? encryptJson(record, this.keys[0]) : record;
+    const line = `${JSON.stringify(encoded)}\n`;
     try {
-      appendFileSync(this.file, line, 'utf8');
+      appendFileSync(this.file, line, { encoding: 'utf8', mode: 0o600 });
+      try { chmodSync(this.file, 0o600); } catch { /* ignore */ }
       this.persistBytes += Buffer.byteLength(line);
       if (this.persistBytes > 32 * 1024 * 1024) this.compact();
     } catch (err) {
@@ -416,9 +431,18 @@ export class TaskService {
   }
 
   compact() {
-    const lines = [...this.tasks.values()].map((task) => JSON.stringify({ type: 'task', at: new Date().toISOString(), task }));
-    writeFileSync(this.file, lines.length ? `${lines.join('\n')}\n` : '', 'utf8');
+    const lines = [...this.tasks.values()].map((task) => {
+      const record = { type: 'task', at: new Date().toISOString(), task };
+      return JSON.stringify(this.keys.length ? encryptJson(record, this.keys[0]) : record);
+    });
+    writeFileSync(this.file, lines.length ? `${lines.join('\n')}\n` : '', { encoding: 'utf8', mode: 0o600 });
     this.persistBytes = existsSync(this.file) ? statSync(this.file).size : 0;
+    this.needsEncryption = false;
+  }
+
+  refreshSecretKeys(settings) {
+    this.keys = deriveSecretKeys(settings || this.settings || {});
+    try { this.compact(); } catch { /* 下次写盘再迁移 */ }
   }
 
   sweep() {

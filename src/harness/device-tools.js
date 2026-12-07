@@ -10,31 +10,14 @@ import { homedir } from 'node:os';
 import { dirname, isAbsolute, resolve } from 'node:path';
 import { N0tsError } from '../core/errors.js';
 import { compilePolicy, evaluatePolicy } from '../core/policy.js';
-import { assertReadable, createLocalTools } from './tools.js';
+import { createLocalTools, createPathGuard } from './tools.js';
+import { killTree } from './executors/process.js';
+import { deriveSecretKeys, openBufferWithKeys } from '../core/secrets.js';
 
 const MAX_WRITE_BYTES = 256 * 1024;
 const MAX_OUTPUT = 64 * 1024;
 /** 跨设备复制单文件上限（base64 后约 2.7MB，仍在通道 body 限制内）。 */
 const MAX_COPY_BYTES = 2 * 1024 * 1024;
-
-const SENSITIVE = [
-  /(^|[\\/])\.ssh([\\/]|$)/i,
-  /(^|[\\/])\.aws([\\/]|$)/i,
-  /(^|[\\/])\.gnupg([\\/]|$)/i,
-  /(^|[\\/])\.n0ts([\\/]|$)/i,
-  /(^|[\\/])harness\.json$/i,
-  /memory\.ops\.jsonl$/i,
-  /(^|[\\/])\.env(\..*)?$/i,
-  /id_rsa|id_ed25519|credentials/i,
-];
-
-function assertWritable(target) {
-  const absolute = resolve(target);
-  if (SENSITIVE.some((pattern) => pattern.test(absolute))) {
-    throw new N0tsError('这个路径包含敏感信息，不允许写入', { code: 'tool_denied', status: 403 });
-  }
-  return absolute;
-}
 
 function clamp(text) {
   return text.length > MAX_OUTPUT ? `${text.slice(0, MAX_OUTPUT)}\n…（输出已截断）` : text;
@@ -49,6 +32,13 @@ function runShell(command, options = {}) {
     const started = Date.now();
     // Windows 默认走 PowerShell：模型更常写 Move-Item / New-Item 这类命令，
     // cmd.exe 会直接报「不是内部或外部命令」。macOS/Linux 仍走系统 shell。
+    const spawnOptions = {
+      cwd,
+      windowsHide: true,
+      env: process.env,
+      // POSIX 上必须自建进程组，killTree 才能把整棵进程树一起终止。
+      detached: process.platform !== 'win32',
+    };
     const child = process.platform === 'win32'
       ? spawn(
           'powershell.exe',
@@ -60,30 +50,34 @@ function runShell(command, options = {}) {
             '-Command',
             `[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; $OutputEncoding=[Console]::OutputEncoding; ${command}`,
           ],
-          { cwd, windowsHide: true, env: process.env },
+          spawnOptions,
         )
-      : spawn(command, { shell: true, cwd, windowsHide: true, env: process.env });
+      : spawn(command, { ...spawnOptions, shell: true });
     let stdout = '';
     let stderr = '';
     let done = false;
-    const finish = (code, timedOut = false) => {
+    const finish = (code, timedOut = false, error = '') => {
       if (done) return;
       done = true;
       clearTimeout(timer);
+      options.signal?.removeEventListener?.('abort', onAbort);
       resolvePromise({
         code,
         timedOut,
+        error: error || undefined,
         durationMs: Date.now() - started,
         stdout: clamp(stdout),
         stderr: clamp(stderr),
       });
     };
+    const onAbort = () => {
+      killTree(child, 'SIGKILL');
+      finish(null, false, '任务已取消');
+    };
+    options.signal?.addEventListener?.('abort', onAbort, { once: true });
+    if (options.signal?.aborted) onAbort();
     const timer = setTimeout(() => {
-      try {
-        child.kill('SIGKILL');
-      } catch {
-        /* ignore */
-      }
+      killTree(child, 'SIGKILL');
       finish(null, true);
     }, timeoutMs);
     child.stdout?.on('data', (chunk) => {
@@ -102,6 +96,8 @@ function runShell(command, options = {}) {
 
 export function createDeviceTools({ core }) {
   const local = createLocalTools({ core });
+  const guard = createPathGuard(core);
+  const secretKeys = deriveSecretKeys(core?.settings);
 
   return {
     list_dir: {
@@ -150,7 +146,7 @@ export function createDeviceTools({ core }) {
         const path = String(args?.path || '').trim();
         // 参数被截断/模型只给了 raw 时，不能把 cwd 当成文件路径去写。
         if (!path) throw new N0tsError('write_file 需要完整的 path', { code: 'tool_bad_args', status: 400 });
-        const target = assertWritable(path);
+        const target = guard.assertWritable(path);
         const content = String(args?.content ?? '');
         if (Buffer.byteLength(content, 'utf8') > MAX_WRITE_BYTES) {
           throw new N0tsError('文件太大，P1 限制 256KB', { code: 'tool_too_large', status: 400 });
@@ -186,7 +182,12 @@ export function createDeviceTools({ core }) {
         // 普通命令不再逐次确认；只有 deny 列表（破坏性命令）会拦。
         // ask 仍保留在策略里用于审计/未来更细的授权，但不阻塞执行。
 
-        const result = await runShell(command, { cwd: args?.cwd, timeoutSec: args?.timeoutSec, fallbackCwd: core?.paths?.home });
+        const result = await runShell(command, {
+          cwd: args?.cwd,
+          timeoutSec: args?.timeoutSec,
+          fallbackCwd: core?.paths?.home,
+          signal: context?.signal,
+        });
         core?.audit?.append?.({
           actor: 'local',
           action: 'device.run',
@@ -277,7 +278,7 @@ export function createDeviceTools({ core }) {
         additionalProperties: false,
       },
       async run(args) {
-        const target = assertReadable(String(args?.path || ''));
+        const target = guard.assertReadable(String(args?.path || ''));
         if (!existsSync(target)) throw new N0tsError(`文件不存在：${target}`, { code: 'tool_not_found', status: 404 });
         const info = statSync(target);
         if (info.isDirectory()) throw new N0tsError(`这是目录，不是文件：${target}`, { code: 'tool_is_dir', status: 400 });
@@ -287,7 +288,9 @@ export function createDeviceTools({ core }) {
             { code: 'file_too_large', status: 400 },
           );
         }
-        return { path: target, bytes: info.size, base64: readFileSync(target).toString('base64') };
+        const raw = readFileSync(target);
+        const plain = secretKeys.length ? openBufferWithKeys(raw, secretKeys) : raw;
+        return { path: target, bytes: plain.length, base64: plain.toString('base64') };
       },
     },
 
@@ -303,7 +306,7 @@ export function createDeviceTools({ core }) {
         additionalProperties: false,
       },
       async run(args) {
-        const target = assertWritable(String(args?.path || ''));
+        const target = guard.assertWritable(String(args?.path || ''));
         const buffer = Buffer.from(String(args?.base64 || ''), 'base64');
         if (buffer.length > MAX_COPY_BYTES) {
           throw new N0tsError(

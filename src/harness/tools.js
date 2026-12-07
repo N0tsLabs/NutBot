@@ -15,9 +15,10 @@ import {
   statSync,
   writeFileSync,
 } from 'node:fs';
-import { basename, dirname, join, relative, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { homedir } from 'node:os';
 import { N0tsError } from '../core/errors.js';
+import { deriveSecretKeys, openBufferWithKeys } from '../core/secrets.js';
 
 const MAX_READ_BYTES = 256 * 1024;
 const MAX_READ_LINES = 2000;
@@ -47,23 +48,53 @@ const SKIP_DIRS = new Set([
   '__pycache__', '.venv', 'venv', '.idea', '.gradle',
 ]);
 
-const isDenied = (target) => DENY.some((pattern) => pattern.test(resolve(target)));
+const isDeniedName = (target) => DENY.some((pattern) => pattern.test(resolve(target)));
 
-function assertReadable(target) {
-  const absolute = resolve(target);
-  if (isDenied(absolute)) {
-    throw new N0tsError('这个路径包含敏感信息，不允许读取', { code: 'tool_denied', status: 403 });
-  }
-  return absolute;
+function isInside(root, target) {
+  if (!root) return false;
+  const rel = relative(resolve(root), resolve(target));
+  return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
 }
 
-function assertWritable(target) {
-  const absolute = resolve(target);
-  if (isDenied(absolute)) {
-    throw new N0tsError('这个路径包含敏感信息，不允许写入', { code: 'tool_denied', status: 403 });
-  }
-  return absolute;
+/**
+ * 路径策略：除了文件名黑名单，还要把整个 data/、logs/ 和 harness.json 设为禁区。
+ * 只放行聊天附件目录（模型需要读取用户刚上传的文件）。
+ */
+export function createPathGuard(core) {
+  const paths = core?.paths || {};
+  const roots = [paths.harness, paths.dataDir, paths.logsDir].filter(Boolean);
+  const uploads = paths.uploadsDir || '';
+
+  const isDenied = (target) => {
+    const absolute = resolve(target);
+    if (uploads && isInside(uploads, absolute)) return false;
+    if (isDeniedName(absolute)) return true;
+    return roots.some((root) => isInside(root, absolute));
+  };
+
+  const assertReadable = (target) => {
+    const absolute = resolve(String(target || ''));
+    if (isDenied(absolute)) {
+      throw new N0tsError('这个路径包含敏感信息，不允许读取', { code: 'tool_denied', status: 403 });
+    }
+    return absolute;
+  };
+
+  const assertWritable = (target) => {
+    const absolute = resolve(String(target || ''));
+    if (isDenied(absolute)) {
+      throw new N0tsError('这个路径包含敏感信息，不允许写入', { code: 'tool_denied', status: 403 });
+    }
+    return absolute;
+  };
+
+  return { isDenied, assertReadable, assertWritable };
 }
+
+// 保留无 core 上下文的旧接口（测试/工具脚本使用）。
+const defaultGuard = createPathGuard(null);
+const assertReadable = defaultGuard.assertReadable;
+const assertWritable = defaultGuard.assertWritable;
 
 function displayPath(target) {
   const home = homedir();
@@ -167,6 +198,10 @@ function* walkFiles(root, depth = 0) {
 /** @param {{ core?: any }} [options] */
 export function createLocalTools({ core } = {}) {
   const logger = core?.logger;
+  const guard = createPathGuard(core);
+  const secretKeys = deriveSecretKeys(core?.settings);
+  // data/uploads 里的附件是加密的；read_file/grep 读的时候透明解密。
+  const decodeFile = (buffer) => (secretKeys.length ? openBufferWithKeys(buffer, secretKeys) : buffer);
 
   return {
     list_dir: {
@@ -180,7 +215,7 @@ export function createLocalTools({ core } = {}) {
         additionalProperties: false,
       },
       async run(args) {
-        const target = assertReadable(String(args?.path || ''));
+        const target = guard.assertReadable(String(args?.path || ''));
         if (!existsSync(target)) throw new N0tsError(`目录不存在：${target}`, { code: 'tool_not_found', status: 404 });
         if (!statSync(target).isDirectory()) throw new N0tsError(`不是目录：${target}`, { code: 'tool_not_dir', status: 400 });
 
@@ -224,11 +259,12 @@ export function createLocalTools({ core } = {}) {
         additionalProperties: false,
       },
       async run(args) {
-        const target = assertReadable(String(args?.path || ''));
+        const target = guard.assertReadable(String(args?.path || ''));
         if (!existsSync(target)) throw new N0tsError(`文件不存在：${target}`, { code: 'tool_not_found', status: 404 });
         const { info, buffer } = readPrefix(target);
-        assertText(buffer, target);
-        const text = buffer.toString('utf8');
+        const plain = decodeFile(buffer);
+        assertText(plain, target);
+        const text = plain.toString('utf8');
         const lines = text.split('\n');
         const totalLines = lines.length;
         const offset = Math.min(Math.max(1, Number(args?.offset) || 1), totalLines || 1);
@@ -240,12 +276,12 @@ export function createLocalTools({ core } = {}) {
         return {
           path: target,
           display: displayPath(target),
-          bytes: info.size,
+          bytes: plain.length,
           totalLines,
           offset,
           endLine: end,
           next: end < totalLines ? end + 1 : null,
-          truncated: info.size > MAX_READ_BYTES || end < totalLines,
+          truncated: plain.length > MAX_READ_BYTES || end < totalLines,
           text: page,
         };
       },
@@ -265,7 +301,7 @@ export function createLocalTools({ core } = {}) {
         additionalProperties: false,
       },
       async run(args) {
-        const target = assertWritable(String(args?.path || ''));
+        const target = guard.assertWritable(String(args?.path || ''));
         if (!target) throw new N0tsError('write_file 需要 path', { code: 'tool_bad_args', status: 400 });
         const content = String(args?.content ?? '');
         if (Buffer.byteLength(content, 'utf8') > MAX_WRITE_BYTES) {
@@ -298,7 +334,7 @@ export function createLocalTools({ core } = {}) {
         additionalProperties: false,
       },
       async run(args) {
-        const target = assertWritable(String(args?.path || ''));
+        const target = guard.assertWritable(String(args?.path || ''));
         if (!existsSync(target)) throw new N0tsError(`文件不存在：${target}`, { code: 'tool_not_found', status: 404 });
         const oldString = String(args?.oldString ?? '');
         const newString = String(args?.newString ?? '');
@@ -381,7 +417,7 @@ export function createLocalTools({ core } = {}) {
       async run(args) {
         const pattern = String(args?.pattern || '');
         if (!pattern) throw new N0tsError('pattern 不能为空', { code: 'tool_bad_args', status: 400 });
-        const root = assertReadable(String(args?.path || process.cwd()));
+        const root = guard.assertReadable(String(args?.path || process.cwd()));
         if (!existsSync(root)) throw new N0tsError(`路径不存在：${root}`, { code: 'tool_not_found', status: 404 });
         const limit = Math.min(MAX_SEARCH_MATCHES, Math.max(1, Number(args?.limit) || 100));
         const source = args?.literal ? pattern.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') : pattern;
@@ -399,7 +435,7 @@ export function createLocalTools({ core } = {}) {
         let truncated = false;
         for (const file of files) {
           if (searched >= MAX_SEARCH_FILES) { truncated = true; break; }
-          if (isDenied(file)) continue;
+          if (guard.isDenied(file)) continue;
           let info;
           try {
             info = statSync(file);
@@ -412,9 +448,9 @@ export function createLocalTools({ core } = {}) {
           searched += 1;
           let text = '';
           try {
-            const buffer = readFileSync(file);
-            if (buffer.subarray(0, 8192).includes(0)) continue;
-            text = buffer.toString('utf8');
+            const plain = decodeFile(readFileSync(file));
+            if (plain.subarray(0, 8192).includes(0)) continue;
+            text = plain.toString('utf8');
           } catch {
             continue;
           }
@@ -446,7 +482,7 @@ export function createLocalTools({ core } = {}) {
       async run(args) {
         const pattern = String(args?.pattern || '').trim();
         if (!pattern) throw new N0tsError('pattern 不能为空', { code: 'tool_bad_args', status: 400 });
-        const root = assertReadable(String(args?.path || process.cwd()));
+        const root = guard.assertReadable(String(args?.path || process.cwd()));
         if (!existsSync(root)) throw new N0tsError(`路径不存在：${root}`, { code: 'tool_not_found', status: 404 });
         if (!statSync(root).isDirectory()) throw new N0tsError(`不是目录：${root}`, { code: 'tool_not_dir', status: 400 });
         const limit = Math.min(500, Math.max(1, Number(args?.limit) || 200));
@@ -454,7 +490,7 @@ export function createLocalTools({ core } = {}) {
         const matchName = !pattern.includes('/') && !pattern.includes('\\');
         const files = [];
         for (const file of walkFiles(root)) {
-          if (isDenied(file)) continue;
+          if (guard.isDenied(file)) continue;
           const rel = relative(root, file).replace(/\\/g, '/');
           if (!regex.test(rel) && !(matchName && regex.test(basename(file)))) continue;
           files.push({ path: file, relative: rel });

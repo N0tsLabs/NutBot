@@ -89,7 +89,13 @@ test('局域网 peer 没设密码时可以直接匹配，服务器仍然必须�
     for (const instance of instances) await instance.close().catch(() => {});
     for (const home of Object.values(homes)) rmSync(home, { recursive: true, force: true });
   });
-  const peer = await startHarness({ home: homes.peer, port: 0, host: '127.0.0.1', logger: silent, init: { name: '局域网主机', deviceName: '电脑A' } });
+  const peer = await startHarness({
+    home: homes.peer,
+    port: 0,
+    host: '127.0.0.1',
+    logger: silent,
+    init: { name: '局域网主机', deviceName: '电脑A', allowOpenJoin: true },
+  });
   const client = await startHarness({ home: homes.client, port: 0, host: '127.0.0.1', logger: silent });
   instances.push(peer, client);
   assert.equal((await fetch(`${base(peer.port)}/join/info`).then((r) => r.json())).lanOpen, true);
@@ -110,6 +116,26 @@ test('局域网 peer 没设密码时可以直接匹配，服务器仍然必须�
   instances.push(server, serverClient);
   await assert.rejects(
     () => serverClient.core.joinServer({ serverUrl: base(server.port), password: '', deviceName: '电脑C' }),
+    /加入密码/,
+  );
+});
+
+test('局域网 peer 默认不允许免密码加入；只有显式打开 allowOpenJoin 才行', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'n0ts-lan-closed-'));
+  const clientHome = mkdtempSync(join(tmpdir(), 'n0ts-lan-closed-client-'));
+  const peer = await startHarness({ home, port: 0, host: '127.0.0.1', logger: silent, init: { name: '单机', deviceName: '本机' } });
+  const client = await startHarness({ home: clientHome, port: 0, host: '127.0.0.1', logger: silent });
+  t.after(async () => {
+    await peer.close();
+    await client.close();
+    rmSync(home, { recursive: true, force: true });
+    rmSync(clientHome, { recursive: true, force: true });
+  });
+
+  const info = await fetch(`${base(peer.port)}/join/info`).then((res) => res.json());
+  assert.equal(info.lanOpen, false);
+  await assert.rejects(
+    () => client.core.joinServer({ serverUrl: base(peer.port), password: '', deviceName: '另一台' }),
     /加入密码/,
   );
 });

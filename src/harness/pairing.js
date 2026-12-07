@@ -14,6 +14,7 @@ import {
 } from 'node:crypto';
 import { N0tsError, unauthorized } from '../core/errors.js';
 import { currentEpoch } from '../core/config.js';
+import { assertAndroidTransport } from '../core/transport.js';
 
 const SIGN_PREFIX = 'n0ts-peer-v1';
 const MAX_SKEW_MS = 120 * 1000;
@@ -126,6 +127,7 @@ export function normalizeEndpoint(endpoint) {
 export async function peerRequest(options) {
   const method = (options.method || 'POST').toUpperCase();
   const endpoint = normalizeEndpoint(options.endpoint);
+  assertAndroidTransport(endpoint);
   const bodyBuffer =
     options.raw !== undefined
       ? Buffer.isBuffer(options.raw)

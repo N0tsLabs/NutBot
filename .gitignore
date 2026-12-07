@@ -13,6 +13,7 @@ Thumbs.db
 .smoke/
 .edge-profile/
 release/
+release-package-test/
 coverage/
 release-backups/
 work/

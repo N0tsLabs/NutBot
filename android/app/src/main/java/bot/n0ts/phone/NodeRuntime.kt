@@ -73,6 +73,7 @@ object NodeRuntime {
             "LD_LIBRARY_PATH" to nativeDir(context).absolutePath,
             "HOME" to File(root, "home").absolutePath,
             "TMPDIR" to File(root, "home").absolutePath,
+            "N0TS_ANDROID" to "1",
             "NODE_OPTIONS" to "--no-warnings --dns-result-order=ipv4first",
         )
         val command = mutableListOf(node.absolutePath, scriptFile.absolutePath)
@@ -214,6 +215,7 @@ object NodeRuntime {
             "HOME" to home.absolutePath,
             "TMPDIR" to home.absolutePath,
             "N0TS_HOME" to home.absolutePath,
+            "N0TS_ANDROID" to "1",
             "N0TS_PORT" to "17890",
             "N0TS_HOST" to if (context.getSharedPreferences("nutbot", Context.MODE_PRIVATE).getBoolean("lanAccess", false)) "0.0.0.0" else "127.0.0.1",
             // 内嵌 Node 用 Termux 的 OpenSSL，自带证书路径在手机上不存在，指到系统 CA 包；

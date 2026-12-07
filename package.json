@@ -36,9 +36,9 @@
     "backup": "node scripts/backup-before-build.mjs",
     "live:local": "node scripts/live-local.mjs",
     "live:lan": "node scripts/live-lan.mjs",
-    "dist": "node scripts/backup-before-build.mjs && electron-builder",
-    "dist:dir": "electron-builder --dir",
-    "dist:win": "node scripts/backup-before-build.mjs && electron-builder --win --publish never",
+    "dist": "node scripts/fix-windows-integrity.mjs && node scripts/backup-before-build.mjs && electron-builder",
+    "dist:dir": "node scripts/fix-windows-integrity.mjs && electron-builder --dir",
+    "dist:win": "node scripts/fix-windows-integrity.mjs && node scripts/backup-before-build.mjs && electron-builder --win --publish never",
     "dist:mac": "node scripts/backup-before-build.mjs && electron-builder --mac --publish never",
     "dist:mac:unsigned": "node scripts/backup-before-build.mjs && CSC_IDENTITY_AUTO_DISCOVERY=false electron-builder --mac --publish never",
     "dist:android": "node scripts/build-android.mjs",
@@ -87,7 +87,7 @@
       {
         "provider": "github",
         "owner": "N0tsLabs",
-        "repo": "N0tsBot"
+        "repo": "NutBot"
       }
     ],
     "mac": {
@@ -145,11 +145,11 @@
   "productName": "坚果助手",
   "repository": {
     "type": "git",
-    "url": "https://github.com/N0tsLabs/N0tsBot.git"
+    "url": "https://github.com/N0tsLabs/NutBot.git"
   },
-  "homepage": "https://github.com/N0tsLabs/N0tsBot#readme",
+  "homepage": "https://github.com/N0tsLabs/NutBot#readme",
   "bugs": {
-    "url": "https://github.com/N0tsLabs/N0tsBot/issues"
+    "url": "https://github.com/N0tsLabs/NutBot/issues"
   },
   "dependencies": {
     "@koishijs/plugin-adapter-lark": "^3.12.6",

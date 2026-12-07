@@ -4,8 +4,13 @@
  */
 const { contextBridge, ipcRenderer } = require('electron');
 
-const tokenArg = process.argv.find((arg) => arg.startsWith('--n0ts-token='));
-const token = tokenArg ? tokenArg.slice('--n0ts-token='.length) : '';
+// 同步 IPC 只发生在窗口首次加载时；token 不进入进程命令行。
+let token = '';
+try {
+  token = String(ipcRenderer.sendSync('n0ts:get-token') || '');
+} catch {
+  token = '';
+}
 
 contextBridge.exposeInMainWorld('n0tsDesktop', {
   isDesktop: true,

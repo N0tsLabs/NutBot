@@ -9,6 +9,7 @@
  * P0 只做本机只读工具；多设备工具、审批、流式 token 是下一步。
  */
 import { randomId } from '../core/ids.js';
+import { deriveSecretKeys, encryptBuffer } from '../core/secrets.js';
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 
@@ -745,7 +746,9 @@ export class ChatService {
       for (const file of files) {
         const safe = file.name.replace(/[\\/:*?"<>|]/g, '_').slice(0, 80) || 'file';
         const target = join(this.core.paths.uploadsDir, `${file.sha.slice(0, 8)}-${safe}`);
-        writeFileSync(target, this.core.blobs.read(file.sha));
+        const contents = this.core.blobs.read(file.sha);
+        const keys = deriveSecretKeys(this.core.settings);
+        writeFileSync(target, keys.length ? encryptBuffer(contents, keys[0]) : contents, { mode: 0o600 });
         savedFiles.push({ ...file, path: target });
       }
     }
@@ -1252,7 +1255,7 @@ export class ChatService {
             }
             // 批准后重新广播一次，界面继续显示「正在做什么」。
             this.emit({ type: 'tool.start', runId, name: call.name, args });
-            result = await abortable(withToolTimeout(call.name, tool.run(args, { approved }), this.toolTimeouts), signal);
+            result = await abortable(withToolTimeout(call.name, tool.run(args, { approved, signal }), this.toolTimeouts), signal);
           } catch (err) {
             ok = false;
             result = { error: err.message };

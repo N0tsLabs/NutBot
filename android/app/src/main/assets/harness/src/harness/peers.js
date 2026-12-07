@@ -125,10 +125,15 @@ export class PeerManager {
 
       for (;;) {
         const outgoing = this.memory.since(pushed, this.syncConfig.batchSize);
+        // 本机日志压缩后，游标可能永远落在 baseSeq 之前。这时不能再推增量，
+        // 而是把当前物化状态作为快照推给对端。
+        const outgoingSnapshot = outgoing.needSnapshot ? this.memory.snapshot() : null;
         let response;
         try {
           response = await this.call(peer, '/peer/sync', {
-            body: { since: cursor, ops: outgoing.ops },
+            body: outgoingSnapshot
+              ? { since: cursor, snapshot: outgoingSnapshot }
+              : { since: cursor, ops: outgoing.ops },
             timeoutMs: this.syncConfig.timeoutMs,
           });
         } catch (err) {
@@ -141,20 +146,26 @@ export class PeerManager {
         }
         lastResponse = response;
 
+        if (response?.snapshot) this.memory.ingestSnapshot(response.snapshot);
         const incoming = Array.isArray(response?.ops) ? response.ops : [];
         if (incoming.length) this.memory.ingest(incoming);
-        if (incoming.length) {
+        if (response?.snapshot && typeof response.snapshot.latestSeq === 'number') {
+          cursor = response.snapshot.latestSeq;
+        } else if (incoming.length) {
           cursor = incoming[incoming.length - 1].seq;
         } else if (typeof response?.lastSeq === 'number') {
           cursor = Math.max(cursor, response.lastSeq);
         }
-        if (outgoing.ops.length) pushed = outgoing.ops[outgoing.ops.length - 1].seq;
+        if (outgoingSnapshot) pushed = outgoingSnapshot.latestSeq;
+        else if (outgoing.ops.length) pushed = outgoing.ops[outgoing.ops.length - 1].seq;
 
         this.cursors.set(peer.id, cursor);
         this.pushed.set(peer.id, pushed);
 
         rounds += 1;
-        const more = Boolean(response?.hasMore) || outgoing.ops.length === this.syncConfig.batchSize;
+        const more = Boolean(response?.hasMore)
+          || (!outgoingSnapshot && outgoing.ops.length === this.syncConfig.batchSize)
+          || (outgoingSnapshot && this.memory.oplog.latestSeq > pushed);
         if (!more || rounds > 20) break;
       }
 

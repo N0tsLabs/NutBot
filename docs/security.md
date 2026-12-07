@@ -105,17 +105,23 @@ sig = base64url(HMAC-SHA256(harnessKey, canonical))
 
 ```
 <软件目录>/harness.json     共享密钥、设备 ID、uiToken   ← 最敏感
-<软件目录>/data/memory.ops.jsonl   全部共享状态（人格/记忆/名册/模型 Key）
-<软件目录>/data/tasks.jsonl        本机任务历史
-<软件目录>/data/audit.jsonl        本机审计
-<软件目录>/data/blobs/             附件
+<软件目录>/data/memory.ops.jsonl   全部共享状态（加密；密钥派生自 harness.json）
+<软件目录>/data/memory.snapshot.json 物化快照（加密）
+<软件目录>/data/tasks.jsonl        本机任务历史（加密）
+<软件目录>/data/audit.jsonl        本机审计（加密，敏感字段仍会脱敏）
+<软件目录>/data/phone-secrets.json 手机长期令牌（加密，只在本机，不进共享 op log）
+<软件目录>/data/blobs/             附件（加密）
+<软件目录>/data/uploads/           聊天附件副本（加密；read_file/grep 会透明解密）
 ```
 
 服务端版本把 `<软件目录>` 换成服务端部署目录；本地版就是软件所在目录。
-这些文件是明文。需要更强保护时：把整个软件目录放进加密卷（BitLocker/FileVault/LUKS），或用系统账号权限隔离。
+`memory.ops.jsonl`、`memory.snapshot.json`、`tasks.jsonl`、`audit.jsonl`、`phone-secrets.json`、
+`blobs/` 和 `uploads/` 都使用共享密钥派生出的 AES-256-GCM 密钥加密。`harness.json` 和
+`logs/` 仍是明文，需要更强保护时把整个软件目录放进加密卷（BitLocker/FileVault/LUKS），
+或用系统账号权限隔离。
 
-> **模型 API Key 也在共享状态里**（`config/models`），这样多设备只需配置一次。
-> 代价是：任何能拿到 `harness.json` 或同步数据的人都能看到 Key。
+> **模型 API Key 也在共享状态里**（`config/models`），这样多设备只需配置一次；
+> 它在 op log/快照里是密文，但持有 `harness.json` 的设备仍能解开。
 > 如果介意，把 Key 限制额度、按设备分别配置，或不要在多设备间共享这个 Harness。
 
 ## 9. 中继端到端加密
@@ -153,7 +159,7 @@ A → B：
 
 | 缺口 | 影响 | 计划 |
 |---|---|---|
-| 静态加密 | 本地文件明文 | 依赖磁盘加密；v0.3 可选 vault |
+| 静态加密 | 记忆、快照、任务、审计、附件、上传副本、手机令牌已用共享密钥加密；`harness.json` 与日志仍是明文 | 依赖磁盘加密；v0.3 可选 vault 覆盖密钥与日志 |
 | Toast 通知（Windows 未安装） | 开发版跳过通知 | 安装后由系统注册 |
 | 审计防篡改 | 仅追加 + 轮转 | 可复用记忆哈希链 |
 | 设备认证的细粒度 | 所有设备权限相同 | v0.4 角色 |
@@ -162,9 +168,9 @@ A → B：
 | 广播仍为明文 | 服务器聚合任务列表时能看到任务元数据 | 视需要改为逐设备密封 |
 | 加入密码离线猜解 | 弱密码可被离线爆破，IP 限流覆盖不到 | 强制长密码 / 改用 PAKE |
 | 反代后的真实 IP | 当前只取 socket IP，所有客户端共用一个限流桶 | 可信代理下读取 X-Forwarded-For |
-| 未登录 bootstrap | 会返回设备名、内网地址、数据目录和统计 | 公开接口只返回最小字段 |
-| 点击劫持 | CSP 缺少 `frame-ancestors`，页面可被 iframe | 加 `X-Frame-Options` / `frame-ancestors` |
-| 限流表清理 | 大量来源 IP 下内存会持续增长 | 定时调用 RateLimiter.cleanup |
+| 无密码局域网加入 | 默认关闭；只有显式 `allowOpenJoin` / `N0TS_ALLOW_OPEN_JOIN=1` 才允许免密码匹配 | 需要多设备时建议直接设置加入密码 |
+| 首次初始化 | 未初始化时 `/api/harness/init`、`/api/join`、`/api/setup/*` 只允许本机访问；状态变更接口强制 JSON Content-Type | 公网部署仍建议先在本机完成初始化 |
+| 静态文件权限 | `harness.json` 与数据/日志文件按 0600 创建；Windows 依赖目录 ACL | 多用户 Unix 主机仍建议把整个安装目录放到独立账号下 |
 
 ## 11. 红线
 

@@ -10,6 +10,7 @@
  */
 import { N0tsError } from '../core/errors.js';
 import { sleep } from '../core/ids.js';
+import { assertAndroidTransport } from '../core/transport.js';
 
 export class ServerLink {
   /**
@@ -89,6 +90,7 @@ export class ServerLink {
   }
 
   async connectOnce() {
+    assertAndroidTransport(this.serverUrl);
     const controller = new AbortController();
     this.controller = controller;
     const response = await fetch(`${this.serverUrl}/link/stream`, {
@@ -228,6 +230,7 @@ export class ServerLink {
   }
 
   async post(path, body) {
+    assertAndroidTransport(this.serverUrl);
     const response = await fetch(`${this.serverUrl}${path}`, {
       method: 'POST',
       headers: {

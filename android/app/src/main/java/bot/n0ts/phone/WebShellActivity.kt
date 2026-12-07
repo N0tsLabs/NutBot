@@ -193,9 +193,11 @@ class WebShellActivity : AppCompatActivity() {
             domStorageEnabled = true
             databaseEnabled = true
             mediaPlaybackRequiresUserGesture = false
-            allowFileAccess = true
+            // 页面来自本机内核，不需要读 file://；关掉可以降低 JS 注入后的文件读取面。
+            allowFileAccess = false
+            allowContentAccess = false
             cacheMode = WebSettings.LOAD_DEFAULT
-            mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+            mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
         }
         webView.addJavascriptInterface(NativeBridge(), "NutBotNative")
         webView.webViewClient = object : WebViewClient() {
@@ -212,6 +214,12 @@ class WebShellActivity : AppCompatActivity() {
         }
         webView.webChromeClient = object : WebChromeClient() {
             override fun onPermissionRequest(request: PermissionRequest) {
+                // 只信任本机内核页面，绝不把摄像头/麦克风权限授予任意第三方页面。
+                val host = request.origin?.host ?: ""
+                if (host != "127.0.0.1" && host != "localhost") {
+                    request.deny()
+                    return
+                }
                 runOnUiThread { request.grant(request.resources) }
             }
 

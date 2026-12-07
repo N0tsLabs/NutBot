@@ -9,8 +9,11 @@
  * 传输用 HTTP 长轮询而不是 WebSocket：手机在后台被系统冻结时，
  * 长轮询断开重连的成本更低，也更容易在 Android 上稳定保活。
  */
-import { randomId } from '../core/ids.js';
+import { randomInt } from 'node:crypto';
+import { randomId, safeEqual } from '../core/ids.js';
 import { N0tsError } from '../core/errors.js';
+import { readJson, writeJsonAtomic } from '../core/config.js';
+import { deriveSecretKeys, encryptJson, isEncrypted, openWithKeys } from '../core/secrets.js';
 
 const PHONE_PREFIX = 'phone/';
 const PAIR_TTL_MS = 10 * 60 * 1000;
@@ -26,6 +29,9 @@ export class PhoneBridge {
   constructor(options) {
     this.core = options.core;
     this.logger = options.logger || null;
+    // 令牌属于“这台机器上的配对关系”，不写进共享 op log，避免被同步到其它设备/备份。
+    this.secretsFile = options.secretsFile
+      || (this.core?.paths?.phoneSecrets ? this.core.paths.phoneSecrets : '');
     /** phoneId -> { id, name, model, token, capabilities, lastSeen } */
     this.phones = new Map();
     /** phoneId -> 命令队列 */
@@ -39,21 +45,81 @@ export class PhoneBridge {
   }
 
   load() {
+    const secrets = this.loadSecrets();
+    let migrated = false;
     const entries = this.core.state?.memory?.list?.({ prefix: PHONE_PREFIX, limit: 50 }) || [];
     for (const entry of entries) {
-      const phone = entry.value;
-      if (phone?.id && phone?.token) this.phones.set(phone.id, phone);
+      const phone = { ...entry.value };
+      if (!phone?.id) continue;
+      if (phone.token && !secrets[phone.id]) {
+        // 老版本把令牌放在共享状态里：迁移到本机文件，并从共享状态移除。
+        secrets[phone.id] = phone.token;
+        migrated = true;
+      }
+      const token = secrets[phone.id] || phone.token || '';
+      if (!token) continue;
+      phone.token = token;
+      this.phones.set(phone.id, phone);
+      if (this.secretsFile && entry.value?.token) {
+        const { token: _removed, ...clean } = phone;
+        this.core.state.set(`${PHONE_PREFIX}${phone.id}`, clean);
+      }
+    }
+    if (migrated || this.needsSecretEncryption) this.saveSecrets(secrets);
+  }
+
+  loadSecrets() {
+    if (!this.secretsFile) return {};
+    try {
+      const data = readJson(this.secretsFile, { phones: {} });
+      const keys = deriveSecretKeys(this.core?.settings);
+      const plain = isEncrypted(data) ? openWithKeys(data, keys) : data;
+      if (isEncrypted(data)) {
+        // 已经加密的文件不再处理。
+      } else if (keys.length && data && typeof data === 'object') {
+        // 旧版明文令牌文件：读出来后在下次保存时转成密文。
+        this.needsSecretEncryption = true;
+      }
+      return plain?.phones && typeof plain.phones === 'object' ? { ...plain.phones } : {};
+    } catch (err) {
+      this.logger?.warn?.('手机令牌文件损坏，已忽略', { error: err.message });
+      return {};
+    }
+  }
+
+  saveSecrets(secrets) {
+    if (!this.secretsFile) return;
+    try {
+      const keys = deriveSecretKeys(this.core?.settings);
+      const payload = { version: 2, phones: secrets };
+      writeJsonAtomic(this.secretsFile, keys.length ? encryptJson(payload, keys[0]) : payload);
+      this.needsSecretEncryption = false;
+    } catch (err) {
+      this.logger?.warn?.('手机令牌写入失败', { error: err.message });
     }
   }
 
   save(phone) {
-    this.core.state.set(`${PHONE_PREFIX}${phone.id}`, phone);
+    if (!this.secretsFile) {
+      // 没有本地文件能力时（测试/旧数据）退回共享状态，保证功能可用。
+      this.core.state.set(`${PHONE_PREFIX}${phone.id}`, phone);
+    } else {
+      const { token, ...publicPhone } = phone;
+      this.core.state.set(`${PHONE_PREFIX}${phone.id}`, publicPhone);
+      if (token) {
+        const secrets = this.loadSecrets();
+        if (secrets[phone.id] !== token) {
+          secrets[phone.id] = token;
+          this.saveSecrets(secrets);
+        }
+      }
+    }
     this.core.kick?.();
   }
 
   /** 本机内核给自己发一个内部配对码（用户不可见），换长期手机令牌。 */
   startPairing(options = {}) {
-    const code = String(Math.floor(100000 + Math.random() * 900000));
+    const code = String(randomInt(100000, 1000000));
     this.pairing = { code, expiresAt: Date.now() + PAIR_TTL_MS };
     return {
       code,
@@ -94,7 +160,7 @@ export class PhoneBridge {
 
   assertPhone(phoneId, token) {
     const phone = this.phones.get(String(phoneId || ''));
-    if (!phone || phone.token !== String(token || '')) {
+    if (!phone || !safeEqual(phone.token, String(token || ''))) {
       throw new N0tsError('手机未配对或令牌无效', { code: 'phone_unauthorized', status: 401 });
     }
     return phone;
@@ -289,6 +355,13 @@ export class PhoneBridge {
     this.phones.delete(phone.id);
     this.queues.delete(phone.id);
     this.core.state.set(`${PHONE_PREFIX}${phone.id}`, null);
+    if (this.secretsFile) {
+      const secrets = this.loadSecrets();
+      if (secrets[phone.id]) {
+        delete secrets[phone.id];
+        this.saveSecrets(secrets);
+      }
+    }
     this.core.kick?.();
     return { ok: true };
   }

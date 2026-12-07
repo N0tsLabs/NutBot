@@ -918,7 +918,10 @@ async function apiPublic(path, options = {}) {
   try {
     response = await fetch(path, {
       method,
-      headers: options.body ? { 'content-type': 'application/json' } : {},
+      headers: {
+        ...(state.token ? { authorization: `Bearer ${state.token}` } : {}),
+        ...(options.body ? { 'content-type': 'application/json' } : {}),
+      },
       body: options.body ? JSON.stringify(options.body) : undefined,
       signal,
     });
@@ -941,13 +944,6 @@ async function apiPublic(path, options = {}) {
 /* --------------------------------- 启动 --------------------------------- */
 
 async function boot() {
-  try {
-    state.bootstrap = await apiPublic('/api/bootstrap');
-  } catch (err) {
-    $('#boot').innerHTML = `<p>无法连接本机内核：${String(err.message)}</p>`;
-    return;
-  }
-
   // 手机访问：桌面端给出 /#t=<token> 的链接，扫开就自动登录；用完把 token 从地址栏抹掉。
   const hashToken = new URLSearchParams(location.hash.replace(/^#/, '')).get('t');
   if (hashToken) {
@@ -965,6 +961,14 @@ async function boot() {
   }
   if (window.n0tsDesktop?.token) state.token = window.n0tsDesktop.token;
 
+  try {
+    // 有令牌时 bootstrap 返回完整人格/设备信息；没有令牌只返回 initialized 和版本。
+    state.bootstrap = await apiPublic('/api/bootstrap');
+  } catch (err) {
+    $('#boot').innerHTML = `<p>无法连接本机内核：${String(err.message)}</p>`;
+    return;
+  }
+
   if (!state.bootstrap.initialized) {
     showWizard();
     return;
@@ -975,6 +979,8 @@ async function boot() {
   }
   try {
     await api('/api/login', { method: 'POST', body: { token: state.token } });
+    // 登录前拿到的 bootstrap 是最小版本，登录后重新取完整状态。
+    state.bootstrap = await apiPublic('/api/bootstrap');
   } catch {
     showLogin();
     return;

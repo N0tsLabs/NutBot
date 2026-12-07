@@ -23,6 +23,7 @@ export class JoinService {
   info() {
     const hasPassword = Boolean(this.settings.joinSalt && this.settings.joinKey);
     const peer = (this.settings.mode || 'peer') === 'peer';
+    const openJoin = peer && !hasPassword && this.settings.network?.allowOpenJoin === true;
     return {
       ok: true,
       mode: this.settings.mode || 'peer',
@@ -30,9 +31,9 @@ export class JoinService {
       name: this.state.profile().name,
       salt: this.settings.joinSalt || '',
       version: VERSION,
-      joinEnabled: hasPassword || peer,
-      // 局域网 peer 且没设密码：同一内网直接匹配，不需要密码。
-      lanOpen: peer && !hasPassword,
+      joinEnabled: hasPassword || openJoin,
+      // 局域网 peer 且没设密码，并且明确打开了 allowOpenJoin 时，才允许直接匹配。
+      lanOpen: openJoin,
     };
   }
 

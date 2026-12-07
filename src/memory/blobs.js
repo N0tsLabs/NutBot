@@ -5,21 +5,29 @@
  * 另一端按 hash 拉取。天然去重、天然可校验、断点续传只需 Range。
  */
 import { createHash } from 'node:crypto';
-import { createWriteStream, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, unlinkSync } from 'node:fs';
+import { createWriteStream, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { badRequest, notFound } from '../core/errors.js';
+import { deriveSecretKeys, encryptBuffer, isEncryptedBuffer, openBufferWithKeys } from '../core/secrets.js';
 
 const SHA_PATTERN = /^[a-f0-9]{64}$/;
 
 export class BlobStore {
   /**
-   * @param {{ dir: string, maxBytes?: number }} options
+   * @param {{ dir: string, maxBytes?: number, keys?: Buffer[], settings?: any }} options
    */
   constructor(options) {
     this.dir = options.dir;
     this.maxBytes = options.maxBytes || 32 * 1024 * 1024;
-    mkdirSync(this.dir, { recursive: true });
+    this.keys = Array.isArray(options.keys)
+      ? options.keys.slice()
+      : (options.settings ? deriveSecretKeys(options.settings) : []);
+    mkdirSync(this.dir, { recursive: true, mode: 0o700 });
+  }
+
+  refreshSecretKeys(settings) {
+    this.keys = deriveSecretKeys(settings);
   }
 
   pathFor(sha) {
@@ -42,8 +50,9 @@ export class BlobStore {
     const target = this.pathFor(sha);
     mkdirSync(join(this.dir, sha.slice(0, 2)), { recursive: true });
     const tmp = `${target}.tmp-${process.pid}`;
-    const stream = createWriteStream(tmp);
-    stream.end(buffer);
+    const stored = this.keys.length ? encryptBuffer(buffer, this.keys[0]) : buffer;
+    const stream = createWriteStream(tmp, { mode: 0o600 });
+    stream.end(stored);
     return new Promise((resolve, reject) => {
       stream.on('finish', () => {
         renameSync(tmp, target);
@@ -62,29 +71,27 @@ export class BlobStore {
 
   /** 从流写入（大文件），返回摘要。 */
   async putStream(readable) {
-    const sha = createHash('sha256');
+    const chunks = [];
     let size = 0;
-    const tmp = join(this.dir, `.incoming-${process.pid}-${Date.now()}`);
-    readable.on('data', (chunk) => {
+    for await (const chunk of readable) {
       size += chunk.length;
-      sha.update(chunk);
-      if (size > this.maxBytes) readable.destroy(badRequest('文件超过上限'));
-    });
-    await pipeline(readable, createWriteStream(tmp));
-    const digest = sha.digest('hex');
-    const target = this.pathFor(digest);
-    if (!existsSync(target)) {
-      mkdirSync(join(this.dir, digest.slice(0, 2)), { recursive: true });
-      renameSync(tmp, target);
-    } else {
-      unlinkSync(tmp);
+      if (size > this.maxBytes) throw badRequest(`文件超过上限 ${Math.round(this.maxBytes / 1024 / 1024)}MB`);
+      chunks.push(Buffer.from(chunk));
     }
-    return { sha: digest, size };
+    return this.put(Buffer.concat(chunks));
   }
 
   read(sha) {
     if (!this.has(sha)) throw notFound('文件不存在');
-    return readFileSync(this.pathFor(sha));
+    const file = this.pathFor(sha);
+    const raw = readFileSync(file);
+    if (!this.keys.length) return raw;
+    if (!isEncryptedBuffer(raw)) {
+      // 旧版本明文附件：读一次时顺手加密迁移。
+      try { writeFileSync(file, encryptBuffer(raw, this.keys[0]), { mode: 0o600 }); } catch { /* ignore */ }
+      return raw;
+    }
+    return openBufferWithKeys(raw, this.keys);
   }
 
   stat(sha) {

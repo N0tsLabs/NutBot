@@ -14,6 +14,7 @@ import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, s
 import { dirname, join, resolve, sep } from 'node:path';
 import { N0tsError } from './errors.js';
 import { VERSION, n0tsPaths, readJson, writeJsonAtomic } from './config.js';
+import { deriveSecretKeys, openWithKeys } from './secrets.js';
 
 const MANIFEST = 'manifest.json';
 const ITEMS = [
@@ -23,8 +24,10 @@ const ITEMS = [
   'data/tasks.jsonl',
   'data/audit.jsonl',
   'data/links.json',
+  'data/phone-secrets.json',
   'data/catalog.json',
   'data/blobs',
+  'data/uploads',
 ];
 
 function collect(home, relative) {
@@ -43,16 +46,31 @@ function collect(home, relative) {
   return { files: 1, bytes: statSync(source).size };
 }
 
-function readProfileName(oplogFile) {
-  if (!existsSync(oplogFile)) return '';
+function readProfileName(paths, settings) {
+  const keys = deriveSecretKeys(settings || {});
+  const fromEntries = (entries = []) => {
+    const hit = entries.find((entry) => entry?.key === 'harness/profile' && entry.value?.name);
+    return hit ? String(hit.value.name) : '';
+  };
+  try {
+    if (existsSync(paths.snapshot)) {
+      const snapshot = JSON.parse(readFileSync(paths.snapshot, 'utf8'));
+      const plain = openWithKeys(snapshot, keys);
+      const name = fromEntries(plain?.entries || []);
+      if (name) return name;
+    }
+  } catch {
+    /* 快照损坏/密钥不匹配时继续看日志 */
+  }
+  if (!existsSync(paths.oplog)) return '';
   let name = '';
-  for (const line of readFileSync(oplogFile, 'utf8').split('\n')) {
+  for (const line of readFileSync(paths.oplog, 'utf8').split('\n')) {
     if (!line.trim()) continue;
     try {
-      const op = JSON.parse(line);
+      const op = openWithKeys(JSON.parse(line), keys);
       if (op.key === 'harness/profile' && op.value?.name) name = String(op.value.name);
     } catch {
-      /* 跳过损坏行，不影响导出 */
+      /* 跳过损坏行/未知密钥行，不影响导出 */
     }
   }
   return name;
@@ -92,7 +110,7 @@ export function exportHarness(options = {}) {
     appVersion: VERSION,
     exportedAt: new Date().toISOString(),
     harnessId: settings.harnessId || '',
-    harnessName: readProfileName(paths.oplog),
+    harnessName: String(options.harnessName || '') || readProfileName(paths, settings),
     deviceName: settings.device?.name || '',
     mode: settings.mode || 'peer',
     files,

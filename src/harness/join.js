@@ -25,6 +25,7 @@ import {
   timingSafeEqual,
 } from 'node:crypto';
 import { N0tsError, badRequest, unauthorized } from '../core/errors.js';
+import { assertAndroidTransport } from '../core/transport.js';
 
 const SCRYPT = { N: 16384, r: 8, p: 1 };
 const JOIN_INFO = 'n0ts-join-v1';
@@ -129,6 +130,12 @@ export function completeLanJoin(options) {
   if (settings.joinSalt && settings.joinKey) {
     throw new N0tsError('这台设备设置了加入密码，请填写密码加入', { code: 'join_password_required', status: 401 });
   }
+  if (settings.network?.allowOpenJoin !== true) {
+    throw new N0tsError('这台设备没有开启局域网免密码加入，请先设置加入密码', {
+      code: 'lan_join_disabled',
+      status: 403,
+    });
+  }
   const device = normalizeClientDevice(body?.device);
   if (!device) throw badRequest('设备信息非法');
   const clientPublic = importPublicKey(body?.publicKey);
@@ -180,6 +187,7 @@ function issueCredentials({ settings, state, device, clientPublic, joinKey }) {
 export async function joinWithPassword(options) {
   const base = String(options.serverUrl || '').replace(/\/+$/, '');
   if (!/^https?:\/\//i.test(base)) throw badRequest('服务器地址需要以 http:// 或 https:// 开头');
+  assertAndroidTransport(base);
   const device = options.device;
   const fetchImpl = options.fetchImpl || fetch;
   const password = String(options.password || '');
@@ -248,6 +256,7 @@ export async function joinWithPassword(options) {
 export async function verifyJoinPassword(options) {
   const base = String(options.serverUrl || '').replace(/\/+$/, '');
   if (!/^https?:\/\//i.test(base)) throw badRequest('服务器地址需要以 http:// 或 https:// 开头');
+  assertAndroidTransport(base);
   if (!options.password) throw badRequest('请填写密码');
   const device = options.device;
   if (!device?.id) throw badRequest('缺少设备信息');

@@ -290,7 +290,8 @@ export function updateSession(core, sid, patch = {}, options = {}) {
     next.acceptanceChecks = Array.isArray(patch.acceptanceChecks)
       ? patch.acceptanceChecks.slice(0, 20).map((item) => ({
         item: String(item?.item || '').slice(0, 200),
-        ok: item?.ok === true,
+        // 保留三态：true / false / 'na'。只写 Boolean 会把“不适用”吞成失败。
+        ok: item?.ok === true ? true : item?.ok === 'na' ? 'na' : false,
         skipped: item?.skipped === true,
         evidence: String(item?.evidence || '').slice(0, 500),
         at: item?.at || new Date().toISOString(),

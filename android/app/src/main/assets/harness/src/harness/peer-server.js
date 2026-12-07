@@ -130,8 +130,26 @@ export class PeerServer {
       const body = parseJson(rawBody);
       const since = Number(body?.since) || 0;
       const ops = Array.isArray(body?.ops) ? body.ops : [];
-      const ingested = ops.length ? this.memory.ingest(ops) : { accepted: 0, rejected: 0 };
+      let accepted = 0;
+      // 对端日志已经压缩、游标追不上时，会把物化快照推过来。
+      if (body?.snapshot) accepted += this.memory.ingestSnapshot(body.snapshot).accepted;
+      if (ops.length) accepted += this.memory.ingest(ops).accepted;
       const slice = this.memory.since(since, 300);
+      if (slice.needSnapshot) {
+        // 不能把 lastSeq 直接跳到 baseSeq 让对端“假装追上”；必须把快照一起带回去。
+        const snapshot = this.memory.snapshot();
+        sendJson(res, 200, {
+          ok: true,
+          version: VERSION,
+          ops: [],
+          snapshot,
+          lastSeq: snapshot.latestSeq,
+          latestSeq: snapshot.latestSeq,
+          hasMore: false,
+          accepted,
+        });
+        return true;
+      }
       const lastSeq = slice.ops.length ? slice.ops[slice.ops.length - 1].seq : Math.max(since, this.memory.oplog.baseSeq);
       sendJson(res, 200, {
         ok: true,
@@ -140,7 +158,7 @@ export class PeerServer {
         lastSeq,
         latestSeq: this.memory.oplog.latestSeq,
         hasMore: Boolean(slice.hasMore),
-        accepted: ingested.accepted,
+        accepted,
       });
       return true;
     }

@@ -14,7 +14,7 @@
  *   electron/               Chromium 缓存/localStorage（桌面版）
  *   logs/                   日志
  */
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { homedir, hostname, networkInterfaces, platform } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { N0tsError } from './errors.js';
@@ -60,6 +60,8 @@ export function n0tsPaths(home = resolveHomeDir()) {
     blobsDir: join(dataDir, 'blobs'),
     /** 聊天里粘贴/拖入的文件落在这里，模型用普通路径就能读。 */
     uploadsDir: join(dataDir, 'uploads'),
+    /** 手机长期令牌：只留本机，不进共享 op log。 */
+    phoneSecrets: join(dataDir, 'phone-secrets.json'),
     logsDir: join(home, 'logs'),
     /** 人可读的身份镜像（由 op log 派生，见 harness/mirror.js）。 */
     agentDir: join(home, 'agent'),
@@ -68,7 +70,7 @@ export function n0tsPaths(home = resolveHomeDir()) {
 
 export function ensureDirs(paths) {
   for (const dir of [paths.home, paths.dataDir, paths.blobsDir, paths.uploadsDir, paths.logsDir, paths.agentDir]) {
-    if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
+    if (!existsSync(dir)) mkdirSync(dir, { recursive: true, mode: 0o700 });
   }
   return paths;
 }
@@ -94,6 +96,8 @@ export function writeJsonAtomic(file, value) {
   const tmp = `${file}.tmp-${process.pid}`;
   writeFileSync(tmp, `${JSON.stringify(value, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 });
   renameSync(tmp, file);
+  // 修复旧版本留下的 0644 文件；Windows 上 chmod 基本是空操作。
+  try { chmodSync(file, 0o600); } catch { /* ignore */ }
   return file;
 }
 
@@ -133,7 +137,7 @@ export function localEndpoint(settings, port = settings?.network?.port || DEFAUL
  *   name?: string, deviceName?: string, port?: number, host?: string,
  *   mode?: 'peer' | 'server' | 'client', advertiseHost?: string, publicUrl?: string,
  *   serverUrl?: string, serverToken?: string, serverName?: string, serverId?: string,
- *   joinSalt?: string, joinKey?: string,
+ *   joinSalt?: string, joinKey?: string, allowOpenJoin?: boolean,
  * }} [options]
  */
 export function createLocalSettings(options = {}) {
@@ -160,6 +164,9 @@ export function createLocalSettings(options = {}) {
       port: Number(options.port) || DEFAULT_PORT,
       host: options.host || '0.0.0.0',
       advertiseHost: options.advertiseHost || '',
+      // 无密码的局域网直接匹配默认关闭；需要时显式打开。
+      // 否则“单机模式”在共享局域网里等于对所有人开放执行能力。
+      allowOpenJoin: options.allowOpenJoin === true || process.env.N0TS_ALLOW_OPEN_JOIN === '1',
     },
     publicUrl: options.publicUrl || '',
     serverUrl: options.serverUrl || '',
@@ -190,7 +197,7 @@ export function normalizeSettings(settings) {
     version: HARNESS_FILE_VERSION,
     keyEpoch: Number(settings.keyEpoch) >= 1 ? Number(settings.keyEpoch) : 1,
     retiredKeys: Array.isArray(settings.retiredKeys) ? settings.retiredKeys.filter((item) => item?.key) : [],
-    network: { port: DEFAULT_PORT, host: '0.0.0.0', advertiseHost: '', ...(settings.network || {}) },
+    network: { port: DEFAULT_PORT, host: '0.0.0.0', advertiseHost: '', allowOpenJoin: false, ...(settings.network || {}) },
     device: { ...settings.device, name: sanitizeDeviceName(settings.device?.name) },
   };
   return merged;

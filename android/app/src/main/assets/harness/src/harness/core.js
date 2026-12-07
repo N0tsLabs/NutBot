@@ -201,7 +201,7 @@ export class HarnessCore {  /**
 
   /**
    * 创建新 Harness。
-   * @param {{ name?: string, deviceName?: string, mode?: 'peer'|'server', password?: string, joinPassword?: string, publicUrl?: string, userName?: string, persona?: any, proactive?: any, model?: any }} [options]
+   * @param {{ name?: string, deviceName?: string, mode?: 'peer'|'server', password?: string, joinPassword?: string, publicUrl?: string, userName?: string, persona?: any, proactive?: any, model?: any, allowOpenJoin?: boolean }} [options]
    */
   async initialize(options = {}) {
     if (this.initialized) throw conflict('这台设备已经属于一个 Harness');
@@ -214,6 +214,7 @@ export class HarnessCore {  /**
       deviceName: options.deviceName,
       advertiseHost: process.env.N0TS_ADVERTISE_HOST || '',
       publicUrl: options.publicUrl || '',
+      allowOpenJoin: options.allowOpenJoin === true,
     });
     if (mode === 'server') {
       Object.assign(settings, generateServerCredentials(options.password));
@@ -517,13 +518,14 @@ export class HarnessCore {  /**
       this.logger.info('已生成设备加密密钥', { fingerprint: keyFingerprint(settings.deviceKey.publicKey) });
     }
     settings.endpoint = this.endpoint();
-    this.audit = new AuditLog({ file: this.paths.audit, logger: this.logger });
+    this.audit = new AuditLog({ file: this.paths.audit, settings, logger: this.logger });
 
     this.memory = new MemoryService({
       paths: this.paths,
       logger: this.logger,
       deviceId: settings.device.id,
       maxValueBytes: 2 * 1024 * 1024,
+      settings,
     }).open();
 
     if (options.bootstrapEndpoint) {
@@ -615,7 +617,7 @@ export class HarnessCore {  /**
     // 记忆整理：每天最多一次，延后跑，不拖慢启动。
     this.scheduleTidy();
 
-    this.blobs = new BlobStore({ dir: this.paths.blobsDir });
+    this.blobs = new BlobStore({ dir: this.paths.blobsDir, settings });
     this.tasks = new TaskService({
       file: this.paths.tasks,
       settings,
@@ -637,6 +639,7 @@ export class HarnessCore {  /**
       localFetch: (path, method, body) => this.localFetch(path, method, body),
       onRekeyApplied: (applied) => {
         saveLocalSettings(this.settings, { home: this.home });
+        this.refreshSecretKeys();
         if (applied?.epoch) this.events.emit('key.rotated', { ...applied, recovered: true });
       },
       logger: this.logger.child('peer'),
@@ -783,9 +786,11 @@ export class HarnessCore {  /**
         body: { since, ops: [] },
         timeoutMs: 20_000,
       });
+      if (data?.snapshot) this.memory.ingestSnapshot(data.snapshot);
       const ops = Array.isArray(data?.ops) ? data.ops : [];
       if (ops.length) this.memory.ingest(ops);
-      since = ops.length ? ops[ops.length - 1].seq : data?.lastSeq || since;
+      if (data?.snapshot && typeof data.snapshot.latestSeq === 'number') since = data.snapshot.latestSeq;
+      else since = ops.length ? ops[ops.length - 1].seq : data?.lastSeq || since;
       rounds += 1;
       if (!data?.hasMore || rounds > 50) break;
     }
@@ -902,6 +907,7 @@ export class HarnessCore {  /**
       packages: built.packages,
     };
     saveLocalSettings(this.settings, { home: this.home });
+    this.refreshSecretKeys();
     this.events.emit('key.rotated', { epoch: built.epoch, by: this.deviceId, local: true });
     this.audit?.append?.({
       actor: 'local',
@@ -980,6 +986,7 @@ export class HarnessCore {  /**
       };
     }
     saveLocalSettings(this.settings, { home: this.home });
+    this.refreshSecretKeys();
     this.events.emit('key.rotated', { ...applied, recovered: true });
     this.logger.info('已应用服务器下发的共享密钥', { epoch: applied.epoch });
     return applied;
@@ -1006,6 +1013,7 @@ export class HarnessCore {  /**
           endpoint: candidate.endpoint,
         });
         saveLocalSettings(this.settings, { home: this.home });
+        this.refreshSecretKeys();
         this.events.emit('key.rotated', { ...applied, recovered: true });
         this.logger.info('共享密钥已更新', { epoch: applied.epoch, by: applied.by });
         return applied;
@@ -1256,6 +1264,14 @@ export class HarnessCore {  /**
       const self = this.state.device(this.deviceId);
       if (self) this.state.upsertDevice({ ...self, endpoint: this.endpoint() });
     }
+  }
+
+  /** 共享密钥轮换后，刷新所有落盘加密组件。 */
+  refreshSecretKeys() {
+    this.memory?.refreshSecretKeys?.(this.settings);
+    this.tasks?.refreshSecretKeys?.(this.settings);
+    this.audit?.refreshSecretKeys?.(this.settings);
+    this.blobs?.refreshSecretKeys?.(this.settings);
   }
 
   snapshot() {

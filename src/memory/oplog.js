@@ -9,10 +9,11 @@
  * 每条记录带 `prev` / `hash` 组成哈希链，任何一行被悄悄改动都会在启动校验时暴露。
  * 日志过长时把「物化状态」写成快照并截断日志；晚加入的设备先拿快照再追增量。
  */
-import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, writeFileSync } from 'node:fs';
+import { chmodSync, closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { sha256 } from '../core/ids.js';
 import { N0tsError } from '../core/errors.js';
+import { encryptJson, isEncrypted, openWithKeys } from '../core/secrets.js';
 
 const COMPACT_THRESHOLD_LINES = 5_000;
 
@@ -30,12 +31,15 @@ function hashLine(prev, op) {
 
 export class OpLog {
   /**
-   * @param {{ file: string, snapshotFile?: string, logger?: any }} options
+   * @param {{ file: string, snapshotFile?: string, logger?: any, keys?: Buffer[] }} options
    */
   constructor(options) {
     this.file = options.file;
     this.snapshotFile = options.snapshotFile || `${options.file}.snapshot.json`;
     this.logger = options.logger;
+    /** 当前共享密钥 + 仍保留的旧密钥；有密钥时新写入全部加密。 */
+    this.keys = Array.isArray(options.keys) ? options.keys.slice() : [];
+    this.needsEncryption = false;
     /** @type {any[]} */
     this.ops = [];
     this.baseSeq = 0;
@@ -43,6 +47,21 @@ export class OpLog {
     this.chainOk = true;
     /** @type {any[] | null} */
     this.snapshotEntries = null;
+  }
+
+  setKeys(keys) {
+    this.keys = Array.isArray(keys) ? keys.slice() : [];
+  }
+
+  encode(record) {
+    if (!this.keys.length) return record;
+    return encryptJson(record, this.keys[0]);
+  }
+
+  decode(record) {
+    if (isEncrypted(record)) return openWithKeys(record, this.keys);
+    if (this.keys.length) this.needsEncryption = true;
+    return record;
   }
 
   get latestSeq() {
@@ -57,16 +76,26 @@ export class OpLog {
   open() {
     if (existsSync(this.snapshotFile)) {
       try {
-        const snapshot = JSON.parse(readFileSync(this.snapshotFile, 'utf8'));
+        const snapshot = this.decode(JSON.parse(readFileSync(this.snapshotFile, 'utf8')));
         this.snapshotEntries = snapshot.entries || [];
         this.baseSeq = Number(snapshot.seq) || 0;
         this.sequence = this.baseSeq;
       } catch (err) {
-        throw new N0tsError(`记忆快照损坏：${this.snapshotFile}`, { cause: err, code: 'snapshot_corrupt' });
+        throw new N0tsError(`记忆快照损坏：${this.snapshotFile}（${err.message}）`, {
+          cause: err,
+          code: err.code || 'snapshot_corrupt',
+        });
       }
     }
 
-    if (!existsSync(this.file)) return this;
+    if (!existsSync(this.file)) {
+      try {
+        if (existsSync(this.snapshotFile)) chmodSync(this.snapshotFile, 0o600);
+      } catch {
+        /* ignore */
+      }
+      return this;
+    }
 
     const raw = readFileSync(this.file, 'utf8');
     let expectedPrev = null;
@@ -74,8 +103,9 @@ export class OpLog {
       if (!line.trim()) continue;
       let op;
       try {
-        op = JSON.parse(line);
-      } catch {
+        op = this.decode(JSON.parse(line));
+      } catch (err) {
+        if (err.code === 'vault_key_missing') throw err;
         // 断电可能留下半行，丢弃并提示，不阻塞启动。
         this.logger?.warn?.('记忆日志末行损坏，已截断', { file: this.file });
         break;
@@ -85,6 +115,12 @@ export class OpLog {
       if (op.seq <= this.baseSeq) continue;
       this.ops.push(op);
       this.sequence = Math.max(this.sequence, op.seq);
+    }
+    try {
+      if (existsSync(this.file)) chmodSync(this.file, 0o600);
+      if (existsSync(this.snapshotFile)) chmodSync(this.snapshotFile, 0o600);
+    } catch {
+      /* Windows / 只读文件系统忽略 */
     }
     return this;
   }
@@ -128,7 +164,10 @@ export class OpLog {
     const op = { ...body, prev, hash: hashLine(prev, body) };
     this.sequence = op.seq;
     this.ops.push(op);
-    writeFileSync(this.file, `${JSON.stringify(op)}\n`, { encoding: 'utf8', flag: 'a' });
+    // 记忆日志里有模型 Key、设备名册和对话内容：默认用共享密钥加密；
+    // 没有密钥的旧数据/测试实例仍按明文追加，启动时会被迁移。
+    const record = this.keys.length ? this.encode(op) : op;
+    writeFileSync(this.file, `${JSON.stringify(record)}\n`, { encoding: 'utf8', flag: 'a', mode: 0o600 });
     return op;
   }
 
@@ -158,9 +197,14 @@ export class OpLog {
    */
   compactIfNeeded(exportEntries, forceAbove = COMPACT_THRESHOLD_LINES) {
     if (this.ops.length < forceAbove) return false;
+    this.ensureDirs();
     const entries = exportEntries();
-    writeFileSync(this.snapshotFile, JSON.stringify({ version: 1, seq: this.sequence, entries }), 'utf8');
-    writeFileSync(this.file, '', 'utf8');
+    // 先写临时文件再改名：进程在压缩过程中被杀掉时，至少不会留下半个快照。
+    const payload = { version: this.keys.length ? 2 : 1, seq: this.sequence, entries };
+    const temp = `${this.snapshotFile}.tmp-${process.pid}`;
+    writeFileSync(temp, JSON.stringify(this.encode(payload)), { encoding: 'utf8', mode: 0o600 });
+    renameSync(temp, this.snapshotFile);
+    writeFileSync(this.file, '', { encoding: 'utf8', mode: 0o600 });
     this.baseSeq = this.sequence;
     this.ops = [];
     this.snapshotEntries = entries;

@@ -93,10 +93,28 @@ export async function startHarness(options = {}) {
   const url = core.endpoint(port);
   logger.info(`坚果助手已启动  ${url}`, { home: core.home, device: core.settings?.device?.name || '未初始化' });
 
+  // 限流表按 IP 增长，长时间公网运行必须定期清理，否则内存会慢慢涨。
+  const limiterCleanup = setInterval(() => {
+    const limiters = [
+      core.rateLimit?.login,
+      core.rateLimit?.loginFail,
+      core.rateLimit?.phonePair,
+      core.joinService?.joinLimiter,
+      core.joinService?.joinFailLimiter,
+      core.linkServer?.joinLimiter,
+      core.linkServer?.joinFailLimiter,
+    ];
+    for (const limiter of limiters) {
+      try { limiter?.cleanup?.(); } catch { /* ignore */ }
+    }
+  }, 10 * 60 * 1000);
+  limiterCleanup.unref?.();
+
   let closing = null;
   async function close() {
     if (closing) return closing;
     closing = (async () => {
+      clearInterval(limiterCleanup);
       await core.close();
       server.closeIdleConnections?.();
       const force = setTimeout(() => server.closeAllConnections?.(), 400);
@@ -118,7 +136,12 @@ async function handleRequest(req, res, url, core, api) {
   const isLink = url.pathname.startsWith('/link/');
 
   // 单机/客户端设备只允许本机访问界面；远程网页入口只在服务器模式开放。
-  if (!isPeer && !isJoin && !isLink && shouldBlockRemoteUi({ mode: core.mode, address: req.socket?.remoteAddress, pathname: url.pathname })) {
+  if (!isPeer && !isJoin && !isLink && shouldBlockRemoteUi({
+    mode: core.mode,
+    address: req.socket?.remoteAddress,
+    pathname: url.pathname,
+    initialized: core.initialized,
+  })) {
     if (isApi) {
       sendJson(res, 403, {
         ok: false,
@@ -316,7 +339,12 @@ export function isLoopback(address = '') {
  * - 已连主机的客户端不再单独对外，避免两个大脑，远程请用主机地址；
  * - 手机端接口自带令牌校验，不受此限制。
  */
-export function shouldBlockRemoteUi({ mode = 'peer', address = '', env = process.env, pathname = '' } = {}) {
+export function shouldBlockRemoteUi({ mode = 'peer', address = '', env = process.env, pathname = '', initialized = true } = {}) {
+  // 首次创建/加入前，初始化类接口只允许本机访问。否则局域网内任何人都能
+  // 抢先 POST /api/harness/init 拿走 uiToken，或把这台设备加入自己的 Harness。
+  if (initialized === false && /^\/api\/(harness\/init|server\/join|join|join\/check|setup\/)/.test(pathname)) {
+    return !isLoopback(address);
+  }
   if (mode === 'server' || mode === 'peer' || mode === 'local') return false;
   if (env.N0TS_ALLOW_REMOTE_UI === '1') return false;
   // 已连主机的设备：手机端只走这几个接口（配对 / 长轮询 / 回结果 / 聊天），它们各自带令牌校验。

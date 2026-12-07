@@ -11,7 +11,7 @@ import { ChatService } from './chat.js';
 import { randomId } from '../core/ids.js';
 import { N0tsError } from '../core/errors.js';
 import { mkdirSync } from 'node:fs';
-import { join } from 'node:path';
+import { isAbsolute, join, relative, resolve } from 'node:path';
 import {
   MAIN_SESSION,
   acceptanceItems,
@@ -222,6 +222,14 @@ export class SessionService {
   createTask(input = {}) {
     // 一个顶层任务 = 一个工作文件夹；子 Agent 默认继承父会话的目录，不另起项目目录。
     const parent = input.parentId && input.parentId !== MAIN_SESSION ? this.get(input.parentId) : null;
+    const workspaceRoot = String(this.core.state?.get?.('config/workspace', '') || '').trim()
+      || join(this.core.appDir || process.cwd(), 'work');
+    if (input.workdir && !input.allowOutsideWorkspace && !insidePath(workspaceRoot, input.workdir)) {
+      throw new N0tsError(
+        `任务工作目录必须位于 ${workspaceRoot} 内；跨目录执行需要先获得批准`,
+        { code: 'workdir_outside_workspace', status: 403 },
+      );
+    }
     const base = String(input.workdir || '').trim()
       || String(parent?.workdir || '').trim()
       || this.core.state?.get?.('config/workspace', '')
@@ -1495,6 +1503,11 @@ function buildTaskPrompt(session) {
   ]
     .filter(Boolean)
     .join('\n');
+}
+
+function insidePath(root, target) {
+  const rel = relative(resolve(root), resolve(String(target)));
+  return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
 }
 
 function buildContinuePrompt(session, note = '') {

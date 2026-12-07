@@ -7,7 +7,7 @@
  * 两边共用一个端口，但鉴权模型完全独立。
  */
 import { createReadStream, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
-import { basename, dirname, extname, join, normalize, resolve } from 'node:path';
+import { basename, dirname, extname, join, normalize, resolve, sep } from 'node:path';
 import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { createGzip } from 'node:zlib';
@@ -268,6 +268,20 @@ export function createApi(core) {
       return true;
     }
 
+    // 状态变更接口只接受 JSON。浏览器跨站表单/简单请求无法伪造 application/json
+    // （会触发 CORS 预检），可以挡住针对未初始化实例的 CSRF 式接管。
+    if (rawBody?.length && shouldRequireJson(req, url)) {
+      try {
+        assertJsonContentType(req);
+      } catch (err) {
+        sendJson(res, err.status || 415, {
+          ok: false,
+          error: { code: err.code || 'unsupported_media_type', message: err.message },
+        });
+        return true;
+      }
+    }
+
     for (const [method, pattern, auth, handler] of routes) {
       if (method !== req.method) continue;
       const params = matchPath(pattern, url.pathname);
@@ -326,7 +340,24 @@ function health({ core }) {
   };
 }
 
-function bootstrap({ core }) {
+function bootstrap({ core, req, url }) {
+  if (!core.initialized) {
+    // 未初始化时只给引导页最少的信息：版本、地址、附近设备。
+    // 不返回数据目录、设备名、Harness 统计。
+    return {
+      ok: true,
+      initialized: false,
+      version: VERSION,
+      endpoint: core.endpoint(),
+      nearby: core.discovery?.peers() || [],
+    };
+  }
+  const token = extractToken(req, url);
+  const authorized = Boolean(core.settings.uiToken) && safeEqual(token, core.settings.uiToken);
+  if (!authorized) {
+    // 登录前只需要知道“已初始化”和运行模式；人格、身份、设备列表必须登录后看。
+    return { ok: true, initialized: true, version: VERSION, mode: core.mode };
+  }
   return { ok: true, ...core.snapshot() };
 }
 
@@ -354,6 +385,7 @@ async function initHarness({ core, body }) {
     proactive: body?.proactive,
     model: body?.model,
     joinPassword: body?.joinPassword,
+    allowOpenJoin: body?.allowOpenJoin === true,
   });
   return { ok: true, ...snapshot, uiToken: core.settings.uiToken };
 }
@@ -940,7 +972,14 @@ function sanitizeMemoryEntry(entry) {
 function listMemory({ core, url }) {
   assertInitialized(core);
   const key = url.searchParams.get('key');
-  if (key) return { ok: true, entry: sanitizeMemoryEntry(core.memory.get(key)), stats: core.memory.stats() };
+  if (key) {
+    // config/models 在磁盘上是密文；对外仍按“已脱敏的模型配置”展示。
+    const raw = core.memory.get(key);
+    const entry = key === 'config/models' && raw
+      ? { ...raw, value: core.state.models() }
+      : raw;
+    return { ok: true, entry: sanitizeMemoryEntry(entry), stats: core.memory.stats() };
+  }
   const q = url.searchParams.get('q');
   const all = url.searchParams.get('all') === '1';
   const limit = Number(url.searchParams.get('limit')) || 50;
@@ -952,7 +991,8 @@ function listMemory({ core, url }) {
         limit: all ? limit : Math.max(limit, 200),
       });
   if (!all) items = items.filter((entry) => isMemoryKey(entry.key));
-  return { ok: true, items: items.slice(0, limit).map(sanitizeMemoryEntry), stats: core.memory.stats() };
+  const resolve = (entry) => (entry.key === 'config/models' ? { ...entry, value: core.state.models() } : entry);
+  return { ok: true, items: items.slice(0, limit).map(resolve).map(sanitizeMemoryEntry), stats: core.memory.stats() };
 }
 
 function writeMemory({ core, body }) {
@@ -960,7 +1000,10 @@ function writeMemory({ core, body }) {
   const op = core.memory.write({ key: body?.key, value: body?.value, kind: body?.kind || 'mem.set', tags: body?.tags });
   core.audit.append({ actor: 'local', action: 'memory.write', target: body?.key, detail: { seq: op.seq } });
   core.kick();
-  return { ok: true, op: { seq: op.seq, key: op.key, hlc: op.hlc }, entry: core.memory.get(body?.key) };
+  const entry = body?.key === 'config/models'
+    ? { ...core.memory.get(body.key), value: core.state.models() }
+    : core.memory.get(body?.key);
+  return { ok: true, op: { seq: op.seq, key: op.key, hlc: op.hlc }, entry };
 }
 
 /** 用户级写入：一句话 → 结构化事实，不需要知道内部 key。 */
@@ -1713,6 +1756,8 @@ async function createSessionApi({ core, body }) {
     owner: 'user',
     worker: body?.worker === 'opencode' ? 'opencode' : '',
     autoApprove: body?.autoApprove === true,
+    // 界面上的用户操作已经通过 UI 令牌认证；工作目录选择器本身就是用户主动选择。
+    allowOutsideWorkspace: true,
   });
   return { ok: true, session };
 }
@@ -2836,7 +2881,7 @@ function createBackup({ core, body }) {
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
   const fallback = join(dirname(core.home), `${basename(core.home)}-backup-${stamp}`);
   const out = String(body?.out || '').trim() || fallback;
-  const manifest = exportHarness({ home: core.home, out });
+  const manifest = exportHarness({ home: core.home, out, harnessName: core.state?.profile?.().name });
   core.audit.append({ actor: 'local', action: 'backup.export', target: out });
   return { ok: true, path: out, manifest };
 }
@@ -2916,7 +2961,7 @@ export function serveStatic(req, res, pathname) {
   let relative = normalize(decodeURIComponent(pathname)).replace(/^([/\\])+/, '');
   if (!relative || relative === '.') relative = 'index.html';
   const file = resolve(join(WEB_DIR, relative));
-  if (!file.startsWith(WEB_DIR)) {
+  if (file !== WEB_DIR && !file.startsWith(`${WEB_DIR}${sep}`)) {
     sendJson(res, 403, { ok: false, error: { code: 'forbidden', message: '非法路径' } });
     return true;
   }
@@ -2952,7 +2997,9 @@ export function serveStatic(req, res, pathname) {
     etag,
     'cache-control': cache,
     'content-security-policy':
-      "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'",
+      "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; frame-ancestors 'self'",
+    'x-frame-options': 'SAMEORIGIN',
+    'x-content-type-options': 'nosniff',
     ...(gzip ? { 'content-encoding': 'gzip', vary: 'Accept-Encoding' } : { 'content-length': stat.size }),
   });
   const stream = createReadStream(file);
@@ -2978,6 +3025,24 @@ function matchPath(pattern, pathname) {
 function shouldParseBody(req, url) {
   if (url?.pathname === '/api/blobs') return false;
   return ['POST', 'PUT', 'PATCH'].includes(req.method);
+}
+
+function shouldRequireJson(req, url) {
+  if (!['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)) return false;
+  // 裸二进制上传。
+  if (url?.pathname === '/api/blobs') return false;
+  // 渠道 webhook 用原始 body 做 HMAC，签名方不一定带 JSON Content-Type。
+  if (/^\/api\/channels\/[^/]+\/inbound$/.test(url?.pathname || '')) return false;
+  return true;
+}
+
+function assertJsonContentType(req) {
+  const type = String(req.headers['content-type'] || '').toLowerCase();
+  if (/^application\/json\b/.test(type)) return;
+  throw new N0tsError('请求体必须是 JSON（Content-Type: application/json）', {
+    code: 'unsupported_media_type',
+    status: 415,
+  });
 }
 
 function parseJson(raw) {

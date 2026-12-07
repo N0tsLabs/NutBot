@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  只在 Android 本机内核（127.0.0.1 / localhost）允许明文 HTTP。
+  连接其它电脑/服务器必须使用 HTTPS（或 Tailscale/反代提供的 HTTPS），
+  避免加入密码、UI token、聊天内容和任务结果在局域网里裸奔。
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false">
+        <trust-anchors>
+            <certificates src="system" />
+            <!-- 允许用户安装的自签根证书；手机连接自建 HTTPS 主机时常用。 -->
+            <certificates src="user" />
+        </trust-anchors>
+    </base-config>
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">localhost</domain>
+        <domain includeSubdomains="false">127.0.0.1</domain>
+        <domain includeSubdomains="false">10.0.2.2</domain>
+    </domain-config>
+</network-security-config>

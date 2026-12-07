@@ -104,7 +104,9 @@ export class DiscoveryService {
       serverUrl: this.settings.mode === 'client' ? String(this.settings.serverUrl || '') : '',
       serverName: this.settings.mode === 'client' ? String(this.settings.serverName || '') : '',
       serverId: this.settings.mode === 'client' ? String(this.settings.serverId || '') : '',
-      lanOpen: (this.settings.mode || 'peer') === 'peer' && !this.settings.joinSalt,
+      lanOpen: (this.settings.mode || 'peer') === 'peer'
+        && !this.settings.joinSalt
+        && this.settings.network?.allowOpenJoin === true,
       // 只有服务器和已设置加入密码的局域网主机出现在“附近设备”里；
       // 普通成员/客户端不再广播成可加入的主机。
       discoverable: (this.settings.mode || 'peer') === 'server'

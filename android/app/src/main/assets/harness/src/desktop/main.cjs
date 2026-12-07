@@ -136,6 +136,11 @@ let quitting = false;
 let hideNotified = false;
 let updater = null;
 
+// preload 通过同步 IPC 取 UI token，不再把它塞进进程命令行（ps/任务管理器可见）。
+ipcMain.on('n0ts:get-token', (event) => {
+  event.returnValue = coreInfo?.token || '';
+});
+
 // 中文产品名统一为「坚果助手」，英文名 NutBot；N0ts 是作者/组织名。
 // AUMID 必须尽早设置：Windows 的 Toast 会用它去找开始菜单快捷方式和显示名称。
 app.setName('坚果助手');
@@ -345,7 +350,6 @@ function createWindow() {
       sandbox: true,
       // 窗口隐藏到托盘时仍要接收 SSE 并弹系统通知，不能被后台节流。
       backgroundThrottling: false,
-      additionalArguments: [`--n0ts-token=${coreInfo.token}`],
     },
   });
 
@@ -367,6 +371,14 @@ function createWindow() {
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
     if (/^https?:/.test(url)) shell.openExternal(url);
     return { action: 'deny' };
+  });
+  // 主窗口只承载本机 UI。任何外站导航都交给系统浏览器，避免把 preload 注入的
+  // uiToken 暴露给第三方页面。
+  const localOrigin = `http://127.0.0.1:${coreInfo.port}`;
+  mainWindow.webContents.on('will-navigate', (event, url) => {
+    if (String(url).startsWith(`${localOrigin}/`)) return;
+    event.preventDefault();
+    if (/^https?:/i.test(url)) shell.openExternal(url);
   });
   if (isDev) mainWindow.webContents.openDevTools({ mode: 'detach' });
 }
@@ -892,7 +904,6 @@ function createTrayWindow() {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
-      additionalArguments: [`--n0ts-token=${coreInfo.token}`],
     },
   });
   trayWindow.loadURL(`http://127.0.0.1:${coreInfo.port}/tray.html?v=${Date.now()}`);

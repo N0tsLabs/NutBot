@@ -4,7 +4,8 @@
  */
 import { createClock, decodeHlc } from '../core/hlc.js';
 import { badRequest } from '../core/errors.js';
-import { randomId } from '../core/ids.js';
+import { randomId, sha256 } from '../core/ids.js';
+import { deriveSecretKeys } from '../core/secrets.js';
 import { MemoryStore, validateKey } from './store.js';
 import { OpLog } from './oplog.js';
 import { FACT_PREFIX, normalizeFact, oneLine, scoreFact, tokenize } from './facts.js';
@@ -14,7 +15,7 @@ const VALID_KINDS = new Set(['mem.set', 'mem.del', 'mem.append']);
 
 export class MemoryService {
   /**
-   * @param {{ paths: any, logger?: any, maxValueBytes?: number, deviceId?: string }} options
+   * @param {{ paths: any, logger?: any, maxValueBytes?: number, deviceId?: string, keys?: Buffer[], settings?: any }} options
    */
   constructor(options) {
     this.paths = options.paths;
@@ -22,6 +23,9 @@ export class MemoryService {
     this.deviceId = options.deviceId || 'hub';
     this.maxValueBytes = options.maxValueBytes || 65_536;
     this.clock = createClock(this.deviceId);
+    this.keys = Array.isArray(options.keys)
+      ? options.keys.slice()
+      : (options.settings ? deriveSecretKeys(options.settings) : []);
     /** 最近的并发覆盖记录（只保留在内存，供 UI 查看）。 */
     this.conflicts = [];
     this.store = new MemoryStore({
@@ -47,9 +51,21 @@ export class MemoryService {
       file: this.paths.oplog,
       snapshotFile: this.paths.snapshot,
       logger: this.logger,
+      keys: this.keys,
     });
     /** 近期 op id，用于幂等去重（有界）。 */
     this.recentIds = new Set();
+  }
+
+  /** 共享密钥轮换后刷新落盘加密密钥，并把当前状态压成新密钥的快照。 */
+  refreshSecretKeys(settings) {
+    this.keys = deriveSecretKeys(settings);
+    this.oplog.setKeys(this.keys);
+    try {
+      this.oplog.compactIfNeeded(() => this.store.export(), 0);
+    } catch (err) {
+      this.logger?.warn?.('换钥后重写记忆快照失败', { error: err.message });
+    }
   }
 
   /** 近期同步冲突（并发覆盖）记录。 */
@@ -69,6 +85,17 @@ export class MemoryService {
     for (const op of this.oplog.ops) {
       this.store.apply(op);
       this.rememberId(op.id);
+    }
+    // 本地时钟必须从已落盘的 HLC 继续，否则重启后（或系统时间回拨后）
+    // 新写入可能比历史条目“更旧”，被 LWW 静默丢掉。
+    for (const entry of this.store.entries.values()) {
+      const hlc = entry?.scalarHlc || entry?.hlc;
+      if (hlc) this.clock.observe(hlc);
+    }
+    // 从旧版本升级：把明文日志/快照就地压成加密快照。
+    if (this.oplog.needsEncryption) {
+      this.oplog.compactIfNeeded(() => this.store.export(), 0);
+      this.logger?.info?.('记忆日志已加密迁移');
     }
     this.logger?.info?.('记忆已加载', {
       keys: this.store.stats().keys,
@@ -133,6 +160,9 @@ export class MemoryService {
         continue;
       }
       if (this.recentIds.has(op.id)) continue;
+      // 吸收远端时钟：HLC 的因果一致性依赖这一步。缺了它，时钟偏快的设备
+      // 会让其它设备的本地写入永远“更旧”。
+      this.clock.observe(op.hlc);
       this.oplog.append(op);
       this.store.apply({ ...op, seq: this.oplog.latestSeq, ts: Date.now() });
       this.rememberId(op.id);
@@ -194,6 +224,67 @@ export class MemoryService {
       seq: this.oplog.baseSeq,
       latestSeq: this.oplog.latestSeq,
       entries: this.store.export(),
+    };
+  }
+
+  /**
+   * 接收对端快照。把物化条目还原成带原 HLC 的 op 合并进内存视图，
+   * 这样本地已有但更新的数据不会被旧快照覆盖，重复接收也保持幂等。
+   * 合并后整体写成新的本地快照，避免把同一批数据反向推回对端。
+   */
+  ingestSnapshot(snapshot = {}) {
+    const entries = Array.isArray(snapshot?.entries) ? snapshot.entries : [];
+    const ops = [];
+    const snapshotId = (key, hlc) => `snap_${sha256(`${key}\n${hlc}`).slice(0, 32)}`;
+
+    for (const entry of entries) {
+      if (!entry || typeof entry.key !== 'string' || typeof entry.hlc !== 'string') continue;
+      try { decodeHlc(entry.hlc); } catch { continue; }
+      const baseDevice = typeof entry.deviceId === 'string' ? entry.deviceId : 'snapshot';
+      if (entry.type === 'list' && Array.isArray(entry.items)) {
+        for (const item of entry.items) {
+          if (!item || typeof item.hlc !== 'string') continue;
+          try { decodeHlc(item.hlc); } catch { continue; }
+          const itemId = typeof item.id === 'string' && item.id.length >= 4
+            ? item.id
+            : snapshotId(entry.key, item.hlc);
+          ops.push({
+            id: itemId,
+            hlc: item.hlc,
+            deviceId: typeof item.deviceId === 'string' ? item.deviceId : baseDevice,
+            kind: 'mem.append',
+            key: entry.key,
+            value: item.text,
+            tags: entry.tags,
+          });
+        }
+        continue;
+      }
+      ops.push({
+        id: snapshotId(entry.key, entry.hlc),
+        hlc: entry.hlc,
+        deviceId: baseDevice,
+        kind: entry.deleted ? 'mem.del' : 'mem.set',
+        key: entry.key,
+        value: entry.deleted ? undefined : entry.value,
+        tags: entry.tags,
+      });
+    }
+
+    let accepted = 0;
+    for (const op of ops) {
+      // 快照已经是物化状态，不需要再逐条写 op log；先按 HLC 合并到内存视图，
+      // 再整体压成新的本地快照。这样既持久化，又不会把同一批数据反向推回对端。
+      this.clock.observe(op.hlc);
+      if (this.store.apply({ ...op, seq: 0, ts: Date.now() })) accepted += 1;
+    }
+    // forceAbove=0：即使当前日志为空，也把合并后的状态落成快照。
+    this.oplog.compactIfNeeded(() => this.store.export(), 0);
+    return {
+      accepted,
+      entries: entries.length,
+      seq: Number(snapshot?.seq) || 0,
+      latestSeq: this.oplog.latestSeq,
     };
   }
 

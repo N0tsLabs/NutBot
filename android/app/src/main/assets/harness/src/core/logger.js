@@ -6,7 +6,7 @@
  * `initFileLogging(<home>/logs)` 之后，每条日志同时写入 `logs/n0ts-YYYY-MM-DD.log`，
  * 单文件超 5MB 自动改名保留，超过 7 天的旧文件启动时清理。
  */
-import { appendFileSync, existsSync, mkdirSync, readdirSync, renameSync, statSync, unlinkSync } from 'node:fs';
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readdirSync, renameSync, statSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 
 const LEVELS = { debug: 10, info: 20, warn: 30, error: 40, silent: 100 };
@@ -75,6 +75,11 @@ export function initFileLogging(dir, options = {}) {
     fileDay = today();
     if (options.prune !== false) prune(dir);
     rotateIfNeeded(file);
+    try {
+      if (existsSync(file)) chmodSync(file, 0o600);
+    } catch {
+      /* ignore */
+    }
     return file;
   } catch {
     fileTarget = null;
@@ -121,7 +126,7 @@ export function createLogger(scope = 'n0ts', options = {}) {
         rotateIfNeeded(file);
         // 文件里不要颜色控制符，诊断页和 grep 都需要干净文本。
         const plain = color ? line.replace(/\u001b\[[0-9;]*m/g, '') : line;
-        appendFileSync(file, plain, 'utf8');
+        appendFileSync(file, plain, { encoding: 'utf8', mode: 0o600 });
       } catch {
         /* 磁盘问题不能拖垮主流程 */
       }

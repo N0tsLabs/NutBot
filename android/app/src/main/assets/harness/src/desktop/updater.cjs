@@ -6,9 +6,10 @@
  * - 开发模式默认不检查；N0TS_UPDATE_CHECK_DEV=1 可手动测试。
  */
 const { app, shell } = require('electron');
+const { createHash } = require('node:crypto');
 const { createWriteStream, existsSync, mkdirSync, renameSync, rmSync, writeFileSync } = require('node:fs');
 const { dirname, join } = require('node:path');
-const { Readable } = require('node:stream');
+const { Readable, Transform } = require('node:stream');
 const { pipeline } = require('node:stream/promises');
 const { spawn } = require('node:child_process');
 
@@ -77,7 +78,13 @@ function buildPortableInstallerScript(target, source, pid) {
   ].join('\r\n');
 }
 
-async function downloadFile(url, destination, onProgress) {
+function normalizeDigest(value) {
+  const text = String(value || '').trim().toLowerCase();
+  const match = /^(?:sha256:)?([a-f0-9]{64})$/.exec(text);
+  return match ? match[1] : '';
+}
+
+async function downloadFile(url, destination, onProgress, expectedDigest = '') {
   const response = await fetch(url, {
     redirect: 'follow',
     headers: { 'user-agent': 'N0tsBot-Updater' },
@@ -85,17 +92,26 @@ async function downloadFile(url, destination, onProgress) {
   });
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
   if (!response.body) throw new Error('下载响应为空');
+  const expected = normalizeDigest(expectedDigest);
+  if (!expected) throw new Error('更新包没有提供 SHA-256 校验摘要，已停止自动安装');
   const total = Number(response.headers.get('content-length')) || 0;
   mkdirSync(dirname(destination), { recursive: true });
   const temp = `${destination}.part`;
   let received = 0;
+  const hash = createHash('sha256');
   const input = Readable.fromWeb(/** @type {any} */ (response.body));
-  input.on('data', (chunk) => {
-    received += chunk.length;
-    if (total) onProgress?.(Math.min(99, Math.round((received / total) * 100)));
+  const tap = new Transform({
+    transform(chunk, _encoding, callback) {
+      received += chunk.length;
+      hash.update(chunk);
+      if (total) onProgress?.(Math.min(99, Math.round((received / total) * 100)));
+      callback(null, chunk);
+    },
   });
   try {
-    await pipeline(input, createWriteStream(temp));
+    await pipeline(input, tap, createWriteStream(temp, { mode: 0o600 }));
+    const actual = hash.digest('hex');
+    if (actual !== expected) throw new Error(`更新包校验失败（期望 ${expected.slice(0, 12)}…，实际 ${actual.slice(0, 12)}…）`);
     rmSync(destination, { force: true });
     renameSync(temp, destination);
     onProgress?.(100);
@@ -141,6 +157,7 @@ function createUpdater({ send } = {}) {
     latestVersion: '',
     releaseUrl: '',
     downloadUrl: '',
+    assetDigest: '',
     notes: '',
     message: '',
     percent: 0,
@@ -211,6 +228,7 @@ function createUpdater({ send } = {}) {
       releaseUrl: release.html_url || '',
       downloadUrl: asset?.browser_download_url || '',
       assetName: asset?.name || '',
+      assetDigest: asset?.digest || '',
       notes: String(release.body || '').slice(0, 4000),
       checkedAt: Date.now(),
     };
@@ -236,13 +254,17 @@ function createUpdater({ send } = {}) {
         if (state.releaseUrl) await shell.openExternal(state.releaseUrl);
         return broadcast({ status: 'manual', message: '这个版本没有便携包，已打开下载页' });
       }
+      if (!normalizeDigest(state.assetDigest)) {
+        if (state.releaseUrl) await shell.openExternal(state.releaseUrl);
+        return broadcast({ status: 'manual', message: 'Release 没有提供校验摘要，请手动下载安装' });
+      }
       try {
         const version = cleanVersion(state.latestVersion) || 'latest';
         const destination = join(app.getPath('temp'), 'NutBot-update', `NutBot-Portable-${version}.exe`);
         broadcast({ status: 'downloading', percent: 0, message: '正在下载更新…' });
         await downloadFile(state.downloadUrl, destination, (percent) => {
           broadcast({ status: 'downloading', percent, message: `正在下载更新 ${percent}%` });
-        });
+        }, state.assetDigest);
         downloadedFile = destination;
         return broadcast({ status: 'downloaded', percent: 100, message: '更新已下载，点击「重启并安装」' });
       } catch (err) {
@@ -303,4 +325,6 @@ module.exports = {
   pickAsset,
   repoInfo,
   buildPortableInstallerScript,
+  downloadFile,
+  normalizeDigest,
 };

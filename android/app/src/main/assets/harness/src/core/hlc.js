@@ -91,6 +91,9 @@ export function createClock(deviceId, now = Date.now) {
     if (remote.t > lastT) {
       lastT = remote.t;
       lastC = remote.c;
+    } else if (remote.t === lastT && remote.c > lastC) {
+      // 同一毫秒内的远端逻辑计数也必须吸收，否则下一次 tick 可能仍小于对端。
+      lastC = remote.c;
     }
   }
 

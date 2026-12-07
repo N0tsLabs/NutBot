@@ -275,9 +275,9 @@ export function renderAgentDocs(core) {
 }
 
 function writeAtomic(file, content) {
-  mkdirSync(dirname(file), { recursive: true });
+  mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
   const tmp = `${file}.tmp`;
-  writeFileSync(tmp, content, 'utf8');
+  writeFileSync(tmp, content, { encoding: 'utf8', mode: 0o600 });
   renameSync(tmp, file);
 }
 

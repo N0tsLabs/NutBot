@@ -532,6 +532,7 @@ const commands = {
       const memory = new MemoryService({
         paths,
         deviceId: settings.device.id,
+        settings,
         logger: createLogger('doctor', { level: 'silent' }),
       }).open();
       check('记忆链完整', memory.oplog.chainOk, `${memory.store.stats().keys} keys · seq ${memory.oplog.latestSeq}`);

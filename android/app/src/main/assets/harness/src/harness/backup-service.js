@@ -127,7 +127,7 @@ export class BackupService {
     const out = join(dir, `backup-${stamp}`);
     this.running = true;
     try {
-      const manifest = exportHarness({ home: this.core.home, out });
+      const manifest = exportHarness({ home: this.core.home, out, harnessName: this.core.state?.profile?.().name });
       this.prune(settings.maxBackups);
       const next = this.settings();
       this.core.state.set('config/backup', {

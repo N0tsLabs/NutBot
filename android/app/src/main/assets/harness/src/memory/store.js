@@ -171,7 +171,9 @@ export class MemoryStore {
 
   /** @param {{ prefix?: string, tag?: string, limit?: number, includeDeleted?: boolean }} [query] */
   list(query = {}) {
-    const limit = Math.min(Math.max(Number(query.limit) || 100, 1), 1000);
+    // 会话历史分页会请求 2000 条，删除会话会请求 5000 条；
+    // 原来的 1000 上限会让更早的消息静默消失。
+    const limit = Math.min(Math.max(Number(query.limit) || 100, 1), 5000);
     const out = [];
     for (const entry of this.entries.values()) {
       if (!query.includeDeleted && entry.deleted) continue;
