@@ -59,6 +59,24 @@ test('模型 fallback：429 切到备用并记录事件', async () => {
   assert.ok(seen.some((event) => event.type === 'model.fallback'));
 });
 
+test('模型 fallback：唯一候选 429 会自动重试，不把任务直接判失败', async () => {
+  const { core } = stubCore();
+  let calls = 0;
+  const chat = new ChatService({
+    core,
+    sessionId: 'main',
+    logger: silent,
+    chatFn: async () => {
+      calls += 1;
+      if (calls === 1) throw Object.assign(new Error('rate limited'), { status: 429 });
+      return { text: '重试成功', toolCalls: [], raw: null, model: 'ma' };
+    },
+  });
+  const reply = await chat.callModel([candidates()[0]], { messages: [{ role: 'user', content: 'hi' }] });
+  assert.equal(reply.text, '重试成功');
+  assert.equal(calls, 2);
+});
+
 test('模型 fallback：401 不重试，直接抛错', async () => {
   const { core } = stubCore();
   let calls = 0;

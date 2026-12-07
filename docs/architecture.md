@@ -144,3 +144,22 @@ queued/running/awaiting ──cancel──► canceled
 - 不做公网中继（用 Tailscale 代替）；
 - 不做任务 DAG / 工作流引擎；
 - 不做向量检索（记忆规模还不需要）。
+
+## 10. 全端 UI 统一
+
+产品界面只有一套：src/web。
+
+| 端 | UI 来源 | 原生部分 |
+|---|---|---|
+| Windows / macOS / Linux | src/web（Electron 窗口） | 窗口、托盘、通知、更新、Bash/文件/设备能力 |
+| 浏览器 | src/web | 无 |
+| Android | src/web（WebShell WebView） | WebView 壳、Node 内核、权限、无障碍、悬浮窗、语音、文件选择、通知 |
+| 办公室模式 | office.html + office.js | 只负责像素场景展示 |
+
+规则：
+
+1. 新功能、设置页、列表、表单都写在 src/web，不要在 Android 原生布局里再实现一份；
+2. Android 独有能力通过 window.NutBotNative 暴露给网页，网页只负责按钮和状态展示；
+3. Android 只有一个启动页 WebShellActivity；首次创建主机/加入集群也走网页向导，原生聊天/设置/连接页已经移除；
+4. 共用 UI 放在 src/web/ui-components.js / ui-components.css，桌面和办公室共用；
+5. Android 构建前由 scripts/sync-android-assets.mjs 把 src/ 同步进 APK assets，CI 会执行 --check 防止两端漂移。

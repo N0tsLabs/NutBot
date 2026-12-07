@@ -52,6 +52,11 @@ function normalizeSession(value, sid) {
     workerSessionId: String(value.workerSessionId || ''),
     workerModel: String(value.workerModel || '').slice(0, 120),
     workerLastMessageId: String(value.workerLastMessageId || ''),
+    employeeId: String(value.employeeId || '').slice(0, 60),
+    employeeName: String(value.employeeName || '').slice(0, 40),
+    roleName: String(value.roleName || value.role || '').slice(0, 40),
+    model: String(value.model || '').slice(0, 160),
+    modelLabel: String(value.modelLabel || '').slice(0, 160),
     autoApprove: value.autoApprove === true,
     workdir: String(value.workdir || ''),
     device: String(value.device || ''),
@@ -236,6 +241,11 @@ export function createTask(core, input = {}) {
     workerSessionId: '',
     workerModel: '',
     workerLastMessageId: '',
+    employeeId: String(input.employeeId || '').slice(0, 60),
+    employeeName: String(input.employeeName || '').slice(0, 40),
+    roleName: String(input.roleName || input.role || '').slice(0, 40),
+    model: String(input.model || '').slice(0, 160),
+    modelLabel: String(input.modelLabel || '').slice(0, 160),
     autoApprove: input.autoApprove === true,
     device: String(input.device || '').slice(0, 120),
     notify: input.notify !== false,
@@ -270,6 +280,11 @@ export function updateSession(core, sid, patch = {}, options = {}) {
   if (patch.workerSessionId !== undefined) next.workerSessionId = String(patch.workerSessionId || '').slice(0, 120);
   if (patch.workerModel !== undefined) next.workerModel = String(patch.workerModel || '').slice(0, 120);
   if (patch.workerLastMessageId !== undefined) next.workerLastMessageId = String(patch.workerLastMessageId || '').slice(0, 120);
+  if (patch.employeeId !== undefined) next.employeeId = String(patch.employeeId || '').slice(0, 60);
+  if (patch.employeeName !== undefined) next.employeeName = String(patch.employeeName || '').slice(0, 40);
+  if (patch.roleName !== undefined) next.roleName = String(patch.roleName || '').slice(0, 40);
+  if (patch.model !== undefined) next.model = String(patch.model || '').slice(0, 160);
+  if (patch.modelLabel !== undefined) next.modelLabel = String(patch.modelLabel || '').slice(0, 160);
   if (patch.autoApprove !== undefined) next.autoApprove = patch.autoApprove === true;
   if (patch.acceptanceChecks !== undefined) {
     next.acceptanceChecks = Array.isArray(patch.acceptanceChecks)

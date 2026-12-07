@@ -30,6 +30,7 @@ import { getFeishuRegister, publicFeishuSession, startFeishuRegister, waitFeishu
 import { getQqRegister, publicQqSession, startQqRegister, waitQqReady } from './qq-register.js';
 import { testRecognitionCommand } from './voice/engines.js';
 import { chatCompletion, loadCatalog, maskProvider, mergeProviders, providerKind, testProvider } from './models.js';
+import { TEAM_PRESETS, TEAM_TOOL_CATALOG } from './team.js';
 import { collectBalances } from './balance.js';
 import { isOfflineError } from './outbox.js';
 const HANDLED = Symbol('handled');
@@ -131,6 +132,11 @@ export function createApi(core) {
     ['GET', '/api/audit', 'admin', listAudit],
     ['GET', '/api/usage', 'admin', usageStats],
     ['GET', '/api/models', 'admin', listModels],
+    ['GET', '/api/models/requests', 'admin', modelRequests],
+    ['GET', '/api/team', 'admin', listTeamApi],
+    ['POST', '/api/team', 'admin', createEmployeeApi],
+    ['POST', '/api/team/update', 'admin', updateEmployeeApi],
+    ['DELETE', '/api/team/:id', 'admin', removeEmployeeApi],
     ['GET', '/api/chat/messages', 'admin', chatMessages],
     ['GET', '/api/sessions', 'admin', listSessionsApi],
     ['GET', '/api/approvals', 'admin', listApprovalsApi],
@@ -222,6 +228,7 @@ export function createApi(core) {
     '/api/mcp',
     '/api/channels',
     '/api/models',
+    '/api/team',
     '/api/approvals',
     '/api/audit',
     '/api/usage',
@@ -1686,6 +1693,7 @@ async function listSessionsApi({ core }) {
       ? { ...publicData.main, lastMessageAt: lastMessageAt('main') || publicData.main.updatedAt || publicData.main.createdAt }
       : publicData.main,
     tasks,
+    employees: core.team?.snapshot?.({ sessions: data.allTasks || [] }) || [],
     opencodeReady,
   };
 }
@@ -1701,6 +1709,7 @@ async function createSessionApi({ core, body }) {
     maxRounds: body?.maxRounds,
     parentId: body?.parentId,
     role: body?.role,
+    employee: body?.employee || body?.employeeId,
     owner: 'user',
     worker: body?.worker === 'opencode' ? 'opencode' : '',
     autoApprove: body?.autoApprove === true,
@@ -1743,6 +1752,9 @@ async function updateSessionApi({ core, body }) {
         decision: null,
       }),
     };
+  }
+  if (action === 'reassign') {
+    return { ok: true, session: core.sessions.reassign(sid, body?.employee || body?.employeeId) };
   }
   if (action === 'archive') {
     core.sessions.stop(sid);
@@ -2230,6 +2242,70 @@ function setDefaultModel({ core, body }) {
   core.state.setModels({ ...config, default: { provider, model } });
   core.kick();
   return { ok: true, default: { provider, model } };
+}
+
+function modelRequests({ core }) {
+  assertInitialized(core);
+  return {
+    ok: true,
+    ...(core.modelRequests?.snapshot?.() || { scope: 'local', models: {}, active: [], updatedAt: new Date().toISOString() }),
+  };
+}
+
+/* -------------------------------- 团队 -------------------------------- */
+
+function listTeamApi({ core }) {
+  assertInitialized(core);
+  const employees = core.team?.snapshot?.() || [];
+  return {
+    ok: true,
+    employees,
+    tools: TEAM_TOOL_CATALOG,
+    presets: Object.entries(TEAM_PRESETS).map(([id, preset]) => ({
+      id,
+      name: preset.name,
+      label: preset.label || preset.name,
+      role: preset.role,
+      avatar: preset.avatar,
+      color: preset.color,
+      whenToUse: preset.whenToUse,
+      model: preset.model,
+      tools: preset.tools,
+      maxRounds: preset.maxRounds,
+    })),
+  };
+}
+
+function createEmployeeApi({ core, body }) {
+  assertInitialized(core);
+  const employee = core.team.create(body || {}, { actor: 'ui' });
+  core.kick();
+  return {
+    ok: true,
+    employee: core.team.snapshot().find((item) => item.id === employee.id) || employee,
+  };
+}
+
+function updateEmployeeApi({ core, body }) {
+  assertInitialized(core);
+  const id = String(body?.id || body?.employeeId || '').trim();
+  if (!id) throw badRequest('缺少员工 id');
+  const patch = { ...(body || {}) };
+  delete patch.id;
+  delete patch.employeeId;
+  const employee = core.team.update(id, patch, { actor: 'ui' });
+  core.kick();
+  return {
+    ok: true,
+    employee: core.team.snapshot().find((item) => item.id === employee.id) || employee,
+  };
+}
+
+function removeEmployeeApi({ core, params }) {
+  assertInitialized(core);
+  const result = core.team.remove(params.id, { actor: 'ui' });
+  core.kick();
+  return result;
 }
 
 async function listModels({ core }) {  assertInitialized(core);

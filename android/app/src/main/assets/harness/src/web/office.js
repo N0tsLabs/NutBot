@@ -4,6 +4,7 @@
 
   const $ = (sel, root = document) => root.querySelector(sel);
   const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
+  const UI = window.NutUI || {};
   const esc = (value) => String(value ?? '').replace(/[&<>"']/g, (ch) => ({
     '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
   }[ch]));
@@ -25,6 +26,7 @@
     preview: null,
     officePage: 0,
     collapsed: new Set(['done']),
+    teamEmployeeId: '',
   };
 
   const OFFICE_PAGE_SIZE = 8;
@@ -34,8 +36,8 @@
   if (EMBED) document.body.classList.add('embedded');
 
   const real = {
-    token: '', started: false, online: false, lastSync: 0, loading: false, pending: false,
-    bootstrap: null, devices: [], es: null, timer: null, refreshTimer: null,
+    token: '', started: false, online: false, lastSync: 0, loading: false, pending: false, hasData: false,
+    bootstrap: null, devices: [], employees: [], es: null, timer: null, refreshTimer: null,
     embedSid: '', embedReady: false,
   };
 
@@ -84,12 +86,19 @@
     else if (status === 'waiting') progress = 60;
     else if (status === 'blocked') progress = 20;
     else progress = Math.max(5, Math.min(92, Math.round((rounds / Math.max(1, maxRounds)) * 100)));
-    const agent = String(task.workerModel || (task.worker === 'opencode' ? 'OpenCode' : '内置引擎')).slice(0, 28);
+    const model = String(task.modelLabel || task.model || '').trim();
+    const employee = String(task.employeeName || task.roleName || '').trim();
+    const agent = String(employee
+      ? `${employee}${model ? ` · ${model}` : ''}`
+      : (task.workerModel || (task.worker === 'opencode' ? 'OpenCode' : '内置引擎'))).slice(0, 40);
     return {
       id: String(task.id),
       short: title,
       title,
       agent,
+      employeeName: employee,
+      employeeRole: String(task.roleName || '').slice(0, 40),
+      model: model.slice(0, 80),
       device: String(task.device || selfDevice),
       status,
       needsUser,
@@ -152,20 +161,34 @@
     sessions.splice(0, sessions.length, ...tasks);
     real.bootstrap = bootstrap;
     real.devices = devices || [];
+    real.employees = Array.isArray(data.employees) ? data.employees : [];
+    real.hasData = true;
     real.lastSync = Date.now();
     real.online = true;
     renderAll();
   }
 
   async function officeApi(path, options = {}) {
-    const response = await fetch(path, {
-      method: options.method || 'GET',
-      headers: {
-        ...(real.token ? { authorization: `Bearer ${real.token}` } : {}),
-        ...(options.body ? { 'content-type': 'application/json' } : {}),
-      },
-      body: options.body ? JSON.stringify(options.body) : undefined,
-    });
+    const method = options.method || 'GET';
+    const timeoutMs = Number(options.timeoutMs) || (method === 'GET' ? 8_000 : 30_000);
+    const signal = options.signal ? AbortSignal.any([options.signal, AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs);
+    let response;
+    try {
+      response = await fetch(path, {
+        method,
+        headers: {
+          ...(real.token ? { authorization: `Bearer ${real.token}` } : {}),
+          ...(options.body ? { 'content-type': 'application/json' } : {}),
+        },
+        body: options.body ? JSON.stringify(options.body) : undefined,
+        signal,
+      });
+    } catch (err) {
+      const timedOut = err?.name === 'TimeoutError' || /aborted|timeout/i.test(String(err?.message || ''));
+      throw new Error(timedOut
+        ? '主机响应超时。请确认主机已启动、地址正确；客户端模式需要能访问主机所在的网络。'
+        : '连接不上主机。请确认主机已启动、地址正确；客户端模式需要能访问主机所在的网络。');
+    }
     const text = await response.text();
     let data = {};
     try { data = text ? JSON.parse(text) : {}; } catch { data = { raw: text }; }
@@ -306,6 +329,17 @@
         showOfficeNotice('需要重新登录', error.message, '/');
       } else {
         setRealConnection(false, '同步失败');
+        const retry = () => { void refreshRealData(); };
+        if (!real.hasData) {
+          showOfficeNotice(
+            '连接不上主机',
+            '请确认主机已启动、地址正确；办公室需要能访问主机所在的网络。',
+            '',
+            { retry },
+          );
+        } else {
+          toast('连接不上主机，显示上次内容');
+        }
       }
     } finally {
       real.loading = false;
@@ -333,6 +367,9 @@
     }
     real.started = true;
     setRealConnection(false, '正在同步');
+    if (!real.hasData) {
+      showOfficeNotice('正在连接软件…', '正在读取会话和实时状态。', '', { skeleton: true });
+    }
     void refreshRealData();
     const source = new EventSource(`/api/events?token=${encodeURIComponent(token)}`);
     real.es = source;
@@ -365,7 +402,7 @@
     });
   }
 
-  function showOfficeNotice(title, text, link = '') {
+  function showOfficeNotice(title, text, link = '', options = {}) {
     const box = $('#officeNotice');
     if (!box) return;
     box.hidden = false;
@@ -378,11 +415,27 @@
       action.hidden = !link;
       if (link) action.href = link;
     }
+    const skeleton = $('#officeNoticeSkeleton');
+    if (skeleton) {
+      skeleton.hidden = !options.skeleton;
+      if (options.skeleton && !skeleton.firstChild && UI.skeletonPage) {
+        skeleton.append(UI.skeletonPage('office'));
+      }
+    }
+    const retry = $('#officeNoticeRetry');
+    if (retry) {
+      retry.hidden = !options.retry;
+      retry.onclick = options.retry || null;
+    }
   }
 
   function hideOfficeNotice() {
     const box = $('#officeNotice');
     if (box) box.hidden = true;
+    const skeleton = $('#officeNoticeSkeleton');
+    if (skeleton) skeleton.hidden = true;
+    const retry = $('#officeNoticeRetry');
+    if (retry) retry.hidden = true;
   }
 
   const OFFICE_STATE_KEY = 'nutbot-office-state-v1';
@@ -406,7 +459,7 @@
       if (!saved || typeof saved !== 'object') return;
       if (saved.filter) state.filter = String(saved.filter);
       if (typeof saved.query === 'string') state.query = saved.query;
-      if (saved.view === 'office' || saved.view === 'list') state.view = saved.view;
+      if (saved.view === 'office' || saved.view === 'list' || saved.view === 'team') state.view = saved.view;
       state.officePage = Math.max(0, Number(saved.page) || 0);
     } catch {
       /* ignore */
@@ -1565,6 +1618,131 @@
   }
 
   /* ------------------------------------------------------------------ *
+   * 渲染：员工
+   * ------------------------------------------------------------------ */
+
+  function teamStatus(employee) {
+    const workload = employee?.workload || {};
+    const running = Number(workload.running) || 0;
+    const queued = Number(workload.queued) || 0;
+    const review = Number(workload.review) || 0;
+    if (queued) return { short: `${queued} 排队`, long: `${running} 进行 · ${queued} 排队`, tone: 'queued' };
+    if (running) return { short: `${running} 进行中`, long: `${running} 进行中`, tone: 'running' };
+    if (review) return { short: `${review} 待验收`, long: `${review} 待验收`, tone: 'review' };
+    return { short: '空闲', long: '空闲', tone: 'idle' };
+  }
+
+  function selectTeamEmployee(id) {
+    state.teamEmployeeId = id ? String(id) : '';
+    renderTeam();
+  }
+
+  function renderTeam() {
+    const grid = $('#teamGrid');
+    const panel = $('#teamPanel');
+    if (!grid || !panel) return;
+    const employees = (real.employees || []).filter((employee) => employee.enabled !== false);
+    const sub = $('#teamSub');
+    if (sub) {
+      const active = employees.filter((employee) => teamStatus(employee).tone !== 'idle').length;
+      sub.textContent = `${employees.length} 个员工 · ${active} 个在处理任务 · 点击员工查看任务`;
+    }
+    if (!employees.length) {
+      grid.replaceChildren(UI.emptyState ? UI.emptyState('👥', '还没有员工。到「模型 → 员工」里招聘。') : h('div', {}, '还没有员工'));
+      panel.replaceChildren();
+      return;
+    }
+    grid.replaceChildren(...employees.map(teamCard));
+    renderTeamPanel();
+  }
+
+  function teamCard(employee) {
+    const status = teamStatus(employee);
+    const workload = employee.workload || {};
+    const tasks = Array.isArray(workload.tasks) ? workload.tasks : [];
+    const modelLabel = employee.modelLabel || employee.model?.label || '跟随默认模型';
+    const model = employee.model;
+    const dotTone = workload.queued ? 'is-full' : '';
+    return UI.h('button', {
+      type: 'button',
+      class: `nut-office-card${state.teamEmployeeId === employee.id ? ' selected' : ''}`,
+      onclick: () => selectTeamEmployee(employee.id),
+    },
+    UI.h('div', { class: 'nut-office-top' },
+      UI.avatar({ name: employee.name, avatar: employee.avatar, color: employee.color, size: 'lg' }),
+      UI.badge(status.short, status.tone),
+    ),
+    UI.h('div', { class: 'nut-office-name' }, employee.name),
+    UI.h('div', { class: 'nut-office-role' }, employee.role),
+    UI.h('div', { class: 'nut-office-model' },
+      UI.h('span', { class: `model-dot ${dotTone}`.trim() }),
+      modelLabel,
+      UI.h('span', { class: 'muted' }, model ? `${workload.running || 0} 请求` : ''),
+    ),
+    UI.h('div', { class: 'nut-office-count' }, tasks.length ? `${tasks.length} 个任务` : '空闲，可派活'),
+    );
+  }
+
+  function renderTeamPanel() {
+    const panel = $('#teamPanel');
+    if (!panel) return;
+    const employee = (real.employees || []).find((item) => item.id === state.teamEmployeeId);
+    if (!employee) {
+      panel.replaceChildren(UI.h('div', {
+        style: 'background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:16px;color:var(--muted);font-size:12px;line-height:1.7',
+      }, '点击左边的员工，查看他正在做什么。'));
+      return;
+    }
+    const status = teamStatus(employee);
+    const workload = employee.workload || {};
+    const tasks = Array.isArray(workload.tasks) ? workload.tasks : [];
+    const modelLabel = employee.modelLabel || employee.model?.label || '跟随默认模型';
+    const metrics = UI.h('div', {
+      style: 'display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin:12px 0;padding:11px;border-radius:11px;background:var(--surface-2)',
+    },
+    UI.stat('当前请求', workload.running || 0),
+    UI.stat('任务', workload.total || tasks.length),
+    UI.stat('排队', workload.queued || 0),
+    );
+    const taskList = tasks.length
+      ? UI.h('div', { class: 'nut-work-list' }, ...tasks.map((task) => UI.h('button', {
+          type: 'button',
+          class: 'nut-work-row',
+          onclick: () => openSession(task.id),
+        },
+        UI.taskTag(task.status),
+        UI.h('div', { class: 'nut-work-main' },
+          UI.h('b', {}, task.title || '未命名任务'),
+          UI.h('small', {}, task.status === 'idle'
+            ? '等待供应商限流恢复'
+            : `第 ${task.rounds || 0}/${task.maxRounds || 20} 轮 · ${task.lastLine || ''}`),
+        ),
+        UI.h('span', { class: 'muted' }, '›'),
+        )))
+      : UI.h('div', { class: 'rail-empty', style: 'padding:18px 0' }, '空闲中，没有任务。');
+    panel.replaceChildren(UI.h('div', {
+      style: 'background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:14px;box-shadow:var(--shadow-card, none)',
+    },
+    UI.h('div', { style: 'display:flex;align-items:center;gap:11px' },
+      UI.avatar({ name: employee.name, avatar: employee.avatar, color: employee.color, size: 'lg' }),
+      UI.h('div', { style: 'flex:1;min-width:0' },
+        UI.h('b', {}, employee.name),
+        UI.h('div', { style: 'font-size:11px;color:var(--muted);margin-top:2px' }, `${employee.role} · ${modelLabel}`),
+      ),
+      UI.h('button', { class: 'btn ghost', type: 'button', onclick: () => selectTeamEmployee('') }, '×'),
+    ),
+    metrics,
+    taskList,
+    UI.h('button', {
+      class: 'btn primary',
+      type: 'button',
+      style: 'width:100%;margin-top:10px',
+      onclick: openMainComposer,
+    }, `＋ 给 ${employee.name} 派活`),
+    ));
+  }
+
+  /* ------------------------------------------------------------------ *
    * 渲染：会话详情
    * ------------------------------------------------------------------ */
 
@@ -1724,6 +1902,7 @@
     renderDesks();
     renderLounge();
     if (state.view === 'list') renderList();
+    if (state.view === 'team') renderTeam();
     if (state.sessionOpen) renderSession();
   }
 
@@ -1740,6 +1919,7 @@
     $('#sessionView').inert = false;
     $('#officeView').inert = true;
     $('#listView').inert = true;
+    $('#teamView').inert = true;
     if (options.history !== false) {
       const target = `#/s/${encodeURIComponent(session.id)}`;
       if (location.hash !== target) history.pushState({ view: 'session' }, '', target);
@@ -1769,6 +1949,7 @@
     $('#sessionView').inert = true;
     $('#officeView').inert = false;
     $('#listView').inert = false;
+    $('#teamView').inert = false;
     renderChrome();
     renderRail();
     setTimeout(() => {
@@ -1826,13 +2007,15 @@
 
   function setView(view) {
     hideHover();
-    state.view = view === 'list' ? 'list' : 'office';
+    state.view = view === 'list' ? 'list' : view === 'team' ? 'team' : 'office';
     $('#officeView').hidden = state.view !== 'office';
     $('#listView').hidden = state.view !== 'list';
-    $$('#viewSeg button, #viewSeg2 button').forEach((button) => {
+    $('#teamView').hidden = state.view !== 'team';
+    $$('#viewSeg button, #viewSeg2 button, #viewSeg3 button').forEach((button) => {
       button.classList.toggle('on', button.dataset.view === state.view);
     });
     if (state.view === 'list') renderList();
+    if (state.view === 'team') renderTeam();
     if (state.view === 'office') requestAnimationFrame(fitScene);
     writeStore(viewStorageKey(), state.view);
   }
@@ -1956,6 +2139,7 @@
   $('#backdrop').addEventListener('click', closeDrawer);
   $('#assignBtn').addEventListener('click', openMainComposer);
   $('#assignBtn2').addEventListener('click', openMainComposer);
+  $('#assignBtn3').addEventListener('click', openMainComposer);
   $('#pagePrev').addEventListener('click', () => {
     const pages = officePageCount();
     state.officePage = Math.max(0, state.officePage - 1);
@@ -1991,7 +2175,7 @@
     if (stat) setFilter(stat.dataset.filter);
   });
 
-  $$('#viewSeg button, #viewSeg2 button').forEach((button) => {
+  $$('#viewSeg button, #viewSeg2 button, #viewSeg3 button').forEach((button) => {
     button.addEventListener('click', () => setView(button.dataset.view));
   });
 

@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>NutBot · 办公室</title>
+<link rel="stylesheet" href="/ui-components.css?v=7">
 <script src="/office-theme.js?v=4"></script>
 <style>
   :root {
@@ -527,6 +528,15 @@
   .btn svg { width: 13px; height: 13px; }
 
   .view-body { flex: 1; min-height: 0; padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; }
+.team-view .team-body {
+  display: grid; grid-template-columns: minmax(0, 1fr) 360px;
+  gap: 14px; align-items: start; overflow: auto;
+}
+#teamPanel { position: sticky; top: 0; min-width: 0; }
+@media (max-width: 1100px) {
+  .team-view .team-body { grid-template-columns: 1fr; }
+  #teamPanel { position: static; }
+}
   .scene-wrap {
     flex: 1;
     min-height: 0;
@@ -830,7 +840,7 @@
     transition: opacity .2s ease, transform .26s cubic-bezier(.2, .7, .3, 1);
   }
   .stage.session-open .session-view { opacity: 1; transform: none; pointer-events: auto; }
-  .stage.session-open .office-view, .stage.session-open .list-view { opacity: .4; transform: translateX(-8px) scale(.997); pointer-events: none; transition: opacity .2s ease, transform .26s ease; }
+  .stage.session-open .office-view, .stage.session-open .list-view, .stage.session-open .team-view { opacity: .4; transform: translateX(-8px) scale(.997); pointer-events: none; transition: opacity .2s ease, transform .26s ease; }
   .session-view.swapping #thread, .session-view.swapping .chat-title, .session-view.swapping .context { animation: swapIn .2s ease both; }
   @keyframes swapIn { from { opacity: .3; transform: translateX(7px); } to { opacity: 1; transform: none; } }
 
@@ -1300,6 +1310,10 @@
   .office-notice-card h2 { margin: 6px 0; font-size: 16px; }
   .office-notice-card p { margin: 0; color: var(--muted); font-size: 12px; line-height: 1.6; }
   .office-notice-card .btn { margin-top: 14px; }
+.office-notice-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 14px; }
+.office-notice-actions .btn { margin-top: 0; }
+.office-notice-skeleton { margin-top: 14px; }
+.office-notice-skeleton .nut-skeleton-page { gap: 10px; }
 
   .sdot.cancelled { background: var(--faint); }
   .row-ic.cancelled { color: #fff; background: var(--faint); }
@@ -1533,7 +1547,7 @@
     transition: transform .22s steps(5, end), opacity .1s linear;
   }
   .stage.session-open .session-view { opacity: 1; transform: none; pointer-events: auto; }
-  .stage.session-open .office-view, .stage.session-open .list-view { opacity: 1; transform: none; pointer-events: none; }
+  .stage.session-open .office-view, .stage.session-open .list-view, .stage.session-open .team-view { opacity: 1; transform: none; pointer-events: none; }
   .session-view .chat-body { grid-template-columns: minmax(0, 1fr); }
   .session-view .context { display: none; }
   .chat-head { background: var(--wood-dark); color: var(--hud-text); border-bottom: 2px solid var(--edge); min-height: 52px; padding: 7px 9px; }
@@ -1711,6 +1725,7 @@
           <div class="head-actions">
             <div class="seg" id="viewSeg" role="group" aria-label="视图">
               <button type="button" data-view="office" class="on">工位</button>
+              <button type="button" data-view="team">员工</button>
               <button type="button" data-view="list">列表</button>
             </div>
             <button class="btn primary" id="assignBtn" type="button">＋ 交给助理</button>
@@ -1763,6 +1778,7 @@
           <div class="head-actions">
             <div class="seg" id="viewSeg2" role="group" aria-label="视图">
               <button type="button" data-view="office">工位</button>
+              <button type="button" data-view="team">员工</button>
               <button type="button" data-view="list" class="on">列表</button>
             </div>
             <button class="btn primary" id="assignBtn2" type="button">＋ 交给助理</button>
@@ -1775,6 +1791,27 @@
             </div>
             <div id="listRows"></div>
           </div>
+        </div>
+      </section>
+
+      <section class="view team-view" id="teamView" hidden>
+        <header class="stage-head">
+          <div class="title-block">
+            <h2>员工</h2>
+            <p id="teamSub">固定员工 · 点击查看他正在做的事</p>
+          </div>
+          <div class="head-actions">
+            <div class="seg" id="viewSeg3" role="group" aria-label="视图">
+              <button type="button" data-view="office">工位</button>
+              <button type="button" data-view="team" class="on">员工</button>
+              <button type="button" data-view="list">列表</button>
+            </div>
+            <button class="btn primary" id="assignBtn3" type="button">＋ 交给助理</button>
+          </div>
+        </header>
+        <div class="view-body team-body">
+          <div id="teamGrid" class="nut-office-grid"></div>
+          <div id="teamPanel"></div>
         </div>
       </section>
 
@@ -1821,10 +1858,15 @@
     <div class="office-notice-kicker">办公室</div>
     <h2 id="officeNoticeTitle">正在连接软件…</h2>
     <p id="officeNoticeText">正在读取会话和实时状态。</p>
-    <a class="btn" id="officeNoticeLink" href="/" target="_top" hidden>打开坚果助手</a>
+    <div id="officeNoticeSkeleton" class="office-notice-skeleton" hidden></div>
+    <div class="office-notice-actions">
+      <a class="btn" id="officeNoticeLink" href="/" target="_top" hidden>打开坚果助手</a>
+      <button class="btn" id="officeNoticeRetry" type="button" hidden>重试</button>
+    </div>
   </div>
 </div>
 
-<script src="/office.js?v=5"></script>
+<script src="/ui-components.js?v=6"></script>
+<script src="/office.js?v=12"></script>
 </body>
 </html>

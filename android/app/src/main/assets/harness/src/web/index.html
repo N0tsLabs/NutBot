@@ -14,7 +14,8 @@
     <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-title" content="坚果助手" />
-    <link rel="stylesheet" href="/style.css?v=21" />
+    <link rel="stylesheet" href="/style.css?v=27" />
+    <link rel="stylesheet" href="/ui-components.css?v=7" />
   </head>
   <body>
     <div id="boot" class="boot">
@@ -115,6 +116,7 @@
           </div>
           <div id="page-actions" class="row"></div>
         </header>
+        <div id="page-progress" class="page-progress hidden" role="progressbar" aria-label="页面加载中"><i></i></div>
         <div id="view" class="view"></div>
         <footer id="app-status" class="app-status"></footer>
       </main>
@@ -135,6 +137,7 @@
 
     <div id="toast" class="toast"></div>
 
-    <script type="module" src="/app.js?v=21"></script>
+    <script src="/ui-components.js?v=6"></script>
+    <script type="module" src="/app.js?v=28"></script>
   </body>
 </html>

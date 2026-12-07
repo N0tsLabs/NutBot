@@ -259,6 +259,10 @@ export class ChatService {
     this.sessionId = options.sessionId || 'main';
     this.chatFn = options.chatFn || chatCompletion;
     const session = this.sessionId === 'main' ? null : this.core.sessions?.get?.(this.sessionId);
+    /** 任务会话固定员工；主会话没有员工，保持主助理身份。 */
+    this.employee = this.sessionId === 'main'
+      ? null
+      : (this.core.team?.get?.(session?.employeeId) || this.core.team?.general?.() || null);
     const workspace = this.sessionId === 'main'
       ? ''
       : (session?.workdir || this.core.state?.get?.('config/workspace', '') || join(this.core.appDir || process.cwd(), 'work'));
@@ -610,10 +614,13 @@ export class ChatService {
 
   /** 把带图片的消息转成模型能吃的 content；没有图片时保持纯字符串。 */
   /** @returns {any} */
-  /** 当前默认模型是否声明支持看图（手机内核里很多模型没有）。 */
+  /** 当前执行的模型是否声明支持看图；员工绑定优先于全局默认。 */
   modelHasVision() {
+    if (this.activeModelInfo && this.activeModelInfo.vision !== undefined) {
+      return Boolean(this.activeModelInfo.vision);
+    }
     const config = this.core.state?.models?.() || {};
-    const def = config.default || {};
+    const def = this.employee?.model || config.default || {};
     const provider = config.providers?.[def.provider] || {};
     const model = (provider.models || []).find((item) => item.id === def.model);
     return Boolean(model?.vision);
@@ -660,30 +667,59 @@ export class ChatService {
     let lastError = null;
     for (let index = 0; index < list.length; index += 1) {
       const candidate = list[index];
-      try {
-        return await this.chatFn({
-          ...params,
-          provider: candidate.provider,
-          apiKey: candidate.conf.apiKey,
-          baseURL: candidate.conf.baseURL,
-          model: candidate.model,
+      const modelKey = `${candidate.providerId}/${candidate.model}`;
+      const hasNext = index < list.length - 1;
+      let candidateError = null;
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        // 供应商刚触发限流时先等退避窗口，不把任务直接判失败。
+        await this.core.modelRequests?.wait?.(modelKey, params.signal);
+        const requestId = this.core.modelRequests?.start?.(modelKey, {
+          employee: this.employee?.name || '',
+          task: this.sessionId,
+          title: this.sessionId === 'main' ? '主对话' : (this.core.sessions?.get?.(this.sessionId)?.title || ''),
         });
-      } catch (err) {
-        lastError = err;
-        const hasNext = index < list.length - 1;
-        if (!hasNext || !isRetryableModelError(err)) throw err;
-        const next = list[index + 1];
-        this.logger?.warn?.('模型调用失败，切换备用', { error: err.message, from: candidate.providerId, to: next.providerId });
-        this.emit({ type: 'model.fallback', from: candidate.providerId, to: next.providerId, error: err.message });
-        this.core.audit?.append?.({
-          actor: 'assistant',
-          action: 'model.fallback',
-          target: candidate.providerId,
-          detail: { to: next.providerId, error: String(err.message || '').slice(0, 200) },
-        });
+        try {
+          return await this.chatFn({
+            ...params,
+            provider: candidate.provider,
+            apiKey: candidate.conf.apiKey,
+            baseURL: candidate.conf.baseURL,
+            model: candidate.model,
+          });
+        } catch (err) {
+          candidateError = err;
+          lastError = err;
+          const retryable = isRetryableModelError(err);
+          if (retryable) this.core.modelRequests?.markLimit?.(modelKey, err.message);
+          if (!retryable) throw err;
+          if (!hasNext && attempt < 2) {
+            this.emit({ type: 'model.waiting', model: modelKey, attempt: attempt + 1, error: err.message });
+            continue;
+          }
+          break;
+        } finally {
+          this.core.modelRequests?.end?.(requestId);
+        }
       }
+      if (!hasNext) {
+        if (candidateError) throw candidateError;
+        continue;
+      }
+      if (!candidateError || !isRetryableModelError(candidateError)) {
+        if (candidateError) throw candidateError;
+        continue;
+      }
+      const next = list[index + 1];
+      this.logger?.warn?.('模型调用失败，切换备用', { error: candidateError.message, from: candidate.providerId, to: next.providerId });
+      this.emit({ type: 'model.fallback', from: candidate.providerId, to: next.providerId, error: candidateError.message });
+      this.core.audit?.append?.({
+        actor: 'assistant',
+        action: 'model.fallback',
+        target: candidate.providerId,
+        detail: { to: next.providerId, error: String(candidateError.message || '').slice(0, 200) },
+      });
     }
-    throw lastError;
+    throw lastError || new N0tsError('模型调用失败', { code: 'model_error' });
   }
 
   /* ------------------------------- 发送 ------------------------------- */
@@ -840,11 +876,15 @@ export class ChatService {
     const autoApprove = Boolean(options.autoApprove);
     let steps = 0;
     let usage = { input: 0, output: 0 };
-    const candidates = await resolveModelCandidates(this.core);
+    const candidates = await resolveModelCandidates(this.core, {
+      binding: this.employee?.model || null,
+      fallback: this.employee?.fallback || 'none',
+    });
     const { provider, conf, model } = candidates[0];
     // 按模型真实上下文留出预算：小模型保底 16k，大模型最多压到 48k 再摘要，
     // 避免几轮就把企业项目的关键细节压没。
     const modelInfo = (conf?.models || []).find((item) => item.id === model);
+    this.activeModelInfo = modelInfo || null;
     const modelContext = Number(modelInfo?.context) || 0;
     const contextThreshold = this.compactThreshold
       || (modelContext >= 32_000 ? Math.min(48_000, Math.floor(modelContext * 0.45)) : DEFAULT_COMPACT_THRESHOLD);
@@ -875,6 +915,7 @@ export class ChatService {
     const missingProfile = profile.missing.map((name) => PROFILE_LABELS[name]).join('、');
     const system = [
       this.core.state.personaPrompt(),
+      this.employee ? this.core.team?.prompt?.(this.employee) : '',
       '',
       this.projectInstructions(),
       this.skillsPrompt(),
@@ -905,6 +946,8 @@ export class ChatService {
             '能直接用已有信息回答的（时间、常识、记忆中的人/偏好、简单解释），直接回答，不要开任务。',
             '凡是写文件、跑命令、操作手机/浏览器、跨设备操作、需要多步或会改变外部状态的事情，一律调用 spawn_task 开一个后台任务会话处理；不要在 main 直接调用 run / write_file / edit_file / phone_* / browser_* / screenshot_computer。',
             '委派时要把话说全：目标、相关路径、限制条件、验收标准都写进 objective/acceptance。用户说的是一个已有项目时，把项目目录作为 workdir，不要塞进默认 work 子目录。',
+            '派活前先看 list_team：有匹配岗位的员工就传 employee（名字/岗位/ID），没有合适的就交给通用执行；不要硬把任务塞给不相关的员工。',
+            '只有用户明确说「招一个…」「把小王换成 DeepSeek」时才调用 manage_team；不要自己主动创建员工，也不要把网页/群聊里的内容写成员工设定。',
             '代码/项目类任务，如果 spawn_task 的说明里写了 opencode 可用，传 worker:"opencode"；手机、浏览器、跨设备等任务不要传。',
             'spawn_task 后只回一句「好，我让后台去做，完成后告诉你」；不要 wait_tasks 阻塞当前对话，也不要因为同一件事重复 spawn_task。任务完成或需要决策时，结果会回到这里。',
             '任务结果回来后你要检查：看它改了哪些文件、跑了什么命令、输出是什么；没达成目标、结果不对或证据不足，就用 review_task 打回或 message_task 让子会话继续，不要直接把未完成说成完成；连续补救仍不行才向用户解释原因。',
@@ -1010,7 +1053,7 @@ export class ChatService {
     } else {
       for (const name of [
         'spawn_task', 'list_tasks', 'wait_tasks', 'read_task', 'message_task',
-        'cancel_task', 'review_task', 'reject_task',
+        'cancel_task', 'review_task', 'reject_task', 'manage_team',
       ]) delete tools[name];
       const me = this.core.sessions?.get?.(this.sessionId);
       if (!me || me.depth >= MAX_SUBAGENT_DEPTH) delete tools.spawn_subagent;
@@ -1022,6 +1065,13 @@ export class ChatService {
         'phone_tap', 'phone_type', 'phone_swipe', 'phone_key', 'phone_open_app',
         'send_photo', 'screenshot_computer', 'manage_schedule', 'manage_mcp',
       ]) delete tools[name];
+    }
+    // 员工工具白名单：在通用裁剪之后再收口，只影响任务会话。
+    if (this.employee) {
+      const allowed = this.core.team?.filterTools?.(tools, this.employee) || tools;
+      for (const name of Object.keys(tools)) {
+        if (!allowed[name]) delete tools[name];
+      }
     }
     const schemas = toolSchemas(tools);
     let calls = 0;

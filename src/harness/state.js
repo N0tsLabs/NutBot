@@ -14,12 +14,13 @@
  *   skill/<name>         { name, description, body, executor, devices[] }
  *   schedule/<id>        { id, name, cron, executor, command, deviceId, enabled, ... }
  *   mcp/<name>           { name, transport, command, args, url, ... }
+ *   team/<id>            { id, name, role, model, fallback, tools[], instructions, ... }
  *   profile/* fact/* journal/*   长期记忆（见 memory/store.js）
  */
 import { defaultAgentConfig, defaultIdentity, defaultPersona, defaultPolicy, defaultProactive, defaultVoice } from './defaults.js';
 import { badRequest, notFound } from '../core/errors.js';
 
-const RESERVED = ['harness/', 'config/', 'device/', 'skill/', 'schedule/', 'mcp/'];
+const RESERVED = ['harness/', 'config/', 'device/', 'skill/', 'schedule/', 'mcp/', 'team/'];
 
 /** 软件内置、不能删除的 MCP。用户可以停用，但不能改命令或移除。 */
 const BUILTIN_MCP = {

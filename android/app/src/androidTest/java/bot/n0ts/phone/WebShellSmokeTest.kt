@@ -7,15 +7,15 @@ import org.junit.Test
 import org.junit.runner.RunWith
 
 /**
- * 真机冒烟：App 能启动到主界面，不崩。
- * 只验证生命周期与根布局，不依赖联网/配对状态。
+ * 真机冒烟：统一 WebShell 能启动，不崩。
+ * 只验证生命周期与根布局；首次连接/网页加载由运行时完成。
  */
 @RunWith(AndroidJUnit4::class)
-class MainActivitySmokeTest {
+class WebShellSmokeTest {
 
     @Test
-    fun launchesMainActivity() {
-        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+    fun launchesWebShell() {
+        ActivityScenario.launch(WebShellActivity::class.java).use { scenario ->
             scenario.onActivity { activity ->
                 assertNotNull(activity)
                 assertNotNull(activity.findViewById(android.R.id.content))

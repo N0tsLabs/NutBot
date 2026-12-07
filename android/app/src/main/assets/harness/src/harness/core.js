@@ -22,6 +22,8 @@ import { LinkServer } from './link-server.js';
 import { ServerLink } from './link-client.js';
 import { DiscoveryService } from './discovery.js';
 import { SessionService } from './session-service.js';
+import { TeamService } from './team.js';
+import { ModelRequestTracker } from './model-requests.js';
 import { OpenCodeWorker } from './opencode.js';
 import { ensureMainSession } from './sessions.js';
 import { PhoneBridge } from './phone.js';
@@ -535,6 +537,10 @@ export class HarnessCore {  /**
       this.state.updateProfile({ name: String(options.name).slice(0, 40), createdAt: settings.createdAt });
     }
     this.state.ensure();
+    // 团队：固定员工是任务执行者的能力边界；默认内置一个「通用执行」兜底。
+    this.team = new TeamService({ core: this, logger: this.logger.child('team') });
+    this.team.ensure();
+    this.modelRequests = new ModelRequestTracker({ logger: this.logger.child('model') });
     if (this.mode === 'peer') {
       if (this.syncJoinPasswordFromState()) {
         this.logger.info('已从集群同步加入密码');

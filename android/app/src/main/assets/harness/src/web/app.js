@@ -68,7 +68,7 @@ const PAGE_META = {
   settings: ['设置', '助理、安全、备份与关于'],
   devices: ['设备', '当前接入的设备与在线状态'],
   channels: ['渠道', '把助手接进 QQ、飞书、企业微信、Telegram'],
-  models: ['模型', '选择供应商、填入 Key，或完全自定义'],
+  models: ['模型', '供应商、员工与实时请求'],
 };
 
 const PROFILE_QUESTIONS = {
@@ -335,6 +335,12 @@ const state = {
   memoryQuery: '',
   memoryTab: 'you',
   modelQuery: '',
+  modelTab: 'providers',
+  team: { employees: [], presets: [], loaded: false },
+  modelRequests: { models: {}, active: [], updatedAt: '', scope: 'local' },
+  modelRequestsTimer: null,
+  pageCache: new Map(),
+  renderToken: 0,
   connectTab: 'devices',
   settingsTab: 'common',
   automationTab: 'schedules',
@@ -382,6 +388,8 @@ const state = {
 
 const $ = (selector, root = document) => root.querySelector(selector);
 const view = () => $('#view');
+/** 共用 UI 小组件；由 index.html 在模块之前加载。 */
+const UI = window.NutUI || {};
 
 /* --------------------------------- 主题 --------------------------------- */
 
@@ -867,14 +875,30 @@ function toast(message, bad = false) {
 /* --------------------------------- API --------------------------------- */
 
 async function api(path, options = {}) {
-  const response = await fetch(path, {
-    method: options.method || 'GET',
-    headers: {
-      ...(state.token ? { authorization: `Bearer ${state.token}` } : {}),
-      ...(options.body ? { 'content-type': 'application/json' } : {}),
-    },
-    body: options.body ? JSON.stringify(options.body) : undefined,
-  });
+  let response;
+  const method = options.method || 'GET';
+  const timeoutMs = Number(options.timeoutMs) || (method === 'GET' ? 8_000 : 30_000);
+  const timeout = AbortSignal.timeout(timeoutMs);
+  const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout;
+  try {
+    response = await fetch(path, {
+      method,
+      headers: {
+        ...(state.token ? { authorization: `Bearer ${state.token}` } : {}),
+        ...(options.body ? { 'content-type': 'application/json' } : {}),
+      },
+      body: options.body ? JSON.stringify(options.body) : undefined,
+      signal,
+    });
+  } catch (err) {
+    const timedOut = err?.name === 'TimeoutError' || /aborted|timeout/i.test(String(err?.message || ''));
+    const error = new Error(timedOut
+      ? '主机响应超时。请确认主机已启动、地址正确；客户端模式需要能访问主机所在的网络。'
+      : '连接不上主机。请确认主机已启动、地址正确；客户端模式需要能访问主机所在的网络。');
+    error.code = timedOut ? 'network_timeout' : 'network_error';
+    error.cause = err;
+    throw error;
+  }
   const text = await response.text();
   let data = {};
   try { data = text ? JSON.parse(text) : {}; } catch { data = { raw: text }; }
@@ -887,11 +911,26 @@ async function api(path, options = {}) {
 }
 
 async function apiPublic(path, options = {}) {
-  const response = await fetch(path, {
-    method: options.method || 'GET',
-    headers: options.body ? { 'content-type': 'application/json' } : {},
-    body: options.body ? JSON.stringify(options.body) : undefined,
-  });
+  let response;
+  const method = options.method || 'GET';
+  const timeoutMs = Number(options.timeoutMs) || (method === 'GET' ? 8_000 : 30_000);
+  const signal = options.signal ? AbortSignal.any([options.signal, AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs);
+  try {
+    response = await fetch(path, {
+      method,
+      headers: options.body ? { 'content-type': 'application/json' } : {},
+      body: options.body ? JSON.stringify(options.body) : undefined,
+      signal,
+    });
+  } catch (err) {
+    const timedOut = err?.name === 'TimeoutError' || /aborted|timeout/i.test(String(err?.message || ''));
+    const error = new Error(timedOut
+      ? '主机响应超时。请确认主机已启动、地址正确；客户端模式需要能访问主机所在的网络。'
+      : '连接不上主机。请确认主机已启动、地址正确；客户端模式需要能访问主机所在的网络。');
+    error.code = timedOut ? 'network_timeout' : 'network_error';
+    error.cause = err;
+    throw error;
+  }
   const text = await response.text();
   let data = {};
   try { data = text ? JSON.parse(text) : {}; } catch { data = { raw: text }; }
@@ -946,6 +985,7 @@ async function boot() {
     if (theme === 'dark' || theme === 'light') applyTheme(theme, false);
   }
   showApp();
+  window.NutBotNative?.onReady?.();
   await refreshAll();
   window.n0tsDesktop?.onUpdateStatus?.((status) => {
     state.update = status || state.update;
@@ -1002,6 +1042,7 @@ function showWizard(mode = null) {
 }
 
 function showLogin() {
+  state.pageCache?.clear?.();
   $('#boot').classList.add('hidden');
   $('#wizard').classList.add('hidden');
   $('#app').classList.add('hidden');
@@ -1563,17 +1604,80 @@ async function openSessionFromOffice(sid) {
   setTimeout(() => $('#chat-input')?.focus(), 160);
 }
 
+/** 接口失败时给用户能行动的原因，而不是只显示 Failed to fetch。 */
+function describeLoadError(err) {
+  const message = String(err?.message || err || '').trim();
+  if (/Failed to fetch|NetworkError|ERR_NETWORK|fetch failed|network/i.test(message)) {
+    return '连接不上主机。请确认主机已启动、地址正确；客户端模式还需要这台设备能访问主机所在的网络。';
+  }
+  if (/timeout|超时/i.test(message)) return '主机响应超时。稍后重试；如果主机在休眠或网络很慢，先确认主机在线。';
+  if (/401|令牌|登录/i.test(message)) return '登录已失效，请重新进入坚果助手。';
+  return message || '未知错误';
+}
+
+function setPageProgress(active) {
+  const bar = $('#page-progress');
+  if (bar) bar.classList.toggle('hidden', !active);
+  view()?.setAttribute('aria-busy', active ? 'true' : 'false');
+}
+
+function clearPageError() {
+  $('#page-error-banner')?.remove();
+}
+
+function showPageError(err, { retry } = {}) {
+  clearPageError();
+  const container = view();
+  if (!container) return;
+  const banner = h('div', { class: 'page-error-banner', id: 'page-error-banner' },
+    h('span', { class: 'icon' }, '⚠️'),
+    h('span', { class: 'text' }, `加载失败：${describeLoadError(err)} 下面显示的是上次加载的内容。`),
+    h('button', { class: 'ghost sm', onclick: retry || (() => render({ force: true })) }, '重试'),
+  );
+  container.prepend(banner);
+}
+
+function pageErrorView(err, { retry } = {}) {
+  return h('div', { class: 'page-error' },
+    h('span', { class: 'big' }, '⚠️'),
+    h('h3', {}, '加载失败'),
+    h('p', {}, describeLoadError(err)),
+    h('div', { class: 'page-error-actions' },
+      h('button', { class: 'primary', onclick: retry || (() => render({ force: true })) }, '重试'),
+      h('button', { class: 'ghost', onclick: () => navigate('settings') }, '检查连接设置'),
+    ),
+  );
+}
+
 async function render(options = {}) {
   const container = view();
-  container.classList.toggle('chat-view', state.route === 'assistant');
-  container.classList.toggle('office-view', state.route === 'console');
+  if (!container) return;
+  const route = state.route;
+  container.classList.toggle('chat-view', route === 'assistant');
+  container.classList.toggle('office-view', route === 'console');
   const activeId = document.activeElement?.id || '';
   const selection = document.activeElement?.selectionStart ?? null;
-  if (!options.silent) container.replaceChildren(h('div', { class: 'empty' }, '加载中…'));
+  const scroll = container.scrollTop;
+  const cached = route === 'login' ? null : state.pageCache.get(route);
+  const hasCache = Boolean(cached?.node) && !options.force;
+
+  // 有缓存时先显示上次内容，再后台刷新；这样切换模块不会先闪一块空白。
+  if (hasCache) {
+    if (!options.silent || !container.contains(cached.node)) container.replaceChildren(cached.node);
+  } else if (!options.silent) {
+    container.replaceChildren(UI.skeletonPage ? UI.skeletonPage(route) : h('div', { class: 'empty' }, '加载中…'));
+  }
+  clearPageError();
+  setPageProgress(true);
+  const token = ++state.renderToken;
   try {
-    const node = await views[state.route]();
-    const scroll = container.scrollTop;
-    container.replaceChildren(node);
+    const node = await views[route]();
+    // 用户在等待期间切走了：不要用旧结果覆盖新页面。
+    if (token !== state.renderToken || state.route !== route) return;
+    if (node) {
+      if (route !== 'login') state.pageCache.set(route, { node, at: Date.now() });
+      container.replaceChildren(node);
+    }
     if (options.silent) container.scrollTop = scroll;
     if (activeId) {
       const element = document.getElementById(activeId);
@@ -1583,9 +1687,19 @@ async function render(options = {}) {
       }
     }
   } catch (err) {
-    container.replaceChildren(h('div', { class: 'empty' }, h('span', { class: 'big' }, '⚠️'), `加载失败：${err.message}`));
+    if (token !== state.renderToken || state.route !== route) return;
+    if (hasCache) showPageError(err);
+    else container.replaceChildren(pageErrorView(err));
+  } finally {
+    if (token === state.renderToken) setPageProgress(false);
   }
 }
+
+window.addEventListener('online', () => {
+  if (state.token && ['assistant', 'models', 'memory', 'automation', 'connect', 'settings'].includes(state.route)) {
+    render({ force: true });
+  }
+});
 
 /* --------------------------------- 视图 --------------------------------- */
 
@@ -2724,7 +2838,7 @@ async function refreshBalance(force = false) {
   renderBalanceWidget();
   let changed = false;
   try {
-    const data = await api(`/api/models/balance${force ? '?force=1' : ''}`);
+    const data = await api(`/api/models/balance${force ? '?force=1' : ''}`, { timeoutMs: 20_000 });
     const providers = data.providers || [];
     const signature = JSON.stringify(providers.map((provider) => ({
       id: provider.id,
@@ -3318,7 +3432,12 @@ async function openSessionPickerAsync() {
         },
         h('span', { class: `task-tag ${tone}` }, tagLabel),
         h('span', { class: 'copy' },
-          h('span', { class: 'name' }, session.title || '未命名任务'),
+          h('span', { class: 'name' },
+            session.title || '未命名任务',
+            session.employeeName
+              ? h('span', { class: 'chip', style: 'margin-left:6px' }, `${session.employeeName}${session.modelLabel ? ` · ${session.modelLabel}` : ''}`)
+              : null,
+          ),
           h('span', { class: 'last' }, session.lastLine || session.objective || '没有更多信息'),
         ),
         h('span', { class: 'time' }, session.lastMessageAt || session.updatedAt || session.createdAt ? fmtTime(session.lastMessageAt || session.updatedAt || session.createdAt).split(' ').pop().slice(0, 5) : ''),
@@ -3673,8 +3792,14 @@ function updateThreadHead() {
   const showDetails = state.chat.threadDetail === true;
   const facts = [
     h('span', {}, '状态 ', h('b', {}, label)),
+    session.employeeName || session.roleName
+      ? h('span', {}, '执行者 ', h('b', {}, `${session.employeeName || ''}${session.roleName ? ` · ${session.roleName}` : ''}`))
+      : null,
+    session.modelLabel || session.model
+      ? h('span', {}, '模型 ', h('b', { class: 'mono' }, session.modelLabel || session.model))
+      : null,
     engine === 'opencode' || session.worker === 'opencode'
-      ? h('span', {}, '执行 ', h('b', {}, engineLabel))
+      ? h('span', {}, '引擎 ', h('b', {}, engineLabel))
       : null,
     h('span', {
       class: 'fact-goal',
@@ -3712,14 +3837,63 @@ function updateThreadHead() {
           updateThreadHead();
         },
       }, showDetails ? '收起' : '详情'),
+      ['running', 'done', 'cancelled'].includes(session.status)
+        ? null
+        : h('button', { class: 'ghost sm', onclick: () => openReassignSession(session) }, '改派'),
       session.status === 'running' ? h('button', { class: 'ghost sm', onclick: () => stopTask(session.id) }, '暂停') : null,
-      session.status === 'waiting' || session.status === 'blocked' || session.status === 'cancelled'
+      ['waiting', 'blocked', 'cancelled', 'idle'].includes(session.status)
         ? h('button', { class: 'ghost sm', onclick: () => resumeTask(session.id) }, '继续')
         : null,
       ended ? null : h('button', { class: 'ghost sm', onclick: () => cancelTask(session.id) }, '取消任务'),
     ),
     h('div', { class: 'thread-facts' }, ...facts),
   );
+}
+
+async function openReassignSession(session) {
+  await refreshTeam();
+  const employees = (state.team?.employees || []).filter((employee) => employee.enabled && employee.id !== session.employeeId);
+  if (!employees.length) {
+    toast('没有其他可用员工', true);
+    return;
+  }
+  openModal(h('div', {},
+    h('div', { class: 'modal-head' },
+      h('div', { style: 'flex:1' },
+        h('h3', {}, `改派「${session.title || '任务'}」`),
+        h('div', { class: 'muted small' }, '运行中的任务先停止；消息保留，换后续执行者。'),
+      ),
+      h('button', { class: 'ghost sm', onclick: closeModal }, '关闭'),
+    ),
+    h('div', { class: 'modal-body' },
+      ...employees.map((employee) => h('button', {
+        class: 'session-picker-row',
+        style: 'margin:0',
+        onclick: async () => {
+          try {
+            await api('/api/sessions/update', {
+              method: 'POST',
+              body: { sid: session.id, action: 'reassign', employee: employee.id },
+            });
+            await refreshSessions();
+            await refreshChat(session.id).catch(() => {});
+            closeModal();
+            updateThreadHead();
+            toast(`已改派给 ${employee.name}`);
+          } catch (err) {
+            toast(err.message, true);
+          }
+        },
+      },
+      UI.avatar({ name: employee.name, avatar: employee.avatar, color: employee.color, size: 'sm' }),
+      h('span', { class: 'copy', style: 'margin-left:8px' },
+        h('span', { class: 'name' }, `${employee.name} · ${employee.role}`),
+        h('span', { class: 'last' }, `${employee.modelLabel || '跟随默认模型'} · ${employee.workload?.total || 0} 个任务`),
+      ),
+      )),
+    ),
+    h('div', { class: 'modal-foot' }, h('button', { class: 'ghost', onclick: closeModal }, '取消')),
+  ));
 }
 
 async function stopTask(sid) {
@@ -4151,6 +4325,11 @@ window.NutBotVoice = (text) => {
   if (!input) return;
   input.value = String(text || '').trim();
   if (input.value) void sendChat();
+};
+
+/** Android 原生壳需要跳设置时，统一走 Web 设置页，不再打开原生设置。 */
+window.NutBotOpenSettings = () => {
+  if (state.bootstrap) navigate('settings');
 };
 
 /** /compact：手动把较早的对话压成摘要。 */
@@ -4813,6 +4992,7 @@ function androidSettingsCard() {
   } catch {
     status = {};
   }
+  const has = (name) => typeof native[name] === 'function';
   const row = (label, ok, kind, hint = '') => h('div', {
     class: 'row',
     style: 'justify-content:space-between;gap:10px;padding:10px 0;border-bottom:1px solid var(--line-soft)',
@@ -4823,16 +5003,45 @@ function androidSettingsCard() {
     ),
     h('button', { class: 'sm', onclick: () => native.openSystem(kind) }, ok ? '设置' : '去开启'),
   );
+  const actionRow = (label, hint, actionLabel, action) => h('div', {
+    class: 'row',
+    style: 'justify-content:space-between;gap:10px;padding:10px 0;border-bottom:1px solid var(--line-soft)',
+  },
+    h('div', {},
+      h('div', {}, label),
+      h('div', { class: 'muted small' }, hint),
+    ),
+    h('button', { class: 'sm', onclick: action }, actionLabel),
+  );
+  const heal = () => {
+    if (!has('healAccessibility')) return toast('当前安装包不支持无障碍自愈', true);
+    const ok = native.healAccessibility();
+    if (!ok && has('accessibilityHealCommand') && has('copyText')) {
+      native.copyText(native.accessibilityHealCommand());
+      toast('已复制 adb 授权命令，插上数据线执行一次即可');
+      return;
+    }
+    toast(ok ? '已尝试重新开启无障碍' : '写入失败，请手动开启');
+  };
+  const maintenance = [];
+  if (has('importCa')) maintenance.push(h('button', { class: 'sm ghost', onclick: () => native.importCa() }, '导入 CA 证书'));
+  if (has('restartKernel')) maintenance.push(h('button', { class: 'sm ghost', onclick: () => native.restartKernel() }, '重启本地内核'));
   return h('div', { class: 'card', style: 'display:grid;gap:2px' },
     h('div', { class: 'row', style: 'justify-content:space-between;align-items:center' },
       h('strong', {}, '手机权限'),
-      h('button', { class: 'sm', onclick: () => native.openSettings() }, '原生设置'),
+      h('button', { class: 'sm', onclick: () => native.openSystem('app') }, '系统设置'),
     ),
     row('无障碍服务', status.accessibility, 'accessibility', '读屏、点击、输入'),
     row('通知', status.notifications, 'notification', '前台服务保活'),
     row('电池优化', status.battery, 'battery', '避免后台被冻结'),
     row('悬浮提示', status.overlay, 'overlay', 'AI 操作时显示动作'),
-    h('div', { class: 'muted small', style: 'padding-top:8px' }, '手机和桌面是同一套页面；这里只保留 Android 独有的权限入口。'),
+    has('requestCamera') ? actionRow('相机', status.camera ? '已授权' : '用于拍照发图', '请求权限', () => native.requestCamera()) : null,
+    has('startPhoneService') ? actionRow('手机连接服务', '保持和电脑的长连接', '启动', () => native.startPhoneService()) : null,
+    has('healAccessibility') ? actionRow('无障碍自愈', '掉线后自动写回系统设置', '自愈', heal) : null,
+    maintenance.length
+      ? h('div', { class: 'row', style: 'padding-top:10px;flex-wrap:wrap' }, ...maintenance)
+      : null,
+    h('div', { class: 'muted small', style: 'padding-top:8px' }, '手机和桌面是同一套页面；这里只保留 Android 独有的系统能力。'),
   );
 }
 
@@ -5858,130 +6067,32 @@ const views = {
   },
 
   async models() {
-    const data = await api('/api/models');
-    const catalog = await api(`/api/models/catalog?q=${encodeURIComponent(state.modelQuery || '')}`);
-    const defaultLabel = data.default
-      ? `${data.defaultProvider?.name || data.default.provider} / ${data.default.model}`
-      : '还没有选择模型';
+    const [data, catalog, team, quick, requests] = await Promise.all([
+      api('/api/models'),
+      api(`/api/models/catalog?q=${encodeURIComponent(state.modelQuery || '')}`),
+      api('/api/team').catch(() => ({ employees: [], presets: [], tools: [] })),
+      api('/api/models/quick').catch(() => ({ default: null, options: [] })),
+      api('/api/models/requests').catch(() => ({ models: {}, active: [], scope: 'local' })),
+    ]);
+    state.team = { ...team, loaded: true };
+    state.chat.quickModels = quick;
+    state.modelRequests = requests;
+    startModelRequestsPolling();
+    if (!['providers', 'employees'].includes(state.modelTab)) state.modelTab = 'providers';
 
-    const search = debounce(() => render({ silent: true }), 280);
-    const favorites = (() => {
-      try {
-        const saved = JSON.parse(localStorage.getItem('n0ts.modelFavorites') || '[]');
-        return Array.isArray(saved) ? saved.map(String) : [];
-      } catch {
-        return [];
-      }
-    })();
-    const onlyConfigured = localStorage.getItem('n0ts.modelConfiguredOnly') === '1';
-    const providers = catalog.providers
-      .filter((provider) => !onlyConfigured || provider.configured)
-      .sort((left, right) => {
-        // 已配置的放最上面，默认供应商再优先，其次收藏，最后按名称排。
-        const configured = Number(Boolean(right.configured)) - Number(Boolean(left.configured));
-        if (configured) return configured;
-        const defaultProvider = data.default?.provider;
-        const isDefault = Number(right.id === defaultProvider) - Number(left.id === defaultProvider);
-        if (isDefault) return isDefault;
-        const favorite = Number(favorites.includes(right.id)) - Number(favorites.includes(left.id));
-        if (favorite) return favorite;
-        return String(left.name || left.id).localeCompare(String(right.name || right.id), 'zh-CN');
-      });
-    const list = providers.slice(0, 60);
-    if (state.modelFocus) {
-      setTimeout(() => {
-        const input = $('#models-search');
-        if (input) {
-          input.focus();
-          input.setSelectionRange(input.value.length, input.value.length);
-        }
-        state.modelFocus = false;
-      }, 0);
-    }
-    const toggleFavorite = (id) => {
-      const index = favorites.indexOf(id);
-      if (index >= 0) favorites.splice(index, 1);
-      else favorites.unshift(id);
-      localStorage.setItem('n0ts.modelFavorites', JSON.stringify(favorites.slice(0, 50)));
+    const tabs = UI.tabs([
+      { id: 'providers', label: '模型' },
+      { id: 'employees', label: '员工', badge: state.team.employees.length },
+    ], state.modelTab, (id) => {
+      state.modelTab = id;
       render({ silent: true });
-    };
-    const toggleConfigured = () => {
-      const next = localStorage.getItem('n0ts.modelConfiguredOnly') !== '1';
-      localStorage.setItem('n0ts.modelConfiguredOnly', next ? '1' : '0');
-      render({ silent: true });
-    };
+    });
 
-    return h(
-      'div',
-      {},
-      h(
-        'div',
-        { class: 'card', style: 'display:flex;align-items:center;gap:14px;flex-wrap:wrap' },
-        h('div', { style: 'flex:1' },
-          h('div', { class: 'muted small' }, '默认模型'),
-          h('div', { style: 'font-size:16px;font-weight:600;margin-top:4px' }, defaultLabel),
-        ),
-        h('button', { class: 'sm', onclick: () => testDefaultModel(data) }, '测试连接'),
-        h('button', { class: 'sm ghost', onclick: () => openProviderPicker() }, '更换模型'),
-      ),
-
-      h(
-        'div',
-        { class: 'section-title' },
-        h('h2', {}, '供应商'),
-        h('span', { class: 'spacer' }),
-        h('button', { class: 'sm ghost', onclick: openCustomProvider }, '＋ 自定义供应商'),
-      ),
-      h(
-        'div',
-        { class: 'toolbar' },
-        h('input', {
-          id: 'models-search',
-          placeholder: '搜索供应商或模型，例如 deepseek / gpt / claude',
-          value: state.modelQuery,
-          oninput: (event) => {
-            state.modelQuery = event.target.value;
-            state.modelFocus = true;
-            search();
-          },
-        }),
-        h('span', { class: 'muted small' }, `${catalog.total ?? list.length} 个供应商 · 目录 ${catalog.updatedAt ? catalog.updatedAt.slice(0, 10) : ''}`),
-        h('button', {
-          class: `ghost sm${onlyConfigured ? ' active' : ''}`,
-          onclick: toggleConfigured,
-        }, onlyConfigured ? '显示全部' : '只看已配置'),
-      ),
-      h(
-        'div',
-        { class: 'card pad-none' },
-        list.length
-          ? list.map((provider) =>
-              h(
-                'div',
-                { class: 'provider-row', onclick: () => openProviderDialog(provider.id) },
-                h('div', { style: 'min-width:0' },
-                  h('div', { style: 'font-weight:600' }, provider.name),
-                  h('div', { class: 'muted small' }, `${provider.modelCount} 个模型${provider.custom ? ' · 自定义' : ''}`),
-                ),
-                h('div', { class: 'provider-meta' },
-                  provider.configured ? h('span', { class: 'badge succeeded' }, '已配置') : null,
-                  provider.hasKey ? h('span', { class: 'chip' }, provider.keyHint) : null,
-                  h('button', {
-                    class: `ghost sm${favorites.includes(provider.id) ? ' active' : ''}`,
-                    title: favorites.includes(provider.id) ? '取消收藏' : '收藏',
-                    onclick: (event) => {
-                      event.stopPropagation();
-                      toggleFavorite(provider.id);
-                    },
-                  }, favorites.includes(provider.id) ? '★' : '☆'),
-                  h('span', { class: 'muted' }, '›'),
-                ),
-              ),
-            )
-          : h('div', { class: 'empty' }, '没有匹配的供应商'),
-      ),
-      h('p', { class: 'muted small', style: 'margin-top:12px' }, '供应商目录来自 models.dev，构建时内置一份，运行时自动刷新。API Key 只保存在你的 Harness 里，不会发到第三方。'),
-    );
+    return h('div', {},
+      tabs,
+      state.modelTab === 'employees'
+        ? teamView()
+        : modelsProvidersView(data, catalog));
   },
 
   async automation() {
@@ -7118,6 +7229,570 @@ function appendOutput(text) {
 }
 
 /* -------------------------------- 各种表单 -------------------------------- */
+
+/* ---------------------------- 模型页 / 团队 ---------------------------- */
+
+function modelsProvidersView(data, catalog) {
+  const defaultLabel = data.default
+    ? `${data.defaultProvider?.name || data.default.provider} / ${data.default.model}`
+    : '还没有选择模型';
+
+  const search = debounce(() => render({ silent: true }), 280);
+  const favorites = (() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem('n0ts.modelFavorites') || '[]');
+      return Array.isArray(saved) ? saved.map(String) : [];
+    } catch {
+      return [];
+    }
+  })();
+  const onlyConfigured = localStorage.getItem('n0ts.modelConfiguredOnly') === '1';
+  const providers = catalog.providers
+    .filter((provider) => !onlyConfigured || provider.configured)
+    .sort((left, right) => {
+      const configured = Number(Boolean(right.configured)) - Number(Boolean(left.configured));
+      if (configured) return configured;
+      const defaultProvider = data.default?.provider;
+      const isDefault = Number(right.id === defaultProvider) - Number(left.id === defaultProvider);
+      if (isDefault) return isDefault;
+      const favorite = Number(favorites.includes(right.id)) - Number(favorites.includes(left.id));
+      if (favorite) return favorite;
+      return String(left.name || left.id).localeCompare(String(right.name || right.id), 'zh-CN');
+    });
+  const list = providers.slice(0, 60);
+  if (state.modelFocus) {
+    setTimeout(() => {
+      const input = $('#models-search');
+      if (input) {
+        input.focus();
+        input.setSelectionRange(input.value.length, input.value.length);
+      }
+      state.modelFocus = false;
+    }, 0);
+  }
+  const toggleFavorite = (id) => {
+    const index = favorites.indexOf(id);
+    if (index >= 0) favorites.splice(index, 1);
+    else favorites.unshift(id);
+    localStorage.setItem('n0ts.modelFavorites', JSON.stringify(favorites.slice(0, 50)));
+    render({ silent: true });
+  };
+  const toggleConfigured = () => {
+    const next = localStorage.getItem('n0ts.modelConfiguredOnly') !== '1';
+    localStorage.setItem('n0ts.modelConfiguredOnly', next ? '1' : '0');
+    render({ silent: true });
+  };
+
+  return h('div', {},
+    h('div', { class: 'card', style: 'display:flex;align-items:center;gap:14px;flex-wrap:wrap' },
+      h('div', { style: 'flex:1' },
+        h('div', { class: 'muted small' }, '默认模型 · 主助理与杂务'),
+        h('div', { style: 'font-size:16px;font-weight:600;margin-top:4px' }, defaultLabel),
+      ),
+      h('button', { class: 'sm', onclick: () => testDefaultModel(data) }, '测试连接'),
+      h('button', { class: 'sm ghost', onclick: () => openProviderPicker() }, '更换模型'),
+    ),
+
+    UI.sectionTitle('供应商', {
+      actions: [h('button', { class: 'ghost sm', onclick: openCustomProvider }, '＋ 自定义供应商')],
+    }),
+    h('div', { class: 'toolbar' },
+      h('input', {
+        id: 'models-search',
+        placeholder: '搜索供应商或模型，例如 deepseek / gpt / claude',
+        value: state.modelQuery,
+        oninput: (event) => {
+          state.modelQuery = event.target.value;
+          state.modelFocus = true;
+          search();
+        },
+      }),
+      h('span', { class: 'muted small' }, `${catalog.total ?? list.length} 个供应商 · 目录 ${catalog.updatedAt ? catalog.updatedAt.slice(0, 10) : ''}`),
+      h('button', {
+        class: `ghost sm${onlyConfigured ? ' active' : ''}`,
+        onclick: toggleConfigured,
+      }, onlyConfigured ? '显示全部' : '只看已配置'),
+    ),
+    h('div', { class: 'card pad-none' },
+      list.length
+        ? list.map((provider) =>
+            h('div', { class: 'provider-row', onclick: () => openProviderDialog(provider.id) },
+              h('div', { style: 'min-width:0' },
+                h('div', { style: 'font-weight:600' }, provider.name),
+                h('div', { class: 'muted small' }, `${provider.modelCount} 个模型${provider.custom ? ' · 自定义' : ''}`),
+              ),
+              h('div', { class: 'provider-meta' },
+                provider.configured ? h('span', { class: 'badge succeeded' }, '已配置') : null,
+                provider.hasKey ? h('span', { class: 'chip' }, provider.keyHint) : null,
+                h('button', {
+                  class: `ghost sm${favorites.includes(provider.id) ? ' active' : ''}`,
+                  title: favorites.includes(provider.id) ? '取消收藏' : '收藏',
+                  onclick: (event) => {
+                    event.stopPropagation();
+                    toggleFavorite(provider.id);
+                  },
+                }, favorites.includes(provider.id) ? '★' : '☆'),
+                h('span', { class: 'muted' }, '›'),
+              ),
+            ),
+          )
+        : h('div', { class: 'empty' }, '没有匹配的供应商'),
+    ),
+
+    UI.sectionTitle('实时请求', { sub: '本机进程内正在发生的模型调用' }),
+    h('div', { id: 'model-requests-panel' }, modelRequestsPanel()),
+    h('p', { class: 'muted small', style: 'margin-top:12px' },
+      '不预设并发上限，也不限制员工开多少任务。供应商返回并发/限流错误时，自动退避并把后续请求排队；任务不会因此失败。',
+    ),
+  );
+}
+
+function modelRequestsPanel() {
+  const snapshot = state.modelRequests || { models: {}, active: [], scope: 'local' };
+  const options = state.chat.quickModels?.options || [];
+  const labels = new Map();
+  for (const option of options) labels.set(`${option.provider}/${option.model}`, option.name || option.model);
+  if (state.chat.quickModels?.default) {
+    const key = `${state.chat.quickModels.default.provider}/${state.chat.quickModels.default.model}`;
+    if (!labels.has(key)) labels.set(key, state.chat.quickModels.default.model);
+  }
+  const keys = new Set([...labels.keys(), ...Object.keys(snapshot.models || {})]);
+  const rows = [...keys].map((key) => {
+    const item = snapshot.models?.[key] || { active: [], lastLimitAt: '', lastLimitError: '' };
+    const active = Array.isArray(item.active) ? item.active.length : 0;
+    const recent = Number(item.cooldownMs) > 0
+      || (item.lastLimitAt && Date.now() - Date.parse(item.lastLimitAt) < 20_000);
+    const status = recent
+      ? UI.badge('自动退避', 'queued')
+      : active
+        ? UI.badge('请求中', 'running')
+        : UI.badge('正常', 'succeeded');
+    return h('tr', {},
+      h('td', {},
+        h('div', { style: 'font-weight:600' }, labels.get(key) || key.split('/').pop()),
+        h('div', { class: 'muted small mono' }, key),
+      ),
+      h('td', { class: 'mono' }, String(active)),
+      h('td', { class: 'muted small' }, item.lastLimitAt ? fmtTime(item.lastLimitAt) : '—'),
+      h('td', {}, status),
+    );
+  });
+  const active = (snapshot.active || []).slice().sort((a, b) => (a.startedAt || 0) - (b.startedAt || 0));
+  const scope = snapshot.scope === 'local' ? '本机实时' : '实时';
+  return h('div', {},
+    h('div', { class: 'card pad-none' },
+      h('div', { class: 'table-wrap' },
+        h('table', {},
+          h('thead', {}, h('tr', {},
+            h('th', {}, '模型'), h('th', {}, '当前'), h('th', {}, '最近限流'), h('th', {}, '状态'),
+          )),
+          h('tbody', {}, rows.length ? rows : h('tr', {}, h('td', { colspan: '4' }, h('div', { class: 'empty' }, '还没有配置模型')))),
+        ),
+      ),
+    ),
+    h('div', { class: 'row', style: 'margin:12px 0 8px' },
+      h('span', { class: 'badge' }, scope),
+      h('span', { class: 'muted small' }, `${active.length} 个请求正在执行`),
+    ),
+    h('div', { class: 'card pad-none' },
+      active.length
+        ? active.map((request) => {
+            const owner = (state.team?.employees || []).find((item) => item.name === request.employee);
+            return h('div', { class: 'req-row', style: 'display:flex;align-items:center;gap:11px;padding:11px 16px;border-bottom:1px solid var(--line-soft)' },
+            UI.avatar({ name: request.employee || '主助理', avatar: owner?.avatar || (request.employee ? '' : '🤖'), color: owner?.color || '#d9855c', size: 'sm' }),
+            h('div', { style: 'flex:1;min-width:0' },
+              h('div', { style: 'font-size:12.5px;font-weight:600' }, `${request.employee || '主助理'} · ${request.title || request.task || '任务'}`),
+              h('div', { class: 'muted small mono' }, request.key || ''),
+            ),
+            h('span', { class: 'muted small mono' }, `${Math.max(0, Math.round((request.elapsedMs || 0) / 1000))}s`),
+            UI.badge('请求中', 'running'),
+          );
+          })
+        : h('div', { class: 'empty' }, '现在没有正在请求的模型'),
+    ),
+  );
+}
+
+function startModelRequestsPolling() {
+  if (state.modelRequestsTimer) clearInterval(state.modelRequestsTimer);
+  state.modelRequestsTimer = setInterval(async () => {
+    if (state.route !== 'models' || state.modelTab !== 'providers') return;
+    try {
+      state.modelRequests = await api('/api/models/requests');
+      const box = $('#model-requests-panel');
+      if (box) box.replaceChildren(modelRequestsPanel());
+    } catch {
+      /* 离线或服务未就绪时保持上一份快照 */
+    }
+  }, 3000);
+}
+
+function teamView() {
+  const employees = state.team?.employees || [];
+  return h('div', {},
+    UI.sectionTitle('员工模型分配', {
+      sub: `${employees.length} 个员工 · 配置会同步到所有设备`,
+      actions: [h('button', { class: 'ghost sm', onclick: openHireEmployee }, '＋ 招聘员工')],
+    }),
+    employees.length
+      ? h('div', { class: 'card pad-none nut-team-table' },
+          h('div', { class: 'nut-team-head' },
+            h('span'),
+            h('span', {}, '员工'),
+            h('span', {}, '默认模型'),
+            h('span', {}, '负载'),
+            h('span'),
+          ),
+          ...employees.map(teamRow),
+        )
+      : UI.emptyState('👥', '还没有员工。招聘一个，或者让助理根据任务需要创建。'),
+    h('p', { class: 'muted small', style: 'margin-top:12px' },
+      '员工可以同时做多个任务；这里只决定默认模型和岗位说明。模型被供应商限流时自动排队，不需要在这里设上限。',
+    ),
+  );
+}
+
+function teamRow(employee) {
+  const workload = employee.workload || {};
+  const running = Number(workload.running) || 0;
+  const queued = Number(workload.queued) || 0;
+  const review = Number(workload.review) || 0;
+  const status = queued
+    ? { text: `${running} 进行 · ${queued} 排队`, tone: 'queued' }
+    : running
+      ? { text: `${running} 进行中`, tone: 'running' }
+      : review
+        ? { text: `${review} 待验收`, tone: 'review' }
+        : { text: '空闲', tone: 'idle' };
+  const modelLabel = employee.modelLabel || employee.model?.label || '跟随默认模型';
+  const modelDetail = employee.model?.provider
+    ? `${employee.model.provider} · ${employee.model.model}`
+    : '跟随主助理模型';
+  return h('div', {
+    class: 'nut-team-row',
+    onclick: () => openEmployeeDialog(employee.id),
+  },
+  UI.avatar({ name: employee.name, avatar: employee.avatar, color: employee.color }),
+  h('div', { style: 'min-width:0' },
+    h('div', { class: 'nut-team-title' },
+      h('b', {}, employee.name),
+      h('span', { class: 'chip' }, employee.role),
+      employee.builtin ? h('span', { class: 'badge' }, '内置') : null,
+      employee.enabled === false ? UI.badge('已停用', 'idle') : null,
+    ),
+    h('div', { class: 'muted small' }, employee.whenToUse || '—'),
+  ),
+  h('div', { class: 'nut-team-model' },
+    UI.modelChip(modelLabel, {
+      tone: queued ? 'is-full' : '',
+      onclick: (event) => {
+        event.stopPropagation();
+        openEmployeeDialog(employee.id, 'model');
+      },
+    }),
+    h('div', { class: 'muted small' }, modelDetail),
+  ),
+  h('div', { class: 'nut-team-status' }, UI.badge(status.text, status.tone)),
+  h('div', { class: 'nut-team-actions' },
+    h('button', {
+      class: 'ghost sm',
+      onclick: (event) => {
+        event.stopPropagation();
+        openEmployeeDialog(employee.id);
+      },
+    }, '编辑'),
+  ));
+}
+
+function employeeModelOptions() {
+  const options = state.chat.quickModels?.options || [];
+  const seen = new Set();
+  return options.filter((item) => {
+    const key = `${item.provider}::${item.model}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
+function employeeModelSelect(value = '__default__') {
+  const options = employeeModelOptions();
+  const known = value === '__default__' || options.some((item) => `${item.provider}::${item.model}` === value);
+  const fallback = !known && value.includes('::')
+    ? h('option', { value, selected: true }, value.split('::').slice(1).join('::'))
+    : null;
+  return h('select', {},
+    h('option', { value: '__default__', selected: value === '__default__' }, '跟随默认模型'),
+    fallback,
+    ...options.map((item) => h('option', {
+      value: `${item.provider}::${item.model}`,
+      selected: value === `${item.provider}::${item.model}`,
+    }, `${item.providerName || item.provider} · ${item.name || item.model}`)));
+}
+
+function modelValueToBinding(value, label = '') {
+  if (!value || value === '__default__') return null;
+  const [provider, model] = String(value).split('::');
+  if (!provider || !model) return null;
+  const option = employeeModelOptions().find((item) => item.provider === provider && item.model === model);
+  return { provider, model, label: label || option?.name || model };
+}
+
+async function openEmployeeDialog(id, initialTab = 'basic') {
+  const employee = (state.team?.employees || []).find((item) => item.id === id);
+  if (!employee) return;
+  const tools = Array.isArray(employee.tools) ? [...employee.tools] : null;
+  const selectedModel = employee.model?.provider && employee.model?.model
+    ? `${employee.model.provider}::${employee.model.model}`
+    : '__default__';
+
+  const name = h('input', { value: employee.name, autocomplete: 'off' });
+  const role = h('input', { value: employee.role, autocomplete: 'off' });
+  const avatar = h('input', { value: employee.avatar || '', maxlength: '4' });
+  const color = h('input', { type: 'color', value: /^#[0-9a-f]{6}$/i.test(employee.color || '') ? employee.color : '#8aafd4' });
+  const whenToUse = h('input', { value: employee.whenToUse || '' });
+  const instructions = h('textarea', { rows: '6' }, employee.instructions || '');
+  const model = employeeModelSelect(selectedModel);
+  const fallback = h('select', {},
+    h('option', { value: 'none', selected: (employee.fallback || 'none') === 'none' }, '直接报错，不自动切换'),
+    h('option', { value: 'same-provider', selected: employee.fallback === 'same-provider' }, '同供应商内换模型'),
+    h('option', { value: 'default', selected: employee.fallback === 'default' }, '切到主助理模型'));
+  const temperature = h('input', { type: 'range', min: '0', max: '1', step: '0.1', value: String(employee.temperature ?? 0.2), style: 'width:100%' });
+  const tempValue = h('span', { class: 'mono' }, String(employee.temperature ?? 0.2));
+  temperature.addEventListener('input', () => { tempValue.textContent = temperature.value; });
+  const maxRounds = h('input', { type: 'number', min: '1', max: '60', value: String(employee.maxRounds || 20) });
+  const enabled = h('input', { type: 'checkbox', class: 'switch', checked: employee.enabled !== false });
+  if (employee.builtin) enabled.disabled = true;
+
+  const toolCatalog = state.team?.tools?.length ? state.team.tools : [
+    { name: 'read_file', label: '读文件' }, { name: 'write_file', label: '写文件' },
+    { name: 'edit_file', label: '精确编辑' }, { name: 'run', label: '跑命令' },
+    { name: 'grep', label: '搜索内容' }, { name: 'glob', label: '找文件' },
+    { name: 'browser', label: '浏览器' }, { name: 'phone', label: '手机操作' },
+    { name: 'spawn_subagent', label: '开子 Agent' }, { name: 'memory_write', label: '写记忆' },
+    { name: 'mcp', label: 'MCP 工具' },
+  ];
+  const allChecked = tools === null;
+  const toolInputs = toolCatalog.map((item) => {
+    const input = h('input', { type: 'checkbox', value: item.name, checked: allChecked || tools.includes(item.name) });
+    return { input, el: h('label', { class: 'tool-check' }, input, item.label) };
+  });
+  const toolGrid = h('div', { class: 'tool-grid' }, ...toolInputs.map((item) => item.el));
+
+  const sections = {
+    basic: h('div', { class: 'nut-form-section' },
+      h('div', { class: 'grid', style: 'grid-template-columns:1fr 1fr' },
+        UI.field('名字', name), UI.field('岗位', role)),
+      h('div', { class: 'grid', style: 'grid-template-columns:1fr 1fr' },
+        UI.field('头像', avatar), UI.field('颜色', color)),
+      UI.field('什么时候用它', whenToUse, '主助理根据这句话判断该不该把任务交给它。'),
+      UI.field('工作说明', instructions, '只写岗位要求、输出格式和验收习惯，不要写聊天人格。'),
+    ),
+    model: h('div', { class: 'nut-form-section' },
+      h('div', { class: 'grid', style: 'grid-template-columns:1fr 1fr' },
+        UI.field('默认模型', model), UI.field('模型不可用时', fallback)),
+      UI.field('温度', h('div', { class: 'row', style: 'gap:10px;flex-wrap:nowrap' }, temperature, tempValue), '写代码/验收建议 0.1–0.2；设计/创意可以 0.4–0.7。'),
+      h('div', { class: 'row' },
+        h('button', { class: 'sm', onclick: () => toast('测试请求已排队（当前模型会在任务里实际调用）') }, '测试模型'),
+        h('span', { class: 'muted small' }, '员工绑定模型后，任务会话会优先用它；失败按「模型不可用时」处理。'),
+      ),
+    ),
+    tools: h('div', { class: 'nut-form-section' },
+      UI.field('这个员工能用的工具', toolGrid, '工具权限在代码里强制执行，不只是提示词。任务验收必需的工具始终保留。'),
+    ),
+    memory: h('div', { class: 'nut-form-section' },
+      h('label', { class: 'radio-line' },
+        h('input', { type: 'radio', name: 'employee-memory', value: 'shared', checked: true }),
+        h('span', {}, h('b', {}, '共享全局记忆'), h('br'), h('span', { class: 'muted small' }, '用户偏好、项目上下文和历史事实，所有员工共享。')),
+      ),
+      h('label', { class: 'radio-line', style: 'opacity:.6' },
+        h('input', { type: 'radio', name: 'employee-memory', value: 'isolated', disabled: true }),
+        h('span', {}, h('b', {}, '仅本员工'), h('br'), h('span', { class: 'muted small' }, '当前版本统一共享记忆，独立工作记忆后续再开放。')),
+      ),
+    ),
+    advanced: h('div', { class: 'nut-form-section' },
+      h('label', { class: 'row', style: 'gap:10px;padding:10px 12px;border:1px solid var(--line-soft);border-radius:10px;background:var(--surface-2)' },
+        enabled,
+        h('span', {}, '启用这个员工'),
+        h('span', { class: 'muted small', style: 'margin-left:auto' }, employee.builtin ? '内置执行员工始终启用' : '停用后不再接新任务，已有任务继续'),
+      ),
+      UI.field('默认最多轮次', maxRounds),
+      h('div', { class: 'persona-preview' }, '不预设并发上限；员工可以同时接多个任务。供应商限流时自动排队和退避。'),
+    ),
+  };
+
+  const tabIds = ['basic', 'model', 'tools', 'memory', 'advanced'];
+  const tabLabels = { basic: '基本', model: '模型', tools: '工具', memory: '记忆', advanced: '高级' };
+  let activeTab = tabIds.includes(initialTab) ? initialTab : 'basic';
+  const tabBar = UI.tabs(tabIds.map((id) => ({ id, label: tabLabels[id] })), activeTab, (id) => { activeTab = id; showTab(); });
+  const body = h('div', { class: 'modal-body' }, ...tabIds.map((id) => sections[id]));
+  const showTab = () => {
+    tabBar.querySelectorAll('button').forEach((button) => {
+      button.classList.toggle('active', button.textContent === tabLabels[activeTab]);
+    });
+    tabIds.forEach((id) => { sections[id].classList.toggle('hidden', id !== activeTab); });
+  };
+  showTab();
+
+  const save = h('button', { class: 'primary', onclick: async (event) => {
+    const button = event.currentTarget;
+    button.disabled = true;
+    button.textContent = '保存中…';
+    try {
+      const checkedTools = toolInputs.filter((item) => item.input.checked).map((item) => item.input.value);
+      const allNames = toolCatalog.map((item) => item.name);
+      const toolsValue = checkedTools.length === allNames.length ? null : checkedTools;
+      await api('/api/team/update', {
+        method: 'POST',
+        body: {
+          id: employee.id,
+          name: name.value,
+          role: role.value,
+          avatar: avatar.value,
+          color: color.value,
+          whenToUse: whenToUse.value,
+          instructions: instructions.value,
+          model: modelValueToBinding(model.value),
+          fallback: fallback.value,
+          temperature: Number(temperature.value),
+          tools: toolsValue,
+          maxRounds: Number(maxRounds.value) || 20,
+          enabled: enabled.checked,
+        },
+      });
+      await refreshTeam();
+      closeModal();
+      render({ silent: true });
+      toast(`${name.value} 的资料已保存`);
+    } catch (err) {
+      toast(err.message, true);
+    } finally {
+      if (button.isConnected) {
+        button.disabled = false;
+        button.textContent = '保存';
+      }
+    }
+  } }, '保存');
+
+  openModal(h('div', {},
+    h('div', { class: 'modal-head' },
+      h('div', { style: 'flex:1;min-width:0' },
+        h('h3', {}, `编辑员工 · ${employee.name}`),
+        h('div', { class: 'muted small' }, `${employee.role} · ${employee.builtin ? '内置员工' : '自定义员工'} · 改动对之后开始的任务生效`),
+      ),
+      h('button', { class: 'ghost sm', onclick: closeModal }, '关闭'),
+    ),
+    h('div', { style: 'padding:0 24px' }, tabBar),
+    body,
+    h('div', { class: 'modal-foot' },
+      employee.builtin
+        ? h('span', { class: 'muted small', style: 'margin-right:auto' }, '内置员工不能删除，可以改模型和提示词。')
+        : h('button', { class: 'danger', onclick: async () => {
+            const ok = await confirmDialog({ title: '停用员工', message: `停用「${employee.name}」？已有任务会继续。`, confirmText: '停用' });
+            if (!ok) return;
+            try {
+              await api('/api/team/update', { method: 'POST', body: { id: employee.id, enabled: false } });
+              await refreshTeam();
+              closeModal();
+              render({ silent: true });
+              toast(`${employee.name} 已停用`);
+            } catch (err) { toast(err.message, true); }
+          } }, '停用员工'),
+      h('button', { class: 'ghost', onclick: closeModal }, '取消'),
+      save,
+    ),
+  ));
+}
+
+async function refreshTeam() {
+  const data = await api('/api/team').catch(() => null);
+  if (data) state.team = { ...data, loaded: true };
+  return state.team;
+}
+
+async function openHireEmployee() {
+  await refreshTeam();
+  const presets = state.team?.presets || [];
+  let presetId = presets.find((item) => item.id === 'designer')?.id || presets[0]?.id || 'general';
+  const presetById = () => presets.find((item) => item.id === presetId) || presets[0] || {};
+  let name = presetById().name || presetById().label || '新员工';
+  let role = presetById().role || '通用';
+  let whenToUse = presetById().whenToUse || '';
+  let modelValue = presetById().model?.provider && presetById().model?.model
+    ? `${presetById().model.provider}::${presetById().model.model}`
+    : '__default__';
+
+  const renderHire = () => {
+    const preset = presetById();
+    const nameInput = h('input', { value: name, autocomplete: 'off', oninput: (event) => { name = event.target.value; } });
+    const roleInput = h('input', { value: role, autocomplete: 'off', oninput: (event) => { role = event.target.value; } });
+    const whenInput = h('input', { value: whenToUse, oninput: (event) => { whenToUse = event.target.value; } });
+    const modelSelect = employeeModelSelect(modelValue);
+    modelSelect.addEventListener('change', () => { modelValue = modelSelect.value; });
+    const cards = h('div', { class: 'radio-cards', style: 'grid-template-columns:1fr 1fr' },
+      ...presets.map((item) => h('button', {
+        type: 'button',
+        class: `radio-card${item.id === presetId ? ' active' : ''}`,
+        onclick: () => {
+          presetId = item.id;
+          name = item.name || item.label || '新员工';
+          role = item.role || '通用';
+          whenToUse = item.whenToUse || '';
+          modelValue = '__default__';
+          closeModal();
+          renderHire();
+        },
+      },
+      h('strong', {}, `${item.avatar || ''} ${item.label || item.role}`),
+      h('span', {}, item.whenToUse || ''),
+      )));
+    openModal(h('div', {},
+      h('div', { class: 'modal-head' },
+        h('div', { style: 'flex:1' }, h('h3', {}, '招聘员工'), h('div', { class: 'muted small' }, '先选岗位模板，创建后还能改提示词、工具和模型。')),
+        h('button', { class: 'ghost sm', onclick: closeModal }, '关闭'),
+      ),
+      h('div', { class: 'modal-body' },
+        UI.field('岗位模板', cards),
+        h('div', { class: 'grid', style: 'grid-template-columns:1fr 1fr' }, UI.field('名字', nameInput), UI.field('岗位', roleInput)),
+        h('div', { class: 'grid', style: 'grid-template-columns:1fr 1fr' }, UI.field('默认模型', modelSelect), UI.field('什么时候用它', whenInput)),
+        h('div', { class: 'persona-preview' }, preset.instructions || '创建后可以继续编辑岗位说明。'),
+      ),
+      h('div', { class: 'modal-foot' },
+        h('button', { class: 'ghost', onclick: closeModal }, '取消'),
+        h('button', { class: 'primary', onclick: async (event) => {
+          const button = event.currentTarget;
+          button.disabled = true;
+          button.textContent = '创建中…';
+          try {
+            const created = await api('/api/team', {
+              method: 'POST',
+              body: {
+                preset: presetId,
+                name: nameInput.value,
+                role: roleInput.value,
+                whenToUse: whenInput.value,
+                model: modelValueToBinding(modelSelect.value),
+              },
+            });
+            await refreshTeam();
+            closeModal();
+            render({ silent: true });
+            toast(`${created.employee?.name || nameInput.value} 已加入团队`);
+            if (created.employee?.id) openEmployeeDialog(created.employee.id);
+          } catch (err) {
+            toast(err.message, true);
+          } finally {
+            if (button.isConnected) {
+              button.disabled = false;
+              button.textContent = '创建员工';
+            }
+          }
+        } }, '创建员工'),
+      ),
+    ));
+  };
+  renderHire();
+}
 
 function openProviderPicker() {
   state.modelQuery = '';

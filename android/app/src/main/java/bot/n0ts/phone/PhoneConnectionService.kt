@@ -295,7 +295,7 @@ class PhoneConnectionService : Service() {
                 NotificationChannel("nutbot-messages", "助理消息", NotificationManager.IMPORTANCE_DEFAULT)
             )
         }
-        val intent = Intent(this, MainActivity::class.java).apply {
+        val intent = Intent(this, WebShellActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
         }
         val pending = android.app.PendingIntent.getActivity(
@@ -347,7 +347,7 @@ class PhoneConnectionService : Service() {
                 NotificationChannel("nutbot-approval", "工具审批", NotificationManager.IMPORTANCE_HIGH)
             )
         }
-        val content = Intent(this, MainActivity::class.java).apply {
+        val content = Intent(this, WebShellActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
         }
         val contentPending = PendingIntent.getActivity(

@@ -51,6 +51,23 @@ class WebShellActivity : AppCompatActivity() {
         callback?.onReceiveValue(if (uri == null) null else arrayOf(uri))
     }
 
+    /** Android 独有能力：导入自签/公司 CA。网页设置只负责触发，文件选择留在原生。 */
+    private val importCaLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri == null) return@registerForActivityResult
+        try {
+            val pem = contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }.orEmpty()
+            if (!pem.contains("BEGIN CERTIFICATE")) {
+                toast("这不是有效的 PEM 证书")
+                return@registerForActivityResult
+            }
+            NodeRuntime.setCustomCa(this, pem)
+            toast("已导入 CA，正在重启内核…")
+            restartHarnessAndReload()
+        } catch (err: Exception) {
+            toast("导入失败：${err.message}")
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         android.util.Log.i("NutBotWeb", "WebShell onCreate")
@@ -58,11 +75,14 @@ class WebShellActivity : AppCompatActivity() {
         val root = FrameLayout(this)
         webView = WebView(this)
         root.addView(webView, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-        loading = FrameLayout(this).apply { setBackgroundColor(0xFF000000.toInt()) }
-        loading.addView(ProgressBar(this), FrameLayout.LayoutParams(72, 72, android.view.Gravity.CENTER))
+        loading = FrameLayout(this).apply { setBackgroundColor(0xFF131511.toInt()) }
+        val spinner = ProgressBar(this).apply {
+            indeterminateTintList = android.content.res.ColorStateList.valueOf(0xFFD9855C.toInt())
+        }
+        loading.addView(spinner, FrameLayout.LayoutParams(72, 72, android.view.Gravity.CENTER))
         loadingHint = TextView(this).apply {
             text = "正在启动本地内核…"
-            setTextColor(0xFFA1A1A6.toInt())
+            setTextColor(0xFFA7ABA1.toInt())
             textSize = 13f
         }
         loading.addView(loadingHint, FrameLayout.LayoutParams(
@@ -95,27 +115,79 @@ class WebShellActivity : AppCompatActivity() {
             val token = LocalHarness.ensureToken(this)
             android.util.Log.i("NutBotWeb", "boot: ready=$ready token=${token.isNotEmpty()}")
             runOnUiThread {
-                if (token.isEmpty()) {
-                    // 还没初始化：回原生连接页，用户填地址 + 密码后再回来。
-                    startActivity(Intent(this, MainActivity::class.java))
-                    finish()
-                    return@runOnUiThread
-                }
                 if (!ready) {
-                    loadingHint.text = "本地内核没有启动。点这里重试，或打开原生设置检查。"
+                    loadingHint.text = "本地内核没有启动。点这里重试，或打开系统设置检查。"
                     loadingHint.setOnClickListener { recreate() }
                     return@runOnUiThread
                 }
-                val url = "http://127.0.0.1:17890/#t=${Uri.encode(token)}"
+                if (token.isNotEmpty()) {
+                    // 已初始化：先把手机自己配回本地内核，再启动连接服务。
+                    Thread {
+                        LocalHarness.selfPair(this)
+                        runOnUiThread { PhoneConnectionService.start(this) }
+                    }.start()
+                }
+                // 没 token 也直接进 Web UI：首次创建/加入集群由网页向导完成。
+                val url = if (token.isNotEmpty()) {
+                    "http://127.0.0.1:17890/#t=${Uri.encode(token)}"
+                } else {
+                    "http://127.0.0.1:17890/"
+                }
                 android.util.Log.i("NutBotWeb", "loading $url")
                 webView.loadUrl(url)
             }
         }.start()
     }
 
+    /** 重新加载网页主界面：仅换掉 WebView，不重建 Activity。 */
+    private fun reloadMain() {
+        val token = LocalHarness.ensureToken(this)
+        loadingHint.text = "正在重新连接本地内核…"
+        loading.visibility = View.VISIBLE
+        webView.loadUrl(if (token.isNotEmpty()) {
+            "http://127.0.0.1:17890/#t=${Uri.encode(token)}"
+        } else {
+            "http://127.0.0.1:17890/"
+        })
+    }
+
+    private fun restartHarnessAndReload() {
+        NodeRuntime.stop()
+        Thread {
+            NodeRuntime.startHarness(this)
+            var ready = false
+            for (attempt in 0 until 40) {
+                if (LocalHarness.get("/api/health").contains("\"ok\":true")) {
+                    ready = true
+                    break
+                }
+                try {
+                    Thread.sleep(250)
+                } catch (err: InterruptedException) {
+                    return@Thread
+                }
+            }
+            runOnUiThread {
+                if (!ready) {
+                    loadingHint.text = "本地内核没有启动。点这里重试，或打开系统设置检查。"
+                    loadingHint.setOnClickListener { recreate() }
+                    loading.visibility = View.VISIBLE
+                    return@runOnUiThread
+                }
+                reloadMain()
+            }
+        }.start()
+    }
+
+    private fun copyText(text: String) {
+        val clipboard = getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
+        clipboard.setPrimaryClip(android.content.ClipData.newPlainText("NutBot", text))
+        toast("已复制")
+    }
+
     @SuppressLint("SetJavaScriptEnabled")
     private fun configureWebView() {
-        webView.setBackgroundColor(0xFF000000.toInt())
+        webView.setBackgroundColor(0xFF131511.toInt())
         webView.settings.apply {
             javaScriptEnabled = true
             domStorageEnabled = true
@@ -227,6 +299,9 @@ class WebShellActivity : AppCompatActivity() {
             pendingVoiceStart = false
             if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) startVoice() else toast("没有麦克风权限")
         }
+        if (requestCode == 22) {
+            toast(if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) "相机已授权" else "没有相机权限")
+        }
     }
 
     private fun toast(message: String) {
@@ -266,7 +341,18 @@ class WebShellActivity : AppCompatActivity() {
 
         @JavascriptInterface
         fun openSettings() {
-            startActivity(Intent(this@WebShellActivity, MainActivity::class.java).putExtra("native", "settings"))
+            webView.post {
+                webView.evaluateJavascript("window.NutBotOpenSettings && window.NutBotOpenSettings()", null)
+            }
+        }
+
+        /** 网页完成创建/加入向导后通知原生：可以启动手机连接服务了。 */
+        @JavascriptInterface
+        fun onReady() {
+            Thread {
+                LocalHarness.selfPair(this@WebShellActivity)
+                runOnUiThread { PhoneConnectionService.start(this@WebShellActivity) }
+            }.start()
         }
 
         @JavascriptInterface
@@ -290,5 +376,33 @@ class WebShellActivity : AppCompatActivity() {
 
         @JavascriptInterface
         fun toast(message: String) = this@WebShellActivity.toast(message)
+
+        @JavascriptInterface
+        fun copyText(text: String) = this@WebShellActivity.copyText(text)
+
+        @JavascriptInterface
+        fun importCa() = runOnUiThread {
+            importCaLauncher.launch(arrayOf("application/x-pem-file", "text/plain", "*/*"))
+        }
+
+        @JavascriptInterface
+        fun restartKernel() = runOnUiThread { restartHarnessAndReload() }
+
+        @JavascriptInterface
+        fun startPhoneService() = runOnUiThread {
+            PhoneConnectionService.start(this@WebShellActivity)
+            toast("已尝试启动手机连接服务")
+        }
+
+        @JavascriptInterface
+        fun requestCamera() = runOnUiThread {
+            requestPermissions(arrayOf(Manifest.permission.CAMERA), 22)
+        }
+
+        @JavascriptInterface
+        fun healAccessibility(): Boolean = AccessibilityHealer.ensure(this@WebShellActivity)
+
+        @JavascriptInterface
+        fun accessibilityHealCommand(): String = "adb shell pm grant $packageName android.permission.WRITE_SECURE_SETTINGS"
     }
 }

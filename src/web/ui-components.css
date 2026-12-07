@@ -1,0 +1,154 @@
+/* 共用 UI 小组件：标签页、员工头像、模型芯片、任务标签、统计块。 */
+
+.nut-avatar {
+  display: inline-grid; place-items: center; flex: none;
+  width: 38px; height: 38px; border-radius: 12px;
+  background: color-mix(in srgb, var(--tone, var(--accent)) 18%, var(--surface-2));
+  border: 1px solid color-mix(in srgb, var(--tone, var(--accent)) 34%, transparent);
+  font-size: 18px; line-height: 1;
+}
+.nut-avatar.lg { width: 48px; height: 48px; border-radius: 15px; font-size: 23px; }
+.nut-avatar.sm { width: 30px; height: 30px; border-radius: 9px; font-size: 14px; }
+
+.nut-model-chip {
+  display: inline-flex; align-items: center; gap: 7px;
+  max-width: 100%; padding: 6px 10px; border-radius: 9px;
+  border: 1px solid var(--line); background: var(--surface-2);
+  color: var(--text, var(--ink)); font-size: 12px; font-weight: 500;
+}
+.nut-model-chip:hover { background: var(--surface-3); }
+.nut-model-chip-label {
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 190px;
+}
+.nut-tab-badge {
+  display: inline-grid; place-items: center; min-width: 17px; height: 17px;
+  margin-left: 6px; padding: 0 5px; border-radius: 999px;
+  background: var(--surface-3); color: var(--text-dim, var(--muted));
+  font-size: 10px; font-weight: 650; font-variant-numeric: tabular-nums;
+}
+
+.nut-stat {
+  padding: 11px 12px; border-radius: 11px; background: var(--surface-2);
+  border: 1px solid var(--line-soft, var(--line));
+}
+.nut-stat span { display: block; font-size: 10px; color: var(--text-faint, var(--faint)); }
+.nut-stat b { display: block; margin-top: 2px; font-size: 16px; font-variant-numeric: tabular-nums; }
+.nut-stat small { display: block; margin-top: 1px; font-size: 10.5px; color: var(--text-dim, var(--muted)); }
+
+.nut-team-table { display: grid; }
+.nut-team-row {
+  display: grid; grid-template-columns: 46px minmax(0, 1fr) 250px 150px 64px;
+  gap: 14px; align-items: center; padding: 14px 18px;
+  border-bottom: 1px solid var(--line-soft, var(--line)); cursor: pointer;
+  transition: background .15s ease;
+}
+.nut-team-row:hover { background: var(--surface-2); }
+.nut-team-row:last-child { border-bottom: 0; }
+.nut-team-title { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
+.nut-team-title b { font-size: 14px; font-weight: 650; }
+.nut-team-model { display: grid; gap: 5px; justify-items: start; min-width: 0; }
+.nut-team-status { min-width: 0; }
+.nut-team-actions { justify-self: end; }
+
+.nut-office-grid {
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 14px;
+}
+.nut-office-card {
+  display: block; width: 100%; padding: 16px; text-align: left; white-space: normal;
+  border-radius: var(--radius-lg, 18px); border: 1px solid var(--line-soft, var(--line));
+  background: var(--surface); box-shadow: var(--shadow-card, 0 1px 2px rgba(0,0,0,.08));
+  cursor: pointer; transition: background .15s ease, border-color .15s ease, transform .12s ease;
+}
+.nut-office-card:hover { background: var(--surface-2); border-color: var(--line); transform: translateY(-1px); }
+.nut-office-card.selected { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+.nut-office-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+.nut-office-name { margin-top: 10px; font-size: 15px; font-weight: 650; }
+.nut-office-role { font-size: 12px; color: var(--text-dim, var(--muted)); }
+.nut-office-model { display: flex; align-items: center; gap: 6px; margin-top: 11px; font-size: 11.5px; }
+.nut-office-model .muted { margin-left: auto; font-family: var(--mono); }
+.nut-office-count { margin-top: 4px; font-size: 11px; color: var(--text-faint, var(--faint)); }
+.nut-work-list { display: grid; gap: 6px; }
+.nut-work-row {
+  display: flex; align-items: center; gap: 10px; width: 100%;
+  padding: 10px; border: 1px solid var(--line-soft, var(--line)); border-radius: 12px;
+  background: transparent; text-align: left; cursor: pointer; white-space: normal;
+}
+.nut-work-row:hover { background: var(--surface-2); }
+.nut-work-main { flex: 1; min-width: 0; }
+.nut-work-main b { display: block; font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.nut-work-main small { display: block; font-size: 11px; color: var(--text-dim, var(--muted)); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+@media (max-width: 1050px) {
+  .nut-team-row { grid-template-columns: 44px minmax(0, 1fr) 220px; gap: 8px 14px; padding: 14px; }
+  .nut-team-row > .nut-avatar { grid-row: 1 / span 2; align-self: start; }
+  .nut-team-model { grid-column: 3; grid-row: 1; }
+  .nut-team-status { grid-column: 3; grid-row: 2; align-self: start; }
+  .nut-team-actions { grid-column: 2; grid-row: 2; justify-self: start; }
+}
+@media (max-width: 860px) {
+  .nut-team-row { grid-template-columns: 44px minmax(0, 1fr); gap: 10px; padding: 14px; }
+  .nut-team-row > .nut-avatar { grid-row: auto; }
+  .nut-team-model, .nut-team-status, .nut-team-actions { grid-column: 2; grid-row: auto; }
+  .nut-team-actions { justify-self: start; }
+}
+
+.nut-badge,
+.nut-task-tag {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 3px 9px; border-radius: 999px;
+  border: 1px solid var(--line, var(--line-strong));
+  background: var(--surface-2); color: var(--text-dim, var(--muted));
+  font-size: 11px; font-weight: 500; line-height: 1.5; white-space: nowrap;
+}
+.nut-badge.succeeded, .nut-task-tag.done { color: var(--green, #37745d); border-color: color-mix(in srgb, var(--green, #37745d) 35%, transparent); background: color-mix(in srgb, var(--green, #37745d) 10%, transparent); }
+.nut-badge.running, .nut-task-tag.running { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 35%, transparent); background: var(--accent-soft); }
+.nut-badge.queued, .nut-badge.wait, .nut-task-tag.wait { color: var(--yellow, #956718); border-color: color-mix(in srgb, var(--yellow, #956718) 35%, transparent); background: color-mix(in srgb, var(--yellow, #956718) 10%, transparent); }
+.nut-badge.review, .nut-task-tag.review { color: var(--purple, #7c5f8e); border-color: color-mix(in srgb, var(--purple, #7c5f8e) 35%, transparent); background: color-mix(in srgb, var(--purple, #7c5f8e) 10%, transparent); }
+.nut-badge.error, .nut-task-tag.error { color: var(--red, #a5453c); border-color: color-mix(in srgb, var(--red, #a5453c) 35%, transparent); background: color-mix(in srgb, var(--red, #a5453c) 10%, transparent); }
+.nut-badge.idle, .nut-task-tag.archived { color: var(--text-faint, var(--faint)); }
+.nut-task-tag { border-radius: 7px; padding: 3px 8px; }
+
+.nut-form-section { display: grid; gap: 14px; align-content: start; }
+.nut-form-section.hidden { display: none !important; }
+input[type="color"] { width: 54px; height: 38px; padding: 3px; border-radius: 9px; }
+
+.model-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--green, #37745d); flex: none; }
+.model-dot.is-full { background: var(--yellow, #956718); }
+.model-dot.muted { background: var(--text-faint, var(--faint)); }
+
+.nut-team-head {
+  display: grid; grid-template-columns: 46px minmax(0, 1fr) 250px 150px 64px;
+  gap: 14px; align-items: center; padding: 12px 18px;
+  border-bottom: 1px solid var(--line-soft, var(--line));
+  background: var(--surface-2); color: var(--text-faint, var(--faint));
+  font-size: 10.5px; letter-spacing: .06em; text-transform: uppercase;
+}
+@media (max-width: 1050px) {
+  .nut-team-head { display: none; }
+}
+
+/* 骨架屏：按页面结构给一个稳定的占位，避免“空白等接口”。 */
+.nut-skeleton-page { display: grid; gap: 16px; padding: 4px 0; }
+.nut-skeleton {
+  border-radius: 8px;
+  background: linear-gradient(90deg, var(--surface-2) 25%, var(--surface-3) 37%, var(--surface-2) 63%);
+  background-size: 400% 100%;
+  animation: nut-skeleton-shimmer 1.35s ease infinite;
+}
+.nut-skeleton-card {
+  display: grid; gap: 12px; padding: 18px;
+  border: 1px solid var(--line-soft, var(--line));
+  border-radius: var(--radius-lg, 18px);
+  background: var(--surface);
+}
+.nut-skeleton-row { display: grid; gap: 8px; padding: 14px 0; border-bottom: 1px solid var(--line-soft, var(--line)); }
+.nut-skeleton-row:last-child { border-bottom: 0; }
+.nut-skeleton-chat { display: grid; gap: 12px; padding: 4px 0 20px; }
+.nut-skeleton-bubble { height: 38px; border-radius: 14px; }
+.nut-skeleton-bubble.right { width: 62%; margin-left: auto; }
+.nut-skeleton-bubble.left { width: 74%; }
+.nut-skeleton-toolbar { display: flex; gap: 8px; flex-wrap: wrap; }
+@keyframes nut-skeleton-shimmer {
+  0% { background-position: 100% 50%; }
+  100% { background-position: 0 50%; }
+}

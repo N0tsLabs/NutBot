@@ -235,8 +235,27 @@ export class SessionService {
     } catch {
       /* 目录创建失败时让任务自己报错，不在这里吞掉 */
     }
+
+    // 固定员工：显式指定 employee/employeeId 时必须存在；只是 role 提示时找不到就兜底。
+    const requested = String(input.employeeId || input.employee || '').trim();
+    const roleHint = String(input.role || '').trim();
+    const general = this.core.team?.general?.() || null;
+    const employee = this.core.team
+      ? (requested
+        ? this.core.team.resolve(requested, { strict: true })
+        : (roleHint ? this.core.team.resolve(roleHint, { fallback: general }) : general))
+      : null;
+    const chosen = employee || general;
+    const model = chosen && this.core.team ? this.core.team.modelFor(chosen) : null;
     const session = createTask(this.core, {
       ...input,
+      maxRounds: input.maxRounds || chosen?.maxRounds,
+      employeeId: chosen?.id || input.employeeId || '',
+      employeeName: chosen?.name || input.employeeName || '',
+      roleName: chosen?.role || input.roleName || roleHint,
+      role: input.role || chosen?.role || '',
+      model: model ? `${model.provider}/${model.model}` : String(input.model || ''),
+      modelLabel: this.core.team?.modelLabelFor?.(model) || model?.label || input.modelLabel || '',
       workdir,
       ...(parent && !input.device ? { device: parent.device } : {}),
     });
@@ -286,10 +305,50 @@ export class SessionService {
     this.startSerial(session.serialGroup);
   }
 
+  /** 把任务改派给另一位员工；运行中的任务先停止，避免两套提示词/工具混在一轮里。 */
+  reassign(sid, ref) {
+    const session = readSession(this.core, sid);
+    if (!session) throw new N0tsError('会话不存在', { code: 'session_missing', status: 404 });
+    if (session.status === 'running') {
+      throw new N0tsError('任务正在运行，先停止再改派', { code: 'session_running', status: 409 });
+    }
+    const employee = this.core.team?.resolve(ref, { strict: true });
+    if (!employee || !this.core.team) throw new N0tsError('员工不存在', { code: 'employee_not_found', status: 404 });
+    const model = this.core.team.modelFor(employee);
+    const next = updateSession(this.core, sid, {
+      employeeId: employee.id,
+      employeeName: employee.name,
+      roleName: employee.role,
+      model: model ? `${model.provider}/${model.model}` : '',
+      modelLabel: this.core.team.modelLabelFor(model) || model?.label || '',
+      status: ['review', 'waiting', 'blocked'].includes(session.status) ? 'idle' : session.status,
+      decision: null,
+      lastLine: `已改派给 ${employee.name}，等待继续`,
+    });
+    // 旧的 ChatService 里缓存了原员工，下一次继续必须按新员工重建。
+    this.chats.delete(sid);
+    this.emitUpdated(sid);
+    return next;
+  }
+
   /** 开始 / 继续一个任务会话。 */
   start(sid, options = {}) {
     const session = readSession(this.core, sid);
     if (!session) return false;
+    // 老任务没有员工归属：第一次继续时补上「通用执行」，让任务卡和办公室能显示。
+    if (!session.employeeId && this.core.team) {
+      const employee = this.core.team.general();
+      if (employee) {
+        const model = this.core.team.modelFor(employee);
+        updateSession(this.core, sid, {
+          employeeId: employee.id,
+          employeeName: employee.name,
+          roleName: employee.role,
+          model: model ? `${model.provider}/${model.model}` : '',
+          modelLabel: this.core.team?.modelLabelFor?.(model) || model?.label || '',
+        });
+      }
+    }
     if (['done', 'review'].includes(session.status)) return false;
     if (session.rounds >= session.maxRounds) {
       this.failTask(sid, `已跑满 ${session.maxRounds} 轮，等你决定`);
@@ -1413,6 +1472,7 @@ function buildTaskPrompt(session) {
   const checklist = acceptanceItems(session.acceptance);
   return [
     `你现在在一个独立的任务会话里，任务是《${session.title}》。`,
+    session.employeeName ? `执行员工：${session.employeeName}（${session.roleName || '通用'}）${session.modelLabel ? `，模型 ${session.modelLabel}` : ''}。` : '',
     `目标：${session.objective}`,
     session.acceptance ? `验收标准：${session.acceptance}` : '',
     checklist.length ? `验收清单：\n${checklist.map((item, index) => `${index + 1}. ${item}`).join('\n')}` : '',
@@ -1440,6 +1500,7 @@ function buildTaskPrompt(session) {
 function buildContinuePrompt(session, note = '') {
   return [
     `[任务续行] 继续推进《${session.title}》，当前第 ${session.rounds + 1}/${session.maxRounds} 轮。`,
+    session.employeeName ? `执行员工：${session.employeeName}（${session.roleName || '通用'}）。` : '',
     `目标：${session.objective}`,
     session.acceptance ? `验收标准：${session.acceptance}` : '',
     session.device ? `目标设备：${session.device}。工具默认落到这台设备。` : '',

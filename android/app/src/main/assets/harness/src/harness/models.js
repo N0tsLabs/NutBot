@@ -522,11 +522,54 @@ export async function resolveDefaultModel(core) {
 }
 
 /**
- * 默认模型 + 备用模型候选：默认失败（429/5xx/网络）时自动切下一个。
- * 只选已配置 API Key 的供应商，最多 4 个候选。
+ * 默认模型 + 备用模型候选。
+ *
+ * options.binding 指定员工绑定的 provider/model 时，以它为主；
+ * options.fallback 控制失败后能不能换：
+ *   none          只试绑定模型（便宜员工默认，避免悄悄用上贵模型）
+ *   same-provider 同供应商内换一个模型
+ *   default       沿用旧行为：再找其它已配置供应商
  */
-export async function resolveModelCandidates(core) {
-  const base = await resolveDefaultModel(core);
+export async function resolveModelCandidates(core, options = {}) {
+  const binding = options.binding?.provider && options.binding?.model ? options.binding : null;
+  const fallback = binding
+    ? (['none', 'same-provider', 'default'].includes(options.fallback) ? options.fallback : 'none')
+    : 'default';
+
+  let base;
+  if (binding) {
+    const config = core.state.models();
+    const conf = config.providers[binding.provider] || {};
+    if (!conf.apiKey) {
+      throw new N0tsError(`员工绑定的供应商「${binding.provider}」还没有 API Key，请到「模型」页补上`, {
+        code: 'chat_no_key',
+        status: 400,
+      });
+    }
+    const { catalog } = await loadCatalog({
+      cacheFile: core.paths.catalog,
+      logger: core.logger,
+      allowRefresh: false,
+    });
+    const provider = mergeProviders(catalog, config).find((item) => item.id === binding.provider);
+    if (!provider) {
+      throw new N0tsError(`员工绑定的供应商「${binding.provider}」不在目录里，请到「模型」页重新选择`, {
+        code: 'chat_no_provider',
+        status: 400,
+      });
+    }
+    base = {
+      config,
+      provider,
+      conf,
+      model: binding.model,
+      providerId: binding.provider,
+      modelLabel: binding.label || binding.model,
+    };
+  } else {
+    base = await resolveDefaultModel(core);
+  }
+
   const { catalog } = await loadCatalog({
     cacheFile: core.paths.catalog,
     logger: core.logger,
@@ -534,6 +577,23 @@ export async function resolveModelCandidates(core) {
   });
   const providers = mergeProviders(catalog, base.config);
   const candidates = [base];
+  if (fallback === 'none') return candidates;
+
+  if (fallback === 'same-provider') {
+    const seen = new Set([base.model]);
+    const same = [
+      ...(base.conf?.models || []).map((item) => item.id),
+      ...(base.provider?.models || []).map((item) => item.id),
+    ];
+    for (const model of same) {
+      if (!model || seen.has(model)) continue;
+      seen.add(model);
+      candidates.push({ ...base, model, modelLabel: model });
+      if (candidates.length >= 4) break;
+    }
+    return candidates;
+  }
+
   const seen = new Set([`${base.providerId}:${base.model}`]);
   for (const provider of providers) {
     if (provider.id === base.providerId) continue;
