@@ -124,6 +124,27 @@ export function defaultBriefs() {
   };
 }
 
+/**
+ * 决策圆桌：让 2-3 个模型独立讨论，再由裁判收敛。
+ * auto: off（只在用户要求时）/ ask（助理先问）/ high（高风险自动开）。
+ */
+export function defaultRoundtable() {
+  return {
+    enabled: true,
+    auto: 'high',
+    requireApproval: false,
+    seats: 2,
+    rounds: 1,
+    maxTokensPerSeat: 700,
+    dailyBudget: 80000,
+    /** 选中的参与模型；空数组表示自动挑不同供应商的模型 */
+    models: [],
+    /** 裁判模型；null 表示用主助理默认模型 */
+    judge: null,
+    updatedAt: null,
+  };
+}
+
 /** 余额提醒只做“低于下限”，不限制消费。金额可按币种配置。 */
 export function defaultBalanceConfig() {
   return {

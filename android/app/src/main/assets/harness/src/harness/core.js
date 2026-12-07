@@ -36,6 +36,7 @@ import { createDeviceTools } from './device-tools.js';
 import { ProactiveService } from './proactive.js';
 import { EventAutomation } from './events.js';
 import { BalanceMonitor } from './balance-monitor.js';
+import { RoundtableService } from './roundtable.js';
 import { FileHistory } from './file-history.js';
 import { VoiceService } from './voice.js';
 import { generateServerCredentials, joinWithPassword, verifyJoinPassword, deriveJoinKey } from './join.js';
@@ -613,6 +614,7 @@ export class HarnessCore {  /**
     this.channels = new ChannelService({ core: this, logger: this.logger.child('channel') });
     this.channels.start();
     this.proactive = new ProactiveService({ core: this });
+    this.roundtable = new RoundtableService({ core: this, logger: this.logger.child('roundtable') });
     this.eventAutomation = new EventAutomation({ core: this, logger: this.logger.child('event') });
     this.balanceMonitor = new BalanceMonitor({ core: this });
     this.balanceMonitor.start();

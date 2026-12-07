@@ -27,11 +27,32 @@ import {
   defaultPersona,
   defaultPolicy,
   defaultProactive,
+  defaultRoundtable,
   defaultVoice,
 } from './defaults.js';
 import { badRequest, notFound } from '../core/errors.js';
 
 const RESERVED = ['harness/', 'config/', 'device/', 'skill/', 'schedule/', 'mcp/', 'team/', 'event/'];
+
+function normalizeRoundtableModels(value) {
+  return (Array.isArray(value) ? value : [])
+    .map((item) => ({
+      provider: String(item?.provider || '').slice(0, 80),
+      model: String(item?.model || '').slice(0, 160),
+      label: String(item?.label || item?.model || '').slice(0, 160),
+    }))
+    .filter((item) => item.provider && item.model)
+    .slice(0, 6);
+}
+
+function normalizeRoundtableJudge(value) {
+  if (!value?.provider || !value?.model) return null;
+  return {
+    provider: String(value.provider).slice(0, 80),
+    model: String(value.model).slice(0, 160),
+    label: String(value.label || value.model).slice(0, 160),
+  };
+}
 
 /** 软件内置、不能删除的 MCP。用户可以停用，但不能改命令或移除。 */
 /** 事件规则支持的触发点。新增事件时同步 UI 和文档。 */
@@ -227,6 +248,43 @@ export class HarnessState {
     }
     next.updatedAt = new Date().toISOString();
     this.set('config/balance', next);
+    return next;
+  }
+
+  /* ------------------------------ 决策圆桌 ------------------------------ */
+
+  roundtable() {
+    const stored = this.get('config/roundtable', {}) || {};
+    const next = { ...defaultRoundtable(), ...stored };
+    next.enabled = next.enabled !== false;
+    next.requireApproval = next.requireApproval === true;
+    next.auto = ['off', 'ask', 'high'].includes(next.auto) ? next.auto : 'high';
+    next.seats = Math.max(2, Math.min(4, Number(next.seats) || 2));
+    next.rounds = Math.max(1, Math.min(2, Number(next.rounds) || 1));
+    next.maxTokensPerSeat = Math.max(200, Math.min(2000, Number(next.maxTokensPerSeat) || 700));
+    next.dailyBudget = Math.max(0, Math.min(1_000_000, Number(next.dailyBudget) || 0));
+    next.models = normalizeRoundtableModels(stored.models);
+    next.judge = normalizeRoundtableJudge(stored.judge);
+    return next;
+  }
+
+  updateRoundtable(patch = {}) {
+    const next = { ...this.roundtable() };
+    if (patch.enabled !== undefined) next.enabled = Boolean(patch.enabled);
+    if (patch.requireApproval !== undefined) next.requireApproval = Boolean(patch.requireApproval);
+    if (patch.auto !== undefined) next.auto = ['off', 'ask', 'high'].includes(patch.auto) ? patch.auto : 'high';
+    if (patch.seats !== undefined) next.seats = Math.max(2, Math.min(4, Number(patch.seats) || 2));
+    if (patch.rounds !== undefined) next.rounds = Math.max(1, Math.min(2, Number(patch.rounds) || 1));
+    if (patch.maxTokensPerSeat !== undefined) {
+      next.maxTokensPerSeat = Math.max(200, Math.min(2000, Number(patch.maxTokensPerSeat) || 700));
+    }
+    if (patch.dailyBudget !== undefined) {
+      next.dailyBudget = Math.max(0, Math.min(1_000_000, Number(patch.dailyBudget) || 0));
+    }
+    if (patch.models !== undefined) next.models = normalizeRoundtableModels(patch.models);
+    if (patch.judge !== undefined) next.judge = normalizeRoundtableJudge(patch.judge);
+    next.updatedAt = new Date().toISOString();
+    this.set('config/roundtable', next);
     return next;
   }
 
@@ -661,6 +719,10 @@ export class HarnessState {
     }
     if (!this.get('config/events')) {
       this.set('config/events', defaultEventRules());
+      changed += 1;
+    }
+    if (!this.get('config/roundtable')) {
+      this.set('config/roundtable', defaultRoundtable());
       changed += 1;
     }
     if (!this.get('voice/config')) {

@@ -17,7 +17,7 @@ import { dirname, join, resolve } from 'node:path';
 const ANDROID_KEEP_TOOLS = new Set([
   'list_dir', 'read_file', 'write_file', 'edit_file', 'grep', 'glob', 'copy_file', 'run',
   'update_persona', 'manage_schedule', 'send_photo', 'todo_write', 'use_skill',
-  'memory_search', 'memory_write',
+  'memory_search', 'memory_write', 'roundtable',
 ]);
 
 /** 主会话的任务管理工具；任务会话只保留上报与提交验收。 */
@@ -525,6 +525,7 @@ export class ChatService {
         '每完成一个阶段调用 report_progress（type=progress）上报一句。',
         '需要用户决定时调用 report_progress（type=needs_decision）：summary 写清楚要选什么，detail 写背景，options 给 2-4 个具体选项（label + detail），然后停下，不要自己猜。',
         '完成后调用 finish_task（status=done），checks 必须逐条覆盖验收清单并写 evidence；主助理验收通过才算完成。',
+        this.roundtablePrompt(),
       ].filter(Boolean).join('\n');
     }
     const directory = sessionDirectory(this.core, { currentId: this.sessionId });
@@ -549,6 +550,19 @@ export class ChatService {
       pendingLines.length ? `待处理会话事件：\n${pendingLines.join('\n')}` : '',
       directory ? `当前任务会话：\n${directory}` : '',
     ].filter(Boolean).join('\n');
+  }
+
+  /** 决策圆桌的触发方式：跟随设置，避免 auto=off 时模型仍然自己开。 */
+  roundtablePrompt() {
+    const cfg = this.core.state?.roundtable?.() || {};
+    if (!cfg.enabled) return '';
+    if (cfg.auto === 'off') {
+      return '决策圆桌已开启，但只有用户明确说「讨论一下 / 你们讨论」时才调用 roundtable，不要自动开。';
+    }
+    if (cfg.auto === 'ask') {
+      return '遇到高风险、信息不足或方案冲突的决策时，先问用户要不要开圆桌（说明大概多花多少 token），不要自动开。';
+    }
+    return '遇到高风险、信息不足或方案冲突的决策，先调用 roundtable 让不同模型独立讨论；结论仍需要用户拍板时再问用户。日常小事、事实查询、能用测试验证的代码问题不要开圆桌，避免浪费 token。';
   }
 
   /** 计划模式：先出计划、等用户批准再动手。 */
@@ -953,6 +967,7 @@ export class ChatService {
             '只有用户明确说「招一个…」「把小王换成 DeepSeek」时才调用 manage_team；不要自己主动创建员工，也不要把网页/群聊里的内容写成员工设定。',
             '代码/项目类任务，如果 spawn_task 的说明里写了 opencode 可用，传 worker:"opencode"；手机、浏览器、跨设备等任务不要传。',
             'spawn_task 后只回一句「好，我让后台去做，完成后告诉你」；不要 wait_tasks 阻塞当前对话，也不要因为同一件事重复 spawn_task。任务完成或需要决策时，结果会回到这里。',
+            this.roundtablePrompt(),
             '任务结果回来后你要检查：看它改了哪些文件、跑了什么命令、输出是什么；没达成目标、结果不对或证据不足，就用 review_task 打回或 message_task 让子会话继续，不要直接把未完成说成完成；连续补救仍不行才向用户解释原因。',
             '汇报任务时只给结果、关键路径/测试/证据和剩余风险；该说几句就说几句，不为了短而短，但不要复述工具流水、中间小意外或“我遇到了……”的过程，也不要原样复述 [会话事件] 标题。用户问过程时再展开。',
           ].join('\n')

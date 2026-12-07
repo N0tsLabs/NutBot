@@ -1142,6 +1142,77 @@ export function createAssistantTools({ core, sessionId = 'main', workspace = '' 
       },
     },
 
+    roundtable: {
+      description:
+        '遇到高风险、信息不足或方案冲突的决策时，让 2-3 个模型独立判断、互相挑错，再由裁判收敛。'
+        + '只在真正需要判断时用；日常小事、事实查询、能用测试验证的代码问题不要用。'
+        + '返回推荐、置信度、反方意见和 needsUser；needsUser=true 时再把结论交回用户拍板。',
+      approval: () => core.roundtable?.config?.().requireApproval === true,
+      parameters: {
+        type: 'object',
+        properties: {
+          question: { type: 'string', description: '要讨论的决策问题' },
+          context: { type: 'string', description: '背景、约束、已知事实（可选）' },
+          options: {
+            type: 'array',
+            items: { type: 'string' },
+            description: '候选方案（可选，最多 6 个）',
+          },
+          stakes: { type: 'string', enum: ['low', 'medium', 'high'], description: '风险等级，默认 medium' },
+          seats: { type: 'number', description: '参与模型数，2-4，默认跟随设置' },
+          rounds: { type: 'number', description: '讨论轮数，1-2，默认跟随设置' },
+          models: {
+            type: 'array',
+            items: { type: 'string' },
+            description: '指定参与模型，格式 provider/model；不传用设置里的模型',
+          },
+        },
+        required: ['question'],
+        additionalProperties: false,
+      },
+      async run(args = {}) {
+        if (!core.roundtable) throw new N0tsError('决策圆桌还没准备好', { code: 'roundtable_missing', status: 500 });
+        const result = await core.roundtable.run({
+          question: args.question,
+          context: args.context,
+          options: args.options,
+          stakes: args.stakes,
+          seats: args.seats,
+          rounds: args.rounds,
+          models: args.models,
+          sessionId,
+        });
+        try {
+          const chat = sessionId === 'main' ? core.chat : core.sessions.chat(sessionId);
+          if (chat) {
+            const message = chat.append({
+              id: randomId('msg', 12),
+              role: 'assistant',
+              kind: 'text',
+              text: result.summary,
+              roundtable: result,
+              at: new Date().toISOString(),
+              deviceId: core.deviceId,
+              usage: result.usage,
+            });
+            chat.emit({ type: 'message', message });
+          }
+        } catch {
+          /* 圆桌结果已经拿到，消息写不进去不影响本轮判断 */
+        }
+        return {
+          ok: true,
+          recommendation: result.memo.recommendation,
+          confidence: result.memo.confidence,
+          dissent: result.memo.dissent,
+          needsUser: result.memo.needsUser,
+          summary: result.summary,
+          participants: result.participants.map((item) => `${item.role}:${item.label}`),
+          usage: result.usage,
+        };
+      },
+    },
+
     spawn_subagent: {
       description:
         '任务会话里用：把互相独立、可并行的子问题交给子 Agent。'

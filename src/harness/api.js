@@ -137,6 +137,9 @@ export function createApi(core) {
     ['GET', '/api/briefs', 'admin', getBriefs],
     ['PUT', '/api/briefs', 'admin', updateBriefs],
     ['POST', '/api/briefs/run', 'admin', runBriefNow],
+    ['GET', '/api/roundtable', 'admin', getRoundtable],
+    ['PUT', '/api/roundtable', 'admin', updateRoundtable],
+    ['POST', '/api/roundtable/run', 'admin', runRoundtable],
     ['GET', '/api/permissions', 'admin', permissionsSummary],
     ['GET', '/api/history', 'admin', listFileHistory],
     ['GET', '/api/history/:id', 'admin', getFileHistory],
@@ -244,6 +247,7 @@ export function createApi(core) {
     '/api/audit',
     '/api/usage',
     '/api/briefs',
+    '/api/roundtable',
     '/api/permissions',
     '/api/backup',
     '/api/security',
@@ -3080,6 +3084,57 @@ async function runBriefNow({ core, body }) {
   const kind = ['morning', 'daily', 'weekly'].includes(String(body?.kind)) ? String(body.kind) : 'daily';
   const message = await core.proactive?.runBrief(kind, { force: true });
   return { ok: true, kind, message };
+}
+
+function getRoundtable({ core }) {
+  assertInitialized(core);
+  return {
+    ok: true,
+    config: core.state.roundtable(),
+    models: core.roundtable?.models?.() || [],
+    usage: core.roundtable?.usageToday?.() || { date: '', tokens: 0, runs: 0 },
+  };
+}
+
+function updateRoundtable({ core, body }) {
+  assertInitialized(core);
+  const config = core.state.updateRoundtable(body || {});
+  return {
+    ok: true,
+    config,
+    models: core.roundtable?.models?.() || [],
+    usage: core.roundtable?.usageToday?.() || { date: '', tokens: 0, runs: 0 },
+  };
+}
+
+async function runRoundtable({ core, body }) {
+  assertInitialized(core);
+  const result = await core.roundtable.run({
+    question: body?.question,
+    context: body?.context,
+    options: body?.options,
+    stakes: body?.stakes,
+    seats: body?.seats,
+    rounds: body?.rounds,
+    models: body?.models,
+    sessionId: 'main',
+  });
+  try {
+    const message = core.chat.append({
+      id: `msg_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`,
+      role: 'assistant',
+      kind: 'text',
+      text: result.summary,
+      roundtable: result,
+      at: new Date().toISOString(),
+      deviceId: core.deviceId,
+      usage: result.usage,
+    });
+    core.chat.emit({ type: 'message', message });
+  } catch {
+    /* 结果已经返回 */
+  }
+  return { ok: true, result };
 }
 
 function permissionsSummary({ core }) {

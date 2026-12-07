@@ -372,7 +372,10 @@ const state = {
   balanceModalOpen: false,
   balanceNotify: localStorage.getItem("n0ts.balanceNotify") !== "0",
   balanceSignature: "",
-  goPlan: localStorage.getItem("n0ts.goPlan") || "go"
+  goPlan: localStorage.getItem("n0ts.goPlan") || "go",
+  roundtable: null,
+  roundtableDraft: null,
+  roundtableQuery: ""
 };
 const $ = (selector, root = document) => root.querySelector(selector);
 const view = () => $("#view");
@@ -1009,6 +1012,7 @@ function showApp() {
 async function refreshAll() {
   await Promise.allSettled([
     refreshDevices(),
+    refreshRoundtable(),
     refreshSkills(),
     refreshOnlineDevices(),
     refreshOutbox(),
@@ -1102,6 +1106,14 @@ async function refreshTasks() {
   } catch (e) {
   } finally {
     state.tasksLoading = false;
+  }
+}
+async function refreshRoundtable() {
+  try {
+    state.roundtable = await api("/api/roundtable");
+    state.roundtableDraft = null;
+  } catch (e) {
+    state.roundtable = null;
   }
 }
 async function refreshSkills() {
@@ -2005,6 +2017,52 @@ function renderReplyBar() {
     }, "×")
   );
 }
+function roundtableCardNode(data = {}) {
+  var _a2;
+  const memo = data.memo || {};
+  const confidence = memo.confidence === "high" ? "高" : memo.confidence === "low" ? "低" : "中";
+  const participants = Array.isArray(data.participants) ? data.participants : [];
+  const rounds = Array.isArray(data.rounds) ? data.rounds : [];
+  const total = Number(((_a2 = data.usage) == null ? void 0 : _a2.total) || 0);
+  const tokenText = total >= 1e3 ? `${(total / 1e3).toFixed(1)}k` : String(total || 0);
+  return h(
+    "div",
+    { class: "roundtable-card" },
+    h(
+      "div",
+      { class: "roundtable-head" },
+      h("span", { class: "roundtable-title" }, "🧭 决策圆桌"),
+      h("span", { class: `roundtable-confidence ${memo.confidence || "medium"}` }, `置信度 ${confidence}`),
+      h("span", { class: "roundtable-meta" }, `${participants.length} 个模型 · ${rounds.length} 轮 · ${tokenText} tokens`)
+    ),
+    h("div", { class: "roundtable-question" }, data.question || ""),
+    h("div", { class: "roundtable-recommendation" }, memo.recommendation || "没有形成明确结论"),
+    Array.isArray(memo.reasons) && memo.reasons.length ? h("ul", { class: "roundtable-reasons" }, ...memo.reasons.map((item) => h("li", {}, item))) : null,
+    memo.dissent ? h("div", { class: "roundtable-dissent" }, h("b", {}, "反方："), memo.dissent) : null,
+    memo.needsUser ? h("div", { class: "roundtable-needs" }, "需要你拍板") : null,
+    h(
+      "details",
+      { class: "roundtable-details" },
+      h("summary", {}, `查看讨论过程（${participants.map((item) => item.label).join(" · ") || "无"}）`),
+      ...rounds.map((round) => h(
+        "div",
+        { class: "roundtable-round" },
+        h("div", { class: "roundtable-round-title" }, round.index === 2 ? "第二轮 · 互相质疑" : "第一轮 · 独立判断"),
+        ...(round.opinions || []).map((opinion) => h(
+          "div",
+          { class: "roundtable-opinion" },
+          h(
+            "div",
+            { class: "roundtable-opinion-head" },
+            h("b", {}, opinion.role || "席位"),
+            h("span", {}, opinion.model || "")
+          ),
+          h("div", { class: "roundtable-opinion-text" }, opinion.text || "")
+        ))
+      ))
+    )
+  );
+}
 function chatMessageNode(message, options = {}) {
   const mine = message.role === "user";
   const error = message.kind === "error";
@@ -2047,6 +2105,13 @@ function chatMessageNode(message, options = {}) {
   ) : null;
   const metaNode = message.compact || options.showMeta === false ? null : chatFootNode(message);
   const hasText = String(message.text || "").trim().length > 0 || Boolean(message.taskCard);
+  if (message.roundtable) {
+    return h(
+      "div",
+      { class: "chat-msg assistant" },
+      h("div", { class: "chat-bubble roundtable-bubble" }, roundtableCardNode(message.roundtable), metaNode)
+    );
+  }
   if (images.length && (message.kind === "image" || !hasText)) {
     return h(
       "div",
@@ -7865,6 +7930,233 @@ function appendOutput(text) {
   box.append(document.createTextNode(text));
   if (atBottom) box.scrollTop = box.scrollHeight;
 }
+function roundtableView() {
+  var _a2, _b2, _c2;
+  const data = state.roundtable;
+  if (!(data == null ? void 0 : data.config)) {
+    return h(
+      "div",
+      { class: "card" },
+      h(
+        "div",
+        { class: "row", style: "justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap" },
+        h(
+          "div",
+          {},
+          h("div", { style: "font-weight:600" }, "决策圆桌"),
+          h("div", { class: "muted small", style: "margin-top:4px" }, "让多个模型独立判断、互相挑错，再由裁判收敛。")
+        ),
+        h("button", { class: "sm ghost", onclick: async () => {
+          await refreshRoundtable();
+          render({ silent: true });
+        } }, "加载配置")
+      )
+    );
+  }
+  const cfg = data.config;
+  const models = Array.isArray(data.models) ? data.models : [];
+  if (!state.roundtableDraft) {
+    state.roundtableDraft = { ...cfg, models: Array.isArray(cfg.models) ? cfg.models.map((item) => ({ ...item })) : [] };
+  }
+  const draft = state.roundtableDraft;
+  const selected = new Set(draft.models.map((item) => `${item.provider}/${item.model}`));
+  const selectedLabel = () => `参与模型（已选 ${draft.models.length}）`;
+  const countNode = h("span", { class: "muted small" }, selectedLabel());
+  const toggleModel = (model, checked) => {
+    const key = `${model.provider}/${model.model}`;
+    let next = draft.models.filter((item) => `${item.provider}/${item.model}` !== key);
+    if (checked) {
+      if (next.length >= 6) {
+        toast("最多选 6 个参与模型", true);
+        return;
+      }
+      next = [...next, { provider: model.provider, model: model.model, label: model.label }];
+    }
+    draft.models = next;
+    countNode.textContent = selectedLabel();
+  };
+  const save = async () => {
+    try {
+      const saved = await api("/api/roundtable", {
+        method: "PUT",
+        body: {
+          enabled: draft.enabled,
+          auto: draft.auto,
+          requireApproval: draft.requireApproval,
+          seats: Number(draft.seats) || 2,
+          rounds: Number(draft.rounds) || 1,
+          maxTokensPerSeat: Number(draft.maxTokensPerSeat) || 700,
+          dailyBudget: Number(draft.dailyBudget) || 0,
+          models: draft.models
+        }
+      });
+      state.roundtable = saved;
+      state.roundtableDraft = null;
+      toast("决策圆桌设置已保存");
+      render();
+    } catch (err) {
+      toast(err.message, true);
+    }
+  };
+  return h(
+    "div",
+    { class: "card" },
+    h(
+      "div",
+      { class: "row", style: "justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap" },
+      h(
+        "div",
+        {},
+        h(
+          "div",
+          { class: "row", style: "gap:8px;align-items:center" },
+          h("span", { style: "font-weight:600" }, "决策圆桌"),
+          h("span", { class: "chip" }, `${models.length} 个可用模型`)
+        ),
+        h(
+          "div",
+          { class: "muted small", style: "margin-top:4px" },
+          "遇到高风险、信息不足或方案冲突的决策时，让不同模型独立讨论；席位是临时的，不会创建新员工。"
+        )
+      ),
+      h(
+        "label",
+        { class: "row", style: "gap:6px;align-items:center;font-size:13px" },
+        h("input", {
+          type: "checkbox",
+          checked: draft.enabled !== false,
+          onchange: (event) => {
+            draft.enabled = event.target.checked;
+          }
+        }),
+        "启用"
+      )
+    ),
+    h(
+      "div",
+      { class: "roundtable-config-grid" },
+      h(
+        "label",
+        {},
+        h("span", {}, "参与模型"),
+        countNode,
+        h(
+          "div",
+          { class: "roundtable-config-models" },
+          models.length ? models.map((model) => {
+            const key = `${model.provider}/${model.model}`;
+            return h(
+              "label",
+              { class: "roundtable-model-row", title: key },
+              h("input", {
+                type: "checkbox",
+                checked: selected.has(key),
+                onchange: (event) => toggleModel(model, event.target.checked)
+              }),
+              h("span", { class: "roundtable-model-name" }, model.label || model.model),
+              h("span", { class: "roundtable-model-provider" }, model.providerName || model.provider)
+            );
+          }) : h("div", { class: "muted small" }, "还没有配置 API Key 的模型。先在上面的供应商里配置。")
+        ),
+        h(
+          "div",
+          { class: "muted small", style: "margin-top:6px" },
+          draft.models.length ? "讨论时会按这个顺序取前几个。" : "不选时自动挑不同供应商的模型。"
+        )
+      ),
+      h(
+        "div",
+        { class: "roundtable-config-fields" },
+        h(
+          "label",
+          {},
+          h("span", {}, "席位"),
+          h(
+            "select",
+            {
+              value: String(draft.seats || 2),
+              onchange: (event) => {
+                draft.seats = Number(event.target.value);
+              }
+            },
+            h("option", { value: "2" }, "2 个（方案 + 风险）"),
+            h("option", { value: "3" }, "3 个（再加落地）"),
+            h("option", { value: "4" }, "4 个（再加用户视角）")
+          )
+        ),
+        h(
+          "label",
+          {},
+          h("span", {}, "轮数"),
+          h(
+            "select",
+            {
+              value: String(draft.rounds || 1),
+              onchange: (event) => {
+                draft.rounds = Number(event.target.value);
+              }
+            },
+            h("option", { value: "1" }, "1 轮（独立判断后收敛）"),
+            h("option", { value: "2" }, "2 轮（互相质疑后再收敛）")
+          )
+        ),
+        h(
+          "label",
+          {},
+          h("span", {}, "什么时候开"),
+          h(
+            "select",
+            {
+              value: draft.auto || "high",
+              onchange: (event) => {
+                draft.auto = event.target.value;
+              }
+            },
+            h("option", { value: "off" }, "只在我说「讨论一下」时"),
+            h("option", { value: "ask" }, "助理先问我"),
+            h("option", { value: "high" }, "高风险时自动开")
+          )
+        ),
+        h(
+          "label",
+          {},
+          h("span", {}, "每天 token 上限"),
+          h("input", {
+            type: "number",
+            min: "0",
+            step: "1000",
+            value: String((_a2 = draft.dailyBudget) != null ? _a2 : 8e4),
+            oninput: (event) => {
+              draft.dailyBudget = Number(event.target.value) || 0;
+            }
+          })
+        ),
+        h(
+          "label",
+          { class: "row", style: "gap:6px;align-items:center;font-size:13px;margin-top:4px" },
+          h("input", {
+            type: "checkbox",
+            checked: draft.requireApproval === true,
+            onchange: (event) => {
+              draft.requireApproval = event.target.checked;
+            }
+          }),
+          "每次讨论前先问我"
+        )
+      )
+    ),
+    h(
+      "div",
+      { class: "row", style: "justify-content:space-between;align-items:center;gap:12px;margin-top:12px" },
+      h(
+        "span",
+        { class: "muted small" },
+        `今天已用 ${Number(((_b2 = data.usage) == null ? void 0 : _b2.tokens) || 0).toLocaleString("zh-CN")} tokens · ${Number(((_c2 = data.usage) == null ? void 0 : _c2.runs) || 0)} 次`
+      ),
+      h("button", { class: "sm", onclick: save }, "保存圆桌设置")
+    )
+  );
+}
 function modelsProvidersView(data, catalog) {
   var _a2, _b2, _c2;
   const defaultLabel = data.default ? `${((_a2 = data.defaultProvider) == null ? void 0 : _a2.name) || data.default.provider} / ${data.default.model}` : "还没有选择模型";
@@ -7931,6 +8223,7 @@ function modelsProvidersView(data, catalog) {
       h("button", { class: "sm", onclick: () => testDefaultModel(data) }, "测试连接"),
       h("button", { class: "sm ghost", onclick: () => openProviderPicker() }, "更换模型")
     ),
+    roundtableView(),
     UI.sectionTitle("供应商", {
       actions: [h("button", { class: "ghost sm", onclick: openCustomProvider }, "＋ 自定义供应商")]
     }),
