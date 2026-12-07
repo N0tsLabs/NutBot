@@ -16,6 +16,8 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
+      - name: JS 语法检查
+        run: npm run check:js
       - name: 类型检查（纯 JS + JSDoc）
         run: npm run typecheck
       - name: 测试 + 覆盖率门槛

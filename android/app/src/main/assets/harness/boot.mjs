@@ -17,7 +17,7 @@ process.on('unhandledRejection', (err) => {
 });
 
 console.log('BOOT home=' + home + ' port=' + port);
-const handle = await startHarness({ home, host, port });
+const handle = await startHarness({ home, host, port, strictPort: true });
 const settings = handle.core?.settings || {};
 const token = settings.uiToken || handle.core?.state?.get?.('config/uiToken') || '';
 console.log('READY ' + JSON.stringify({ port: handle.port, url: handle.url, token, deviceId: handle.core?.deviceId }));

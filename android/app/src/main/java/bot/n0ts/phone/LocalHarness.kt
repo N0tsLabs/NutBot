@@ -14,12 +14,14 @@ object LocalHarness {
 
     /** 本地内核初始化后 token 写在 harness.json 里，读出来缓存。 */
     fun ensureToken(context: Context): String {
-        val cached = token(context)
-        if (cached.isNotEmpty()) return cached
+        // 重新加入集群/初始化会换 uiToken；以 harness.json 为准，不能一直用旧缓存。
         val file = java.io.File(NodeRuntime.root(context), "home/harness.json")
         val value = runCatching { JSONObject(file.readText()).optString("uiToken") }.getOrDefault("")
-        if (value.isNotEmpty()) saveToken(context, value)
-        return value
+        if (value.isNotEmpty()) {
+            saveToken(context, value)
+            return value
+        }
+        return token(context)
     }
 
     fun saveToken(context: Context, value: String) {

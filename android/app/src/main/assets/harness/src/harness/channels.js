@@ -309,6 +309,14 @@ export class ChannelService {
 
     const text = extractText(payload);
     if (!text) throw badRequest('消息里没有文本');
+    this.core.events?.emit?.('webhook.received', {
+      type: 'webhook.received',
+      channel: name,
+      senderId,
+      senderName,
+      sessionId,
+      text,
+    });
 
     const reply = await this.dispatch({ channel: name, senderId, senderName, sessionId, text });
     return { ok: true, sessionId, ...reply };

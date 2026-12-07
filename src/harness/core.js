@@ -34,7 +34,9 @@ import { McpManager } from './mcp.js';
 import { ChannelService } from './channels.js';
 import { createDeviceTools } from './device-tools.js';
 import { ProactiveService } from './proactive.js';
+import { EventAutomation } from './events.js';
 import { BalanceMonitor } from './balance-monitor.js';
+import { FileHistory } from './file-history.js';
 import { VoiceService } from './voice.js';
 import { generateServerCredentials, joinWithPassword, verifyJoinPassword, deriveJoinKey } from './join.js';
 import { buildRekey, pushRekeyPackages, recoverKeyFrom, applyRekeyPackage, isRekeyError } from './rekey.js';
@@ -386,12 +388,25 @@ export class HarnessCore {  /**
       accepted += Number(response?.accepted) || 0;
     }
 
+    // 合并会换成目标 Harness 的密钥；本机旧快照/附件还是用旧钥加密的，
+    // 旧钥必须留在 retiredKeys 里，否则重启后会报「快照损坏」。
+    const retired = Array.isArray(this.settings.retiredKeys) ? this.settings.retiredKeys.slice() : [];
+    if (this.settings.key && this.settings.key !== payload.harnessKey
+      && !retired.some((item) => item?.key === this.settings.key)) {
+      retired.push({
+        epoch: Number(this.settings.keyEpoch) || 1,
+        key: this.settings.key,
+        harnessId: this.settings.harnessId || '',
+      });
+    }
+
     const mode = payload.mode === 'peer' ? 'peer' : 'client';
     const next = {
       ...this.settings,
       mode,
       harnessId: payload.harnessId,
       key: payload.harnessKey,
+      retiredKeys: retired.slice(-10),
       keyEpoch: Number(payload.keyEpoch) >= 1 ? Number(payload.keyEpoch) : 1,
       createdAt: payload.createdAt || this.settings.createdAt,
       serverUrl: mode === 'client' ? payload.serverUrl : '',
@@ -598,6 +613,7 @@ export class HarnessCore {  /**
     this.channels = new ChannelService({ core: this, logger: this.logger.child('channel') });
     this.channels.start();
     this.proactive = new ProactiveService({ core: this });
+    this.eventAutomation = new EventAutomation({ core: this, logger: this.logger.child('event') });
     this.balanceMonitor = new BalanceMonitor({ core: this });
     this.balanceMonitor.start();
     this.backups = new BackupService({ core: this, logger: this.logger.child('backup') });
@@ -618,6 +634,7 @@ export class HarnessCore {  /**
     this.scheduleTidy();
 
     this.blobs = new BlobStore({ dir: this.paths.blobsDir, settings });
+    this.fileHistory = new FileHistory({ core: this, logger: this.logger.child('history') });
     this.tasks = new TaskService({
       file: this.paths.tasks,
       settings,
@@ -713,7 +730,7 @@ export class HarnessCore {  /**
       logger: this.logger,
       audit: this.audit,
       events: this.events,
-      runProactive: () => this.proactive.tick({ ignoreIdle: true }),
+      runProactive: (kind) => this.proactive.runBrief(kind || 'daily'),
     });
 
     // 自己的地址写进名册：服务器用 publicUrl，客户端用局域网地址。
@@ -744,14 +761,15 @@ export class HarnessCore {  /**
       }
     });
     this.tasks.events.on('task.output', (payload) => this.events.emit('task.output', payload));
-    this.peers.events.on('peer.updated', (payload) => this.events.emit('device.updated', payload));
+    this.peers.events.on('peer.updated', (payload) => this.events.emit('device.updated', { type: 'device.updated', ...payload }));
 
     this.peers.start();
     // 三种形态都要跑调度器：tick 只处理 schedule.deviceId === 本机 的条目，
     // 所以客户端设备也必须启动，否则「在有笔记本上跑的定时任务」永远不会触发。
     this.scheduler.start();
+    this.eventAutomation.start();
     if (mode === 'client') this.serverLink.start();
-    if (mode !== 'client') this.ensureProactiveSchedule();
+    if (mode !== 'client') this.ensureBriefSchedules();
 
     // 局域网自动发现：两台设备打开后能互相看到，加入时不用手输 IP。
     this.discovery?.stop();
@@ -1322,25 +1340,65 @@ export class HarnessCore {  /**
    * 每天最多整理一次记忆：把重复/过期的 fact 归档（不删除）。
    * 延后执行，避免拖慢启动；失败只记日志，不影响其它功能。
    */
-  /** 把旧的主动交互开关迁移成一条可编辑的定时任务。 */
-  ensureProactiveSchedule() {
+  /**
+   * 默认简报/复盘：早晨 08:30、每天 21:00、周日 18:00。
+   * 旧版的「每 2 小时随机主动聊天」会在这里迁移掉，避免升级后继续打扰。
+   */
+  ensureBriefSchedules() {
     if (!this.scheduler || this.mode === 'client') return;
-    if (this.state.get('config/proactiveScheduleInitialized', false)) return;
-    const existing = this.state.schedules().find((schedule) => schedule.executor === 'proactive');
-    if (!existing) {
-      this.scheduler.create({
-        id: 'sch_proactive',
-        name: '主动聊天',
-        executor: 'proactive',
-        cron: '0 */2 * * *',
-        deviceId: this.deviceId,
-        enabled: true,
-        randomEnabled: true,
-        randomMinMin: 20,
-        randomMaxMin: 90,
-      }, 'system');
+    const version = Number(this.state.get('config/briefSchedulesInitialized', 0)) || 0;
+    if (version >= 2) return;
+    // 只清理旧版默认任务；用户改过名字/时间的保留。
+    for (const schedule of this.state.schedules()) {
+      if (schedule.executor === 'proactive' && !schedule.briefKind) {
+        try {
+          this.scheduler.update(schedule.id, { enabled: false }, 'system');
+        } catch {
+          /* 已不存在 */
+        }
+      }
     }
-    this.state.set('config/proactiveScheduleInitialized', true);
+    this.state.set('config/briefSchedulesInitialized', 2);
+    this.syncBriefSchedules();
+  }
+
+  /** 根据 brief/config 创建/更新/停用三条默认简报任务。 */
+  syncBriefSchedules() {
+    if (!this.scheduler || this.mode === 'client') return;
+    const config = this.state.briefs();
+    for (const kind of ['morning', 'daily', 'weekly']) {
+      const id = `sch_brief_${kind}`;
+      const item = config[kind] || {};
+      const enabled = config.enabled !== false && item.enabled !== false;
+      const cron = briefCron(kind, item);
+      const existing = this.state.schedule(id);
+      try {
+        if (!enabled) {
+          if (existing?.enabled) this.scheduler.update(id, { enabled: false }, 'system');
+          continue;
+        }
+        if (!existing) {
+          this.scheduler.create({
+            id,
+            name: kind === 'morning' ? '早晨简报' : kind === 'weekly' ? '每周复盘' : '每日复盘',
+            executor: 'proactive',
+            briefKind: kind,
+            cron,
+            deviceId: this.deviceId,
+            enabled: true,
+          }, 'system');
+        } else {
+          const patch = {};
+          if (existing.cron !== cron) patch.cron = cron;
+          if (existing.briefKind !== kind) patch.briefKind = kind;
+          if (existing.deviceId !== this.deviceId) patch.deviceId = this.deviceId;
+          if (existing.enabled === false) patch.enabled = true;
+          if (Object.keys(patch).length) this.scheduler.update(id, patch, 'system');
+        }
+      } catch (err) {
+        this.logger?.warn?.('同步简报任务失败', { kind, error: err.message });
+      }
+    }
   }
 
   scheduleTidy() {
@@ -1371,6 +1429,7 @@ export class HarnessCore {  /**
     this.mirror?.close();
     this.voice?.stop();
     this.proactive?.stop();
+    this.eventAutomation?.stop();
     this.balanceMonitor?.stop();
     this.chat?.stopAll();
     this.discovery?.stop();
@@ -1381,6 +1440,18 @@ export class HarnessCore {  /**
     this.tasks?.stop();
     this.activated = false;
   }
+}
+
+/** 把 08:30 / 21:00 / 周日 18:00 转成 cron。 */
+function briefCron(kind, item = {}) {
+  const [hour, minute] = String(item.time || '09:00').split(':').map(Number);
+  const h = Math.max(0, Math.min(23, Number(hour) || 0));
+  const m = Math.max(0, Math.min(59, Number(minute) || 0));
+  if (kind === 'weekly') {
+    const weekday = Math.max(0, Math.min(6, Number(item.weekday) || 0));
+    return `${m} ${h} * * ${weekday}`;
+  }
+  return `${m} ${h} * * *`;
 }
 
 export function assertInitialized(core) {

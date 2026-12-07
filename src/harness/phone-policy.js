@@ -11,6 +11,9 @@ export function detectObstacle(nodes) {
   if (/确认支付|立即支付|去支付|收银台|输入支付密码|支付密码|免密支付|付款码|确认订单|提交订单|立即购买|花呗|信用卡还款/.test(texts)) {
     return { type: 'payment', hint: '这是支付/下单界面，必须由用户本人确认，我不能代付' };
   }
+  if (/设置密码|修改密码|更改密码|重置密码|新密码|确认密码|输入密码|密码设置/.test(texts)) {
+    return { type: 'password', hint: '这是密码设置/输入界面，必须由用户本人操作，我不能代填或修改密码' };
+  }
   if (/滑动验证|拖动滑块|图形验证码|安全验证|人机验证/.test(texts)) {
     return { type: 'captcha', hint: '遇到人机验证，需要你在手机上手动滑一下' };
   }

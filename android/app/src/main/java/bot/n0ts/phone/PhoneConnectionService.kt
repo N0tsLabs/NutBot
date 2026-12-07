@@ -150,22 +150,25 @@ class PhoneConnectionService : Service() {
     }
 
     /** 把动作翻译成一句人话，显示在悬浮提示里。 */
-    private fun describe(action: String, args: JSONObject): String = when (action) {
-        "tree" -> "正在读取屏幕"
-        "screenshot" -> "正在截屏"
-        "click" -> {
-            val text = args.optString("text", "")
-            if (text.isNotEmpty()) "正在点击「$text」" else "正在点击"
+    private fun describe(action: String, args: JSONObject): String {
+        val actionText = when (action) {
+            "tree" -> "正在读取屏幕"
+            "screenshot" -> "正在截屏"
+            "click" -> {
+                val text = args.optString("text", "")
+                if (text.isNotEmpty()) "正在点击「$text」" else "正在点击"
+            }
+            "text" -> {
+                val text = args.optString("text", "")
+                if (text.isNotEmpty()) "正在输入「${text.take(12)}」" else "正在输入"
+            }
+            "swipe" -> "正在滑动屏幕"
+            "key" -> "正在按${args.optString("key", "键")}"
+            "launch" -> "正在打开 ${args.optString("app", "App")}"
+            "current" -> "正在看当前界面"
+            else -> "正在操作手机"
         }
-        "text" -> {
-            val text = args.optString("text", "")
-            if (text.isNotEmpty()) "正在输入「${text.take(12)}」" else "正在输入"
-        }
-        "swipe" -> "正在滑动屏幕"
-        "key" -> "正在按${args.optString("key", "键")}"
-        "launch" -> "正在打开 ${args.optString("app", "App")}"
-        "current" -> "正在看当前界面"
-        else -> "正在操作手机"
+        return "AI 接管 · $actionText"
     }
 
     /** 无障碍操作必须在主线程，所以这里用 runBlocking 风格等待主线程结果。 */
@@ -297,6 +300,8 @@ class PhoneConnectionService : Service() {
         }
         val intent = Intent(this, WebShellActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra("nutbot_route", "session")
+            putExtra("nutbot_session", data.optString("sessionId", "main").ifEmpty { "main" })
         }
         val pending = android.app.PendingIntent.getActivity(
             this, 0, intent,
@@ -349,6 +354,7 @@ class PhoneConnectionService : Service() {
         }
         val content = Intent(this, WebShellActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra("nutbot_route", "approvals")
         }
         val contentPending = PendingIntent.getActivity(
             this, 0, content,

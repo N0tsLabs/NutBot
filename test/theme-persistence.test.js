@@ -98,3 +98,19 @@ test('前端主题读写仍然接在软件数据上，防止回归成只存 loca
   // 中控台的主题按钮需要把选择同步回父页面。
   assert.match(office, /n0ts:theme-change/);
 });
+
+test('Web 端不直接使用 Node 全局（Android WebView 里 process 不存在）', () => {
+  for (const file of ['../src/web/app.js', '../src/web/ui-components.js', '../src/web/office.js']) {
+    const source = readFileSync(new URL(file, import.meta.url), 'utf8');
+    const lines = source.split('\n');
+    const bad = lines
+      .map((line, index) => ({ line, index: index + 1 }))
+      .filter(({ index }) => {
+        const current = lines[index - 1] || '';
+        if (!/\bprocess\./.test(current)) return false;
+        const previous = lines[index - 2] || '';
+        return !/typeof\s+process/.test(current) && !/typeof\s+process/.test(previous);
+      });
+    assert.deepEqual(bad.map(({ index }) => index), [], `${file} 里不能在浏览器环境直接用 process`);
+  }
+});

@@ -84,6 +84,49 @@ export async function refreshCatalog({ cacheFile, logger, fetchImpl = fetch, tim
   return catalog;
 }
 
+/** 首页/引导默认顺序：常见国产模型优先，然后国际常用。 */
+export const PROVIDER_META = {
+  deepseek: { rank: 0, cost: '低', keyUrl: 'https://platform.deepseek.com/api_keys', pricingUrl: 'https://api-docs.deepseek.com/quick_start/pricing' },
+  moonshotai: { rank: 1, cost: '低', keyUrl: 'https://platform.moonshot.cn/console/api-keys', pricingUrl: 'https://platform.moonshot.cn/docs/pricing' },
+  'moonshotai-cn': { rank: 1, cost: '低', keyUrl: 'https://platform.moonshot.cn/console/api-keys', pricingUrl: 'https://platform.moonshot.cn/docs/pricing' },
+  zhipuai: { rank: 2, cost: '低', keyUrl: 'https://open.bigmodel.cn/usercenter/apikeys', pricingUrl: 'https://open.bigmodel.cn/pricing' },
+  minimax: { rank: 3, cost: '低', keyUrl: 'https://platform.minimaxi.com/user-center/basic-information/interface-key', pricingUrl: 'https://platform.minimaxi.com/document/price' },
+  'minimax-cn': { rank: 3, cost: '低', keyUrl: 'https://platform.minimaxi.com/user-center/basic-information/interface-key', pricingUrl: 'https://platform.minimaxi.com/document/price' },
+  alibaba: { rank: 4, cost: '低', keyUrl: 'https://bailian.console.aliyun.com/?apiKey=1#/api-key', pricingUrl: 'https://help.aliyun.com/zh/model-studio/models' },
+  siliconflow: { rank: 5, cost: '低', keyUrl: 'https://cloud.siliconflow.cn/account/ak', pricingUrl: 'https://cloud.siliconflow.cn/models' },
+  'siliconflow-cn': { rank: 5, cost: '低', keyUrl: 'https://cloud.siliconflow.cn/account/ak', pricingUrl: 'https://cloud.siliconflow.cn/models' },
+  volcengine: { rank: 6, cost: '低', keyUrl: 'https://console.volcengine.com/ark', pricingUrl: 'https://www.volcengine.com/docs/82379/1099320' },
+  stepfun: { rank: 7, cost: '低', keyUrl: 'https://platform.stepfun.com/interface-key', pricingUrl: 'https://platform.stepfun.com/docs/pricing' },
+  openai: { rank: 10, cost: '中', keyUrl: 'https://platform.openai.com/api-keys', pricingUrl: 'https://openai.com/api/pricing/' },
+  anthropic: { rank: 11, cost: '中高', keyUrl: 'https://console.anthropic.com/settings/keys', pricingUrl: 'https://www.anthropic.com/pricing' },
+  google: { rank: 12, cost: '中', keyUrl: 'https://aistudio.google.com/app/apikey', pricingUrl: 'https://ai.google.dev/gemini-api/docs/pricing' },
+  openrouter: { rank: 13, cost: '中', keyUrl: 'https://openrouter.ai/settings/keys', pricingUrl: 'https://openrouter.ai/models' },
+  groq: { rank: 14, cost: '低', keyUrl: 'https://console.groq.com/keys', pricingUrl: 'https://groq.com/pricing/' },
+  xai: { rank: 15, cost: '中高', keyUrl: 'https://console.x.ai/', pricingUrl: 'https://x.ai/api' },
+  mistral: { rank: 16, cost: '中', keyUrl: 'https://console.mistral.ai/api-keys/', pricingUrl: 'https://mistral.ai/pricing' },
+  opencode: { rank: 17, cost: '订阅', keyUrl: 'https://opencode.ai/auth', pricingUrl: 'https://opencode.ai/docs/zen/' },
+};
+
+export function providerMeta(provider) {
+  const meta = PROVIDER_META[provider?.id] || null;
+  if (!meta) {
+    return {
+      recommended: false,
+      recommendedRank: 100,
+      costHint: '',
+      keyUrl: provider?.doc || '',
+      pricingUrl: provider?.doc || '',
+    };
+  }
+  return {
+    recommended: true,
+    recommendedRank: meta.rank,
+    costHint: meta.cost,
+    keyUrl: meta.keyUrl,
+    pricingUrl: meta.pricingUrl,
+  };
+}
+
 export function normalizeCatalog(raw) {
   const list = Array.isArray(raw) ? raw : Object.values(raw || {});
   const providers = list
@@ -116,7 +159,7 @@ export function normalizeCatalog(raw) {
 export function mergeProviders(catalog, modelsConfig) {
   const map = new Map();
   for (const provider of catalog.providers || []) {
-    map.set(provider.id, { ...provider, custom: false });
+    map.set(provider.id, { ...provider, ...providerMeta(provider), custom: false });
   }
   for (const [id, config] of Object.entries(modelsConfig.providers || {})) {
     const base = map.get(id) || { id, name: config.name || id, api: config.baseURL || '', models: [], custom: true };

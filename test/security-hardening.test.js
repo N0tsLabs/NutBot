@@ -76,14 +76,22 @@ test('初始化前：远程初始化接口被拒绝，bootstrap 不暴露数据�
   assert.ok(Array.isArray(withToken.devices));
 });
 
-test('Android Node 侧也拒绝非本机明文主机', () => {
+test('Android Node 侧：局域网明文放行，公网明文拒绝', () => {
   const previous = process.env.N0TS_ANDROID;
   process.env.N0TS_ANDROID = '1';
   try {
     assert.doesNotThrow(() => assertAndroidTransport('http://127.0.0.1:17890'));
     assert.doesNotThrow(() => assertAndroidTransport('https://bot.example.com'));
+    assert.doesNotThrow(() => assertAndroidTransport('http://192.168.1.5:17890'));
+    assert.doesNotThrow(() => assertAndroidTransport('http://10.0.0.8:17890'));
+    assert.doesNotThrow(() => assertAndroidTransport('http://100.101.102.103:17890'));
+    assert.doesNotThrow(() => assertAndroidTransport('http://nas.local:17890'));
     assert.throws(
-      () => assertAndroidTransport('http://192.168.1.5:17890'),
+      () => assertAndroidTransport('http://bot.example.com'),
+      /HTTPS/,
+    );
+    assert.throws(
+      () => assertAndroidTransport('http://8.8.8.8:17890'),
       /HTTPS/,
     );
   } finally {

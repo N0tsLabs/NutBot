@@ -23,6 +23,12 @@ test('支付/下单界面必须拦截（优先于登录判断）', () => {
   assert.equal(detectObstacle([{ text: '确认支付' }, { text: '请登录' }]).type, 'payment');
 });
 
+test('密码设置/输入界面也要拦截', () => {
+  assert.equal(detectObstacle([{ text: '设置密码' }]).type, 'password');
+  assert.equal(detectObstacle([{ text: '修改密码' }]).type, 'password');
+  assert.equal(detectObstacle([{ text: '新密码' }, { text: '确认密码' }]).type, 'password');
+});
+
 test('App 黑白名单：黑名单优先，白名单非空时只允许名单内', () => {
   assert.equal(isAppAllowed({ allow: [], deny: [] }, 'com.tencent.mm').allowed, true);
   assert.equal(isAppAllowed({ deny: ['com.tencent'] }, 'com.tencent.mm').allowed, false);

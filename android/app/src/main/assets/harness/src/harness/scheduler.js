@@ -90,12 +90,16 @@ export class ScheduleRunner {
     const randomEnabled = Boolean(input.randomEnabled);
     const randomMinMin = clampMinutes(input.randomMinMin, 0);
     const randomMaxMin = Math.max(randomMinMin, clampMinutes(input.randomMaxMin, randomMinMin));
+    const briefKind = ['morning', 'daily', 'weekly'].includes(String(input.briefKind || ''))
+      ? String(input.briefKind)
+      : (executor === 'proactive' ? 'daily' : '');
 
     const schedule = {
       id: input.id || `sch_${Math.random().toString(36).slice(2, 10)}`,
       name: String(input.name || input.command || input.prompt || cron || '主动聊天').slice(0, 80),
       cron,
       executor,
+      briefKind,
       command: String(input.command || ''),
       prompt: String(input.prompt || ''),
       deviceId: input.deviceId || this.deviceId,
@@ -139,6 +143,11 @@ export class ScheduleRunner {
     if (patch.executor !== undefined) {
       if (!['shell', 'agent', 'proactive'].includes(patch.executor)) throw badRequest(`不支持的执行器：${patch.executor}`);
       next.executor = patch.executor;
+    }
+    if (patch.briefKind !== undefined) {
+      next.briefKind = ['morning', 'daily', 'weekly'].includes(String(patch.briefKind))
+        ? String(patch.briefKind)
+        : 'daily';
     }
     if (patch.once !== undefined) next.once = Boolean(patch.once);
     if (patch.runAt !== undefined) {
@@ -198,11 +207,11 @@ export class ScheduleRunner {
       this.state.upsertSchedule(next);
       this.emit();
       try {
-        this.runProactive?.().catch?.((err) => this.logger?.warn?.('主动聊天失败', { error: err.message }));
+        this.runProactive?.(schedule.briefKind || 'daily').catch?.((err) => this.logger?.warn?.('简报生成失败', { error: err.message }));
       } catch (err) {
-        this.logger?.warn?.('主动聊天失败', { error: err.message });
+        this.logger?.warn?.('简报生成失败', { error: err.message });
       }
-      return { proactive: true };
+      return { proactive: true, briefKind: schedule.briefKind || 'daily' };
     }
 
     const task = this.tasks.create(

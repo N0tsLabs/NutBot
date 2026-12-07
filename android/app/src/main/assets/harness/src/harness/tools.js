@@ -300,7 +300,7 @@ export function createLocalTools({ core } = {}) {
         required: ['path', 'content'],
         additionalProperties: false,
       },
-      async run(args) {
+      async run(args, context = {}) {
         const target = guard.assertWritable(String(args?.path || ''));
         if (!target) throw new N0tsError('write_file 需要 path', { code: 'tool_bad_args', status: 400 });
         const content = String(args?.content ?? '');
@@ -310,10 +310,17 @@ export function createLocalTools({ core } = {}) {
             status: 400,
           });
         }
+        const before = await core?.fileHistory?.snapshot?.(target).catch(() => null);
         const { mkdirSync } = await import('node:fs');
         mkdirSync(dirname(target), { recursive: true });
         writeFileSync(target, content, 'utf8');
-        return { path: target, bytes: Buffer.byteLength(content, 'utf8') };
+        const after = await core?.fileHistory?.snapshot?.(target).catch(() => null);
+        const record = core?.fileHistory?.record?.({ path: target, before, after, tool: 'write_file', mode: 'write', context });
+        return {
+          path: target,
+          bytes: Buffer.byteLength(content, 'utf8'),
+          ...(record ? { historyId: record.id } : {}),
+        };
       },
     },
 
@@ -333,7 +340,7 @@ export function createLocalTools({ core } = {}) {
         required: ['path', 'oldString', 'newString'],
         additionalProperties: false,
       },
-      async run(args) {
+      async run(args, context = {}) {
         const target = guard.assertWritable(String(args?.path || ''));
         if (!existsSync(target)) throw new N0tsError(`文件不存在：${target}`, { code: 'tool_not_found', status: 404 });
         const oldString = String(args?.oldString ?? '');
@@ -386,13 +393,17 @@ export function createLocalTools({ core } = {}) {
           ? source.split(search).join(replacement)
           : source.replace(search, () => replacement);
         const content = normalizedEnding ? updated.replace(/\n/g, normalizedEnding) : updated;
+        const before = await core?.fileHistory?.snapshot?.(target).catch(() => null);
         writeFileSync(target, content, 'utf8');
+        const after = await core?.fileHistory?.snapshot?.(target).catch(() => null);
+        const record = core?.fileHistory?.record?.({ path: target, before, after, tool: 'edit_file', mode: 'edit', context });
         logger?.debug?.('tool.edit_file', { path: target, replacements: count });
         return {
           path: target,
           replacements: count,
           bytes: Buffer.byteLength(content, 'utf8'),
           message: `已替换 ${count} 处`,
+          ...(record ? { historyId: record.id } : {}),
         };
       },
     },

@@ -7,8 +7,8 @@ import tarfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 RELEASE = os.path.join(ROOT, "release")
-OUT = os.path.join(RELEASE, "node-runtime")
-DEBS = os.path.join(RELEASE, "debs")
+OUT = os.environ.get("N0TS_NODE_RUNTIME") or os.path.join(RELEASE, "node-runtime")
+DEBS = os.environ.get("N0TS_DEB_DIR") or os.path.join(RELEASE, "debs")
 
 
 def read_ar(path):

@@ -60,6 +60,11 @@ cd android
 # 产物：app/build/outputs/apk/debug/app-debug.apk
 ```
 
+- 默认包含 `arm64-v8a` 和 `armeabi-v7a`；老设备（Android 8.1 / LX04）也能安装。
+- Web JS 会在构建前由 `scripts/sync-android-assets.mjs` 转译到 Chrome 61，并加载 `polyfills.js`。
+- 局域网私有地址可直接 HTTP；公网地址必须 HTTPS。测试自签证书时把 CA PEM 放到 `files/runtime/home/custom-ca.pem` 后重启。
+- 升级/覆盖安装后，部分 MIUI 设备需要重启一次才会重新绑定无障碍服务。
+
 构建前会自动执行 `scripts/sync-android-assets.mjs`，把 `src/` 同步到
 `android/app/src/main/assets/harness/src`，不再手工复制。
 

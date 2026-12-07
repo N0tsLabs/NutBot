@@ -126,6 +126,10 @@ class PhoneAccessibilityService : AccessibilityService() {
     fun typeText(text: String, submit: Boolean): JSONObject {
         val focused = findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
         if (focused == null) return JSONObject().put("typed", false).put("error", "没有输入框焦点")
+        // 密码框绝不代填：无论上层模型怎么要求，这里直接拒绝。
+        if (focused.isPassword) {
+            return JSONObject().put("typed", false).put("error", "密码输入框需要你本人输入，我不会代填")
+        }
         val args = android.os.Bundle()
         args.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
         val ok = focused.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)

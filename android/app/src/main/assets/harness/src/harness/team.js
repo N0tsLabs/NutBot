@@ -63,10 +63,41 @@ export const TEAM_PRESETS = {
     whenToUse: '没有专门员工适合时兜底',
     instructions: '你负责把任务做完。先了解现状，再动手；改完必须验证。只改和任务相关的文件，不要顺手重构。',
     model: null,
+    modelTier: 'default',
     fallback: 'default',
     temperature: 0.2,
     tools: null,
     maxRounds: 20,
+  },
+  developer: {
+    name: '小码',
+    label: '开发工程师',
+    role: '开发工程师',
+    avatar: '🧑‍💻',
+    color: '#4f8cff',
+    whenToUse: '写后端、改脚本、修 bug、跑测试、做自动化',
+    instructions: '你负责工程实现。先读代码和约定，再小步修改；改完必须跑测试或做可验证的检查。只改和任务相关的文件，不要顺手重构。',
+    model: null,
+    modelTier: 'default',
+    fallback: 'same-provider',
+    temperature: 0.2,
+    tools: ['read_file', 'write_file', 'edit_file', 'run', 'grep', 'glob', 'browser'],
+    maxRounds: 24,
+  },
+  chores: {
+    name: '小勤',
+    label: '杂务助理',
+    role: '杂务',
+    avatar: '🧹',
+    color: '#b79ac7',
+    whenToUse: '整理文件、下载资料、查天气、写清单、跑腿类日常杂务',
+    instructions: '你负责日常杂务。动作要快、结果要清楚；能一步做完就一步做完。涉及删除、付款、发送给他人时必须先问。',
+    model: null,
+    modelTier: 'cheap',
+    fallback: 'same-provider',
+    temperature: 0.3,
+    tools: ['read_file', 'write_file', 'edit_file', 'run', 'grep', 'glob', 'browser'],
+    maxRounds: 12,
   },
   frontend: {
     name: '小王',
@@ -83,7 +114,7 @@ export const TEAM_PRESETS = {
     maxRounds: 24,
   },
   designer: {
-    name: '小美',
+    name: '小绘',
     label: 'UI 设计师',
     role: 'UI 设计师',
     avatar: '🎨',
@@ -178,6 +209,9 @@ export function normalizeEmployee(value = {}, existing = null) {
     whenToUse: text(merged.whenToUse ?? base.whenToUse ?? '', 300),
     instructions: text(merged.instructions ?? base.instructions ?? '', MAX_INSTRUCTIONS),
     model: normalizeModel(has('model') ? value.model : (base.model || null)),
+    modelTier: ['none', 'cheap', 'default', 'strong'].includes(merged.modelTier)
+      ? merged.modelTier
+      : (base.modelTier || 'default'),
     fallback,
     temperature,
     tools: normalizeTools(has('tools') ? value.tools : (base.tools ?? null)),
@@ -205,10 +239,17 @@ export class TeamService {
   }
 
   ensure() {
-    if (!this.get(GENERAL_EMPLOYEE_ID)) {
+    const builtins = [
+      [GENERAL_EMPLOYEE_ID, 'general'],
+      ['developer', 'developer'],
+      ['designer', 'designer'],
+      ['chores', 'chores'],
+    ];
+    for (const [id, preset] of builtins) {
+      if (this.get(id)) continue;
       const employee = normalizeEmployee({
-        ...TEAM_PRESETS.general,
-        id: GENERAL_EMPLOYEE_ID,
+        ...TEAM_PRESETS[preset],
+        id,
         builtin: true,
         createdAt: new Date().toISOString(),
       });
@@ -252,11 +293,16 @@ export class TeamService {
     const employees = this.list({ includeDisabled: false });
     const exact = employees.find((employee) => employee.id === query);
     if (exact) return exact;
-    const named = employees.find((employee) => employee.name === query);
+    // 同名/同岗位时优先用户自己创建的员工，内置模板只做兜底。
+    const namedCustom = employees.find((employee) => !employee.builtin && employee.name === query);
+    const named = namedCustom || employees.find((employee) => employee.name === query);
     if (named) return named;
-    const role = employees.find((employee) => employee.role === query);
+    const roleCustom = employees.find((employee) => !employee.builtin && employee.role === query);
+    const role = roleCustom || employees.find((employee) => employee.role === query);
     if (role) return role;
-    const partial = employees.find((employee) => (
+    const partial = employees.find((employee) => !employee.builtin && (
+      employee.name.includes(query) || employee.role.includes(query) || employee.whenToUse.includes(query)
+    )) || employees.find((employee) => (
       employee.name.includes(query) || employee.role.includes(query) || employee.whenToUse.includes(query)
     ));
     if (partial) return partial;
@@ -327,6 +373,10 @@ export class TeamService {
     const config = this.core.state.models?.() || {};
     const binding = employee?.model;
     if (binding?.provider && binding?.model) return { ...binding };
+    if (employee?.modelTier === 'cheap') {
+      const cheap = this.cheapModel(config);
+      if (cheap) return cheap;
+    }
     if (config.default?.provider && config.default?.model) {
       return {
         provider: config.default.provider,
@@ -335,6 +385,31 @@ export class TeamService {
       };
     }
     return null;
+  }
+
+  /** 从已配置的模型里挑一个“便宜档”，用于杂务等低价值任务。 */
+  cheapModel(config = null) {
+    const models = config || this.core.state.models?.() || {};
+    const preferredProviders = ['deepseek', 'moonshotai', 'zhipuai', 'siliconflow', 'alibaba', 'openai', 'anthropic'];
+    const cheapWords = /(flash|mini|haiku|small|cheap|lite|fast|air|nano|turbo|qwen.*flash|glm.*flash)/i;
+    const expensiveWords = /(pro|max|opus|ultra|reasoning|thinking|o3|o4|sonnet|gpt-5|gpt-6)/i;
+    const candidates = [];
+    for (const [provider, conf] of Object.entries(models.providers || {})) {
+      if (!conf?.apiKey) continue;
+      const rank = preferredProviders.indexOf(provider);
+      for (const model of conf.models || []) {
+        const id = String(model.id || '');
+        const name = String(model.name || id);
+        let score = rank >= 0 ? rank * 10 : 100;
+        if (cheapWords.test(`${id} ${name}`)) score -= 20;
+        if (expensiveWords.test(`${id} ${name}`)) score += 30;
+        score += Math.min(20, id.length / 8);
+        candidates.push({ provider, model: id, label: name, score });
+      }
+    }
+    candidates.sort((left, right) => left.score - right.score);
+    const best = candidates[0];
+    return best ? { provider: best.provider, model: best.model, label: best.label } : null;
   }
 
   /** 模型绑定写成 provider/model，方便会话列表和任务卡展示。 */

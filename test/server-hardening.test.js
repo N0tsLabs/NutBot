@@ -4,7 +4,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:net';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { startHarness } from '../src/harness/server.js';
@@ -25,6 +25,17 @@ test('单实例锁：同一 home 第二个实例被拒绝，关闭后可重新�
   }
   const second = await startHarness({ home, port: 0, host: '127.0.0.1', logger: silent });
   await second.close();
+  rmSync(home, { recursive: true, force: true });
+});
+
+test('单实例锁：重启后 PID 被别的进程复用时，旧锁不会阻止启动', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'n0ts-lock-stale-'));
+  // 当前 boot 的 PID 一定存在；随便写一个旧 boot_id，模拟 Android 重启后 PID 复用。
+  writeFileSync(join(home, 'n0ts.lock'), `${process.pid} old-boot-id 0`, 'utf8');
+  const server = await startHarness({ home, port: 0, host: '127.0.0.1', logger: silent, init: { name: '坚果', deviceName: '本机' } });
+  const lock = readFileSync(join(home, 'n0ts.lock'), 'utf8');
+  assert.match(lock, new RegExp(`^${process.pid}\\b`));
+  await server.close();
   rmSync(home, { recursive: true, force: true });
 });
 

@@ -52,7 +52,7 @@
         <!-- 无障碍服务：读屏 + 手势 -->
         <service
             android:name=".PhoneAccessibilityService"
-            android:exported="false"
+            android:exported="true"
             android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
             <intent-filter>
                 <action android:name="android.accessibilityservice.AccessibilityService" />

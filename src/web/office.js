@@ -38,6 +38,7 @@
   const real = {
     token: '', started: false, online: false, lastSync: 0, loading: false, pending: false, hasData: false,
     bootstrap: null, devices: [], employees: [], es: null, timer: null, refreshTimer: null,
+    approvals: 0, usage: null, approvalData: null, usageData: null, extraAt: 0,
     embedSid: '', embedReady: false,
   };
 
@@ -137,7 +138,9 @@
     };
   }
 
-  function applyRealData(data, bootstrap, devices) {
+  function applyRealData(data, bootstrap, devices, approvals = null, usage = null) {
+    real.approvals = Array.isArray(approvals?.approvals) ? approvals.approvals.length : 0;
+    real.usage = usage || null;
     const selfDevice = (devices || []).find((device) => device.self)?.name
       || bootstrap?.device?.name
       || '本机';
@@ -320,7 +323,18 @@
         officeApi('/api/bootstrap'),
         officeApi('/api/devices').catch(() => null),
       ]);
-      applyRealData(sessionData, bootstrap, deviceData?.devices || []);
+      let approvalData = real.approvalData;
+      let usageData = real.usageData;
+      if (Date.now() - (real.extraAt || 0) > 10_000) {
+        real.extraAt = Date.now();
+        const [nextApprovals, nextUsage] = await Promise.all([
+          officeApi('/api/approvals').catch(() => null),
+          officeApi('/api/usage').catch(() => null),
+        ]);
+        if (nextApprovals) real.approvalData = approvalData = nextApprovals;
+        if (nextUsage) real.usageData = usageData = nextUsage;
+      }
+      applyRealData(sessionData, bootstrap, deviceData?.devices || [], approvalData, usageData);
       setRealConnection(true, '实时同步');
       hideOfficeNotice();
     } catch (error) {
@@ -1453,6 +1467,23 @@
     $$('#filters .chip').forEach((button) => {
       button.classList.toggle('on', state.filter === button.dataset.filter);
     });
+    const briefRunning = $('#briefRunning');
+    if (briefRunning) briefRunning.textContent = `${c.running + c.assistant} 进行中`;
+    const briefLine = $('#briefLine');
+    if (briefLine) {
+      const done = c.done;
+      const wait = c.user;
+      const today = real.usage?.today
+        ? Number(real.usage.today.input || 0) + Number(real.usage.today.output || 0)
+        : 0;
+      briefLine.textContent = `今天完成 ${done} 个 · 等你决定 ${wait} 个${today ? ` · 用量 ${today.toLocaleString('zh-CN')} tokens` : ''}`;
+    }
+    const briefApprovals = $('#briefApprovals');
+    if (briefApprovals) {
+      const count = Number(real.approvals) || 0;
+      briefApprovals.innerHTML = `待批准 <b>${count}</b>`;
+      briefApprovals.classList.toggle('alert', count > 0);
+    }
   }
 
   function visibleSessions() {
@@ -2137,6 +2168,12 @@
   $('#clockBtn').addEventListener('click', cyclePreview);
   $('#railToggle').addEventListener('click', openDrawer);
   $('#backdrop').addEventListener('click', closeDrawer);
+  $('#briefApprovals').addEventListener('click', () => {
+    window.parent.postMessage({ type: 'n0ts:open-approvals' }, location.origin);
+  });
+  $('#briefRun').addEventListener('click', () => {
+    window.parent.postMessage({ type: 'n0ts:run-brief' }, location.origin);
+  });
   $('#assignBtn').addEventListener('click', openMainComposer);
   $('#assignBtn2').addEventListener('click', openMainComposer);
   $('#assignBtn3').addEventListener('click', openMainComposer);

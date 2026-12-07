@@ -21,16 +21,18 @@ export function deriveSecretKeys(settings) {
   const harnessId = settings?.harnessId || '';
   const out = [];
   const seen = new Set();
-  const add = (key) => {
+  const add = (key, id = harnessId) => {
     if (!key) return;
-    const derived = deriveFrom(key, harnessId);
-    const id = derived.toString('hex');
-    if (seen.has(id)) return;
-    seen.add(id);
+    const derived = deriveFrom(key, id);
+    const hex = derived.toString('hex');
+    if (seen.has(hex)) return;
+    seen.add(hex);
     out.push(derived);
   };
   add(settings?.key);
-  for (const item of settings?.retiredKeys || []) add(item?.key);
+  // 换 Harness（例如把单机数据合并到另一台主机）时，旧钥要连同旧 harnessId 一起保留，
+  // 否则派生出来的不是同一把 AES 密钥，旧快照会被误判成「损坏」。
+  for (const item of settings?.retiredKeys || []) add(item?.key, item?.harnessId ?? harnessId);
   return out;
 }
 

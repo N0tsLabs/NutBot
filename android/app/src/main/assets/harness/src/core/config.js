@@ -21,7 +21,7 @@ import { N0tsError } from './errors.js';
 import { randomId, randomToken } from './ids.js';
 import { generateDeviceKeys } from './e2e.js';
 
-export const VERSION = '0.0.1';
+export const VERSION = '0.0.2';
 export const DEFAULT_PORT = 17890;
 export const HARNESS_FILE_VERSION = 2;
 
@@ -51,6 +51,8 @@ export function n0tsPaths(home = resolveHomeDir()) {
     snapshot: join(dataDir, 'memory.snapshot.json'),
     tasks: join(dataDir, 'tasks.jsonl'),
     audit: join(dataDir, 'audit.jsonl'),
+    /** 文件写入/编辑的 before/after 快照索引（内容在 blobs 里，加密）。 */
+    fileHistory: join(dataDir, 'file-history.jsonl'),
     links: join(dataDir, 'links.json'),
     catalog: join(dataDir, 'catalog.json'),
     /** 服务器模式下的离线任务队列（本机状态，不进 op log）。 */

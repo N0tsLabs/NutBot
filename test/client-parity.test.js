@@ -138,6 +138,27 @@ test('client 模式：共享状态必须落到服务器', { timeout: 120_000 }, 
   const memoryRead = await call(clientBase, '/api/memory?key=profile%2Fparity', { token: clientToken });
   assert.equal(memoryRead.data.entry.value, '同一份记忆');
 
+  /* --------------------------- 文件历史 / 事件 --------------------------- */
+  const beforeSha = (await server.core.blobs.put(Buffer.from('before text'))).sha;
+  const afterSha = (await server.core.blobs.put(Buffer.from('after text'))).sha;
+  const historyRecord = server.core.fileHistory.record({
+    path: join(serverHome, 'parity.txt'),
+    before: { sha: beforeSha, size: 11, exists: true },
+    after: { sha: afterSha, size: 10, exists: true },
+    tool: 'write_file',
+    mode: 'write',
+  });
+  const historyList = await call(clientBase, '/api/history', { token: clientToken });
+  assert.equal(historyList.status, 200, JSON.stringify(historyList.data));
+  assert.ok(
+    historyList.data.items.some((item) => item.id === historyRecord.id),
+    '客户端应该看到主机上的文件历史',
+  );
+  const historyDiff = await call(clientBase, `/api/history/${historyRecord.id}`, { token: clientToken });
+  assert.equal(historyDiff.status, 200, JSON.stringify(historyDiff.data));
+  assert.equal(historyDiff.data.before, 'before text');
+  assert.equal(historyDiff.data.after, 'after text');
+
   /* ---------------------------- 技能 / 定时 ---------------------------- */
   const skill = await call(clientBase, '/api/skills', {
     method: 'PUT',

@@ -106,6 +106,60 @@ export function defaultProactive() {
   };
 }
 
+/**
+ * 每日简报 / 复盘。默认只在固定时间出现，不再随机闲聊：
+ *   - morning：08:30，模型判断今天有没有值得提醒的事，没有就 SILENCE；
+ *   - daily：   21:00，总结今天做了什么、记住了什么；
+ *   - weekly：  周日 18:00，总结这一周并给出下周建议。
+ */
+export function defaultBriefs() {
+  return {
+    enabled: true,
+    morning: { enabled: true, time: '08:30' },
+    daily: { enabled: true, time: '21:00' },
+    weekly: { enabled: true, weekday: 0, time: '18:00' },
+    /** 复盘里最多列多少条任务/记忆，避免消息过长 */
+    maxItems: 12,
+    updatedAt: null,
+  };
+}
+
+/** 余额提醒只做“低于下限”，不限制消费。金额可按币种配置。 */
+export function defaultBalanceConfig() {
+  return {
+    enabled: true,
+    minBalanceCny: 10,
+    minBalanceUsd: 3,
+    minQuotaPercent: 15,
+    updatedAt: null,
+  };
+}
+
+/**
+ * 事件触发规则：把“发生什么”与“做什么”分开。
+ * action: notify（写一条主动消息）| task（开一个任务）| skill（用技能跑任务）
+ */
+export function defaultEventRules() {
+  return [];
+}
+
+export function defaultEventRule() {
+  return {
+    id: '',
+    name: '',
+    event: 'task.failed',
+    enabled: true,
+    action: 'notify',
+    prompt: '',
+    executor: 'agent',
+    command: '',
+    skill: '',
+    deviceId: '',
+    cooldownMin: 30,
+    updatedAt: null,
+  };
+}
+
 /** 语音配置：默认关闭，打开后常驻监听唤醒词。 */
 export function defaultVoice() {
   return {

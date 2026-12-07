@@ -252,7 +252,28 @@ function listenWithFallback(server, host, preferred, options = {}) {
 
 const activeHomes = new Set();
 
-/** 同一个数据目录只允许一个进程；崩溃留下的 stale lock 会被接管。 */
+/** Linux/Android 每次重启都会换 boot_id；用来识别「重启后 PID 被别的进程复用」的假锁。 */
+function bootId() {
+  try {
+    return readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim();
+  } catch {
+    return '';
+  }
+}
+
+/** /proc/<pid>/stat 的第 22 个字段（starttime），用于识别同一 boot 内的 PID 复用。 */
+function processStart(pid) {
+  try {
+    const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
+    const end = stat.lastIndexOf(')');
+    if (end < 0) return '';
+    return String(stat.slice(end + 2).split(/\s+/)[19] || '');
+  } catch {
+    return '';
+  }
+}
+
+/** 同一个数据目录只允许一个进程；崩溃/重启留下的 stale lock 会被接管。 */
 function acquireLock(home) {
   if (activeHomes.has(home)) {
     throw new N0tsError(`这个数据目录已经有实例在跑：${home}`, { code: 'already_running', status: 409 });
@@ -260,18 +281,38 @@ function acquireLock(home) {
   const file = join(home, 'n0ts.lock');
   if (existsSync(file)) {
     let pid = 0;
+    let lockBoot = '';
+    let lockStart = '';
     try {
-      pid = Number(readFileSync(file, 'utf8').trim()) || 0;
+      const parts = readFileSync(file, 'utf8').trim().split(/\s+/);
+      pid = Number(parts[0]) || 0;
+      lockBoot = parts[1] || '';
+      lockStart = parts[2] || '';
     } catch {
       /* 锁文件不可读就当作 stale */
     }
-    if (pid && pid !== process.pid) {
+    const currentBoot = bootId();
+    const rebooted = Boolean(lockBoot && currentBoot && lockBoot !== currentBoot);
+    if (pid && pid !== process.pid && !rebooted) {
       let alive = false;
       try {
         process.kill(pid, 0);
         alive = true;
       } catch (err) {
         alive = err?.code === 'EPERM';
+      }
+      if (alive && lockStart) {
+        const currentStart = processStart(pid);
+        if (currentStart && currentStart !== lockStart) alive = false;
+      }
+      // 老版本锁文件只有 PID：重启后 PID 可能被任意 App 复用，用 cmdline 再确认一次。
+      if (alive && !lockStart) {
+        try {
+          const cmdline = readFileSync(`/proc/${pid}/cmdline`, 'utf8');
+          if (cmdline && !/libnode|n0ts|node/i.test(cmdline)) alive = false;
+        } catch {
+          /* 非 Linux 或无权读取，保持保守 */
+        }
       }
       if (alive) {
         throw new N0tsError(`这个数据目录已经有实例在跑（PID ${pid}）：${home}`, {
@@ -281,7 +322,7 @@ function acquireLock(home) {
       }
     }
   }
-  writeFileSync(file, String(process.pid));
+  writeFileSync(file, `${process.pid} ${bootId()} ${processStart(process.pid)}`.trim());
   activeHomes.add(home);
   let released = false;
   return () => {

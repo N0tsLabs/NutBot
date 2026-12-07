@@ -17,12 +17,37 @@
  *   team/<id>            { id, name, role, model, fallback, tools[], instructions, ... }
  *   profile/* fact/* journal/*   长期记忆（见 memory/store.js）
  */
-import { defaultAgentConfig, defaultIdentity, defaultPersona, defaultPolicy, defaultProactive, defaultVoice } from './defaults.js';
+import {
+  defaultAgentConfig,
+  defaultBalanceConfig,
+  defaultBriefs,
+  defaultEventRule,
+  defaultEventRules,
+  defaultIdentity,
+  defaultPersona,
+  defaultPolicy,
+  defaultProactive,
+  defaultVoice,
+} from './defaults.js';
 import { badRequest, notFound } from '../core/errors.js';
 
-const RESERVED = ['harness/', 'config/', 'device/', 'skill/', 'schedule/', 'mcp/', 'team/'];
+const RESERVED = ['harness/', 'config/', 'device/', 'skill/', 'schedule/', 'mcp/', 'team/', 'event/'];
 
 /** 软件内置、不能删除的 MCP。用户可以停用，但不能改命令或移除。 */
+/** 事件规则支持的触发点。新增事件时同步 UI 和文档。 */
+export const EVENT_TYPES = [
+  'task.succeeded',
+  'task.failed',
+  'task.timeout',
+  'task.awaiting_approval',
+  'approval.requested',
+  'schedule.failed',
+  'device.online',
+  'device.offline',
+  'webhook.received',
+  'file.changed',
+];
+
 const BUILTIN_MCP = {
   browse: {
     name: 'browse',
@@ -150,6 +175,88 @@ export class HarnessState {
     next.updatedAt = new Date().toISOString();
     this.set('proactive/config', next);
     return next;
+  }
+
+  /* ------------------------------ 简报与复盘 ------------------------------ */
+
+  briefs() {
+    const stored = this.get('brief/config', {}) || {};
+    const defaults = defaultBriefs();
+    return {
+      ...defaults,
+      ...stored,
+      morning: { ...defaults.morning, ...(stored.morning || {}) },
+      daily: { ...defaults.daily, ...(stored.daily || {}) },
+      weekly: { ...defaults.weekly, ...(stored.weekly || {}) },
+    };
+  }
+
+  updateBriefs(patch = {}) {
+    const next = { ...this.briefs() };
+    if (patch.enabled !== undefined) next.enabled = Boolean(patch.enabled);
+    for (const key of ['morning', 'daily', 'weekly']) {
+      if (!patch[key] || typeof patch[key] !== 'object') continue;
+      next[key] = { ...next[key] };
+      if (patch[key].enabled !== undefined) next[key].enabled = Boolean(patch[key].enabled);
+      if (patch[key].time !== undefined) next[key].time = normalizeClock(patch[key].time, next[key].time);
+      if (patch[key].weekday !== undefined) next[key].weekday = Math.max(0, Math.min(6, Number(patch[key].weekday) || 0));
+    }
+    if (patch.maxItems !== undefined) next.maxItems = Math.max(3, Math.min(40, Number(patch.maxItems) || 12));
+    next.updatedAt = new Date().toISOString();
+    this.set('brief/config', next);
+    return next;
+  }
+
+  /* ------------------------------- 余额 ------------------------------- */
+
+  balanceConfig() {
+    return { ...defaultBalanceConfig(), ...(this.get('config/balance', {}) || {}) };
+  }
+
+  updateBalanceConfig(patch = {}) {
+    const next = { ...this.balanceConfig() };
+    if (patch.enabled !== undefined) next.enabled = Boolean(patch.enabled);
+    if (patch.minBalanceCny !== undefined) {
+      next.minBalanceCny = Math.max(0, Math.min(100000, Number(patch.minBalanceCny) || 0));
+    }
+    if (patch.minBalanceUsd !== undefined) {
+      next.minBalanceUsd = Math.max(0, Math.min(100000, Number(patch.minBalanceUsd) || 0));
+    }
+    if (patch.minQuotaPercent !== undefined) {
+      next.minQuotaPercent = Math.max(1, Math.min(100, Number(patch.minQuotaPercent) || 15));
+    }
+    next.updatedAt = new Date().toISOString();
+    this.set('config/balance', next);
+    return next;
+  }
+
+  /* ------------------------------- 事件 ------------------------------- */
+
+  eventRules() {
+    const rules = this.get('config/events', defaultEventRules());
+    return (Array.isArray(rules) ? rules : [])
+      .map((rule) => normalizeEventRule(rule))
+      .filter((rule) => rule.id && rule.event)
+      .sort((left, right) => left.name.localeCompare(right.name, 'zh-CN'));
+  }
+
+  eventRule(id) {
+    return this.eventRules().find((rule) => rule.id === id) || null;
+  }
+
+  upsertEventRule(rule) {
+    const next = normalizeEventRule({ ...defaultEventRule(), ...(rule || {}) });
+    if (!next.id) next.id = `evt_${Math.random().toString(36).slice(2, 10)}`;
+    if (!next.name) next.name = next.event;
+    this.set('config/events', [...this.eventRules().filter((item) => item.id !== next.id), next]);
+    return next;
+  }
+
+  removeEventRule(id) {
+    const rules = this.eventRules();
+    if (!rules.some((rule) => rule.id === id)) throw notFound(`事件规则不存在：${id}`);
+    this.set('config/events', rules.filter((rule) => rule.id !== id));
+    return true;
   }
 
   /* ------------------------------- 语音 ------------------------------- */
@@ -290,9 +397,15 @@ export class HarnessState {
     const next = {
       ...skill,
       name: skill.name,
-      description: String(skill.description || '').slice(0, 200),
-      body: String(skill.body || ''),
+      description: String(skill.description || '').slice(0, 400),
+      body: String(skill.body || '').slice(0, 200_000),
       executor: skill.executor || 'agent',
+      format: skill.format === 'skill-md' ? 'skill-md' : 'prompt',
+      license: String(skill.license || '').slice(0, 200),
+      allowedTools: Array.isArray(skill.allowedTools)
+        ? skill.allowedTools.map(String).slice(0, 50)
+        : [],
+      metadata: skill.metadata && typeof skill.metadata === 'object' ? skill.metadata : {},
       updatedAt: new Date().toISOString(),
     };
     this.set(`skill/${skill.name}`, next);
@@ -538,6 +651,18 @@ export class HarnessState {
       this.set('proactive/config', defaultProactive());
       changed += 1;
     }
+    if (!this.get('brief/config')) {
+      this.set('brief/config', defaultBriefs());
+      changed += 1;
+    }
+    if (!this.get('config/balance')) {
+      this.set('config/balance', defaultBalanceConfig());
+      changed += 1;
+    }
+    if (!this.get('config/events')) {
+      this.set('config/events', defaultEventRules());
+      changed += 1;
+    }
     if (!this.get('voice/config')) {
       this.set('voice/config', defaultVoice());
       changed += 1;
@@ -587,4 +712,24 @@ function normalizeClock(value, fallback) {
   const minute = Number(match[2]);
   if (hour > 23 || minute > 59) return fallback;
   return `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`;
+}
+
+function normalizeEventRule(value = {}) {
+  const event = EVENT_TYPES.includes(String(value.event)) ? String(value.event) : 'task.failed';
+  const action = ['notify', 'task', 'skill'].includes(String(value.action)) ? String(value.action) : 'notify';
+  const executor = ['agent', 'shell'].includes(String(value.executor)) ? String(value.executor) : 'agent';
+  return {
+    id: String(value.id || '').slice(0, 60),
+    name: String(value.name || event).slice(0, 80),
+    event,
+    enabled: value.enabled !== false,
+    action,
+    prompt: String(value.prompt || '').slice(0, 8000),
+    executor,
+    command: String(value.command || '').slice(0, 4000),
+    skill: String(value.skill || '').slice(0, 64),
+    deviceId: String(value.deviceId || '').slice(0, 64),
+    cooldownMin: Math.max(0, Math.min(24 * 60, Number(value.cooldownMin) || 0)),
+    updatedAt: value.updatedAt || new Date().toISOString(),
+  };
 }

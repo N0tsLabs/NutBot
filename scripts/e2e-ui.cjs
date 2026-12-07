@@ -455,10 +455,23 @@ async function main() {
   check(!mobileOfficeChatState?.overflow, '手机宽度下办公室对话横向溢出', JSON.stringify(mobileOfficeChatState));
 
   // 6. 路由巡检：没有横向溢出，没有控制台错误
-  for (const route of ['assistant', 'connect', 'models', 'memory', 'automation', 'settings', 'console']) {
+  for (const route of ['assistant', 'approvals', 'connect', 'models', 'memory', 'automation', 'settings', 'console']) {
     await evalJs(`location.hash=${JSON.stringify(route)}; true`);
     await sleep(route === 'console' ? 2200 : 900);
   }
+  // 模型搜索：DeepSeek 必须出现在第一屏，而不是被前端按字母重排挤下去。
+  await evalJs(`location.hash='models'; true`);
+  await sleep(900);
+  const modelSearchFirst = await evalJs(`(async () => {
+    const input = document.querySelector('#models-search');
+    if (!input) return '';
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+    setter.call(input, 'deepseek');
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    await new Promise((resolve) => setTimeout(resolve, 900));
+    return document.querySelector('.provider-row')?.textContent?.trim() || '';
+  })()`);
+  check(/DeepSeek/.test(modelSearchFirst), '模型搜索 deepseek 第一屏不是 DeepSeek', modelSearchFirst);
   check(consoleErrors.length === 0, '前端有控制台错误', consoleErrors.slice(0, 3).join(' | '));
 
   const report = {
@@ -486,6 +499,7 @@ async function main() {
       mobileNoOverflow: !mobileAssistantOverflow && !mobileOfficeOverflow,
       mobileManagerFits: mobileManager && Math.abs(mobileManager.modalRight - mobileManager.boxRight) <= 2 && mobileManager.modalWidth <= 390,
       mobileOfficeChat: Boolean(mobileOfficeChatState?.realMode && mobileOfficeChatState?.composer && !mobileOfficeChatState?.overflow),
+      modelSearchRelevance: /DeepSeek/.test(modelSearchFirst),
       consoleClean: consoleErrors.length === 0,
     },
     failures,

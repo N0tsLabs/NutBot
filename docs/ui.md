@@ -33,7 +33,7 @@
 <a class="primary" href="...">打开安装页</a>
 ```
 
-- `.primary`：蓝色实心，唯一主操作；
+- `.primary`：暖橙实心（`--accent`），唯一主操作；
 - 默认：`--surface-2` 上的胶囊按钮；
 - `.ghost`：无边框，次要操作；
 - `.danger`：红色描边；
@@ -55,7 +55,7 @@
 <div class="field"><span>名称</span><input /></div>
 ```
 
-输入框 12px 圆角、`--surface-2` 背景；聚焦时蓝色边框 + 4px 柔光环。
+输入框 12px 圆角、`--surface-2` 背景；聚焦时暖橙边框 + 4px 柔光环。
 复选框使用 `accent-color: var(--accent)`。
 
 ### 状态 / 提示

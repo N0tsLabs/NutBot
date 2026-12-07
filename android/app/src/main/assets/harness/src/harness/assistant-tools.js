@@ -92,17 +92,18 @@ async function resolveDevice(core, name) {
   return { ...partial, local: partial.id === core.deviceId };
 }
 
-async function execOn(core, target, tool, args, approved = false) {
+async function execOn(core, target, tool, args, approved = false, meta = {}) {
+  const context = { approved, ...meta };
   if (target.local) {
     const local = core.deviceTools?.[tool];
     if (!local) throw new N0tsError(`本机没有工具 ${tool}`, { code: 'tool_unknown', status: 400 });
-    return local.run(args, { approved });
+    return local.run(args, context);
   }
   if (!target.online) {
     throw new N0tsError(`设备「${target.name}」现在不在线`, { code: 'device_offline', status: 409 });
   }
   if (typeof core.rpc === 'function' && core.mode !== 'peer') {
-    const data = await core.rpc(target.id, 'POST', '/api/device/exec', { tool, args, approved });
+    const data = await core.rpc(target.id, 'POST', '/api/device/exec', { tool, args, approved, context });
     if (!data?.ok) {
       throw new N0tsError(data?.error?.message || '设备执行失败', { code: 'device_error', status: 502 });
     }
@@ -116,7 +117,7 @@ async function execOn(core, target, tool, args, approved = false) {
       epoch: currentEpoch(core.settings),
       method: 'POST',
       path: '/peer/rpc',
-      body: { method: 'POST', path: '/api/device/exec', body: { tool, args, approved } },
+      body: { method: 'POST', path: '/api/device/exec', body: { tool, args, approved, context } },
       timeoutMs: 30_000,
     });
     if (!data?.ok) {
@@ -497,7 +498,11 @@ export function createAssistantTools({ core, sessionId = 'main', workspace = '' 
       },
       async run(args, context = {}) {
         const target = await resolveDevice(core, args?.device);
-        return execOn(core, target, 'write_file', { path: args?.path, content: args?.content }, Boolean(context.approved));
+        return execOn(core, target, 'write_file', { path: args?.path, content: args?.content }, Boolean(context.approved), {
+          sessionId: context.sessionId || sessionId,
+          runId: context.runId || '',
+          taskId: context.taskId || sessionId,
+        });
       },
     },
 
@@ -526,7 +531,11 @@ export function createAssistantTools({ core, sessionId = 'main', workspace = '' 
           oldString: args?.oldString,
           newString: args?.newString,
           replaceAll: args?.replaceAll === true,
-        }, Boolean(context.approved));
+        }, Boolean(context.approved), {
+          sessionId: context.sessionId || sessionId,
+          runId: context.runId || '',
+          taskId: context.taskId || sessionId,
+        });
       },
     },
 
@@ -1608,7 +1617,7 @@ export function createAssistantTools({ core, sessionId = 'main', workspace = '' 
 
     phone_screenshot: {
       description:
-        '让手机截图。默认发到聊天给用户看；只是自己观察界面时传 share=false，同一轮里画面没变也不会重复发。屏幕灭着时截出来可能是黑的，先请用户点亮手机。',
+        '让手机截图。默认发到聊天：你下一轮能看到这张图，用户也能看到。传 share=false 只保存不发给用户，你也看不到画面；需要自己观察界面时保持默认。同一轮里画面没变不会重复发。屏幕灭着时截出来可能是黑的，先请用户点亮手机。',
       approval: () => !phoneAutoApprove(core),
       parameters: {
         type: 'object',
@@ -1923,6 +1932,9 @@ async function assertPhoneSafe(core, phone) {
   const obstacle = tree?.result?.obstacle || detectObstacle(tree?.result?.nodes || []);
   if (obstacle?.type === 'payment') {
     throw new N0tsError('这是支付/下单界面，必须由你本人确认，我不能代付', { code: 'phone_payment_blocked', status: 403 });
+  }
+  if (obstacle?.type === 'password') {
+    throw new N0tsError('这是密码设置/输入界面，必须由你本人操作，我不能代填或修改密码', { code: 'phone_password_blocked', status: 403 });
   }
   return { pkg, obstacle };
 }

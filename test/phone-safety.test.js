@@ -56,6 +56,15 @@ test('支付界面：拒绝点击，哪怕 App 在白名单里', async () => {
   await assert.rejects(() => tools.phone_tap.run({ x: 100, y: 200 }), /支付/);
 });
 
+test('密码设置/输入界面：拒绝操作', async () => {
+  const core = stubCore({
+    config: { autoApprove: true },
+    nodes: [{ text: '设置密码', clickable: true, bounds: [0, 0, 10, 10] }],
+  });
+  const tools = createAssistantTools({ core, sessionId: 'main' });
+  await assert.rejects(() => tools.phone_tap.run({ x: 100, y: 200 }), /密码/);
+});
+
 test('普通界面照常允许', async () => {
   const core = stubCore({ nodes: [{ text: '搜索', clickable: true, bounds: [0, 0, 10, 10] }] });
   const tools = createAssistantTools({ core, sessionId: 'main' });

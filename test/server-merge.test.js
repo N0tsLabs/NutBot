@@ -23,13 +23,14 @@ test('手机本地数据合并进服务器，并写成 client 配置', { timeout
     logger: silent,
     init: { mode: 'server', password: PASSWORD, name: '服务器' },
   });
-  const phone = await startHarness({
+  let phone = await startHarness({
     home: phoneHome,
     port: 0,
     host: '127.0.0.1',
     logger: silent,
     init: { name: '手机', deviceName: '手机' },
   });
+  const oldKey = phone.core.settings.key;
   t.after(async () => {
     await phone.close();
     await server.close();
@@ -60,4 +61,15 @@ test('手机本地数据合并进服务器，并写成 client 配置', { timeout
   assert.equal(settings.mode, 'client');
   assert.equal(settings.serverUrl, `http://127.0.0.1:${server.port}`);
   assert.ok(settings.serverToken);
+  assert.notEqual(settings.key, oldKey);
+  assert.ok(
+    settings.retiredKeys.some((item) => item.key === oldKey),
+    '旧密钥要留在 retiredKeys，重启后本机旧快照才能解开',
+  );
+
+  // 真机上的坑：合并后直接重启，本地快照是旧钥加密的，如果旧钥丢了会启动失败。
+  await phone.close();
+  phone = await startHarness({ home: phoneHome, port: 0, host: '127.0.0.1', logger: silent });
+  assert.equal(phone.core.settings.mode, 'client');
+  assert.equal(phone.core.settings.serverUrl, `http://127.0.0.1:${server.port}`);
 });

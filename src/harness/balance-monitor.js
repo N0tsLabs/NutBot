@@ -20,13 +20,16 @@ const MIN_ALERT_INTERVAL_MS = 30 * 60 * 1000;
  * 判断单个供应商是否“快没了”。
  * @returns {{level:'warning'|'critical', text:string}|null}
  */
-export function lowBalanceAlert(provider) {
+export function lowBalanceAlert(provider, config = {}) {
   if (!provider || provider.status === 'error' || provider.status === 'unsupported') return null;
+  const minCny = Math.max(0, Number(config.minBalanceCny ?? 10) || 0);
+  const minUsd = Math.max(0, Number(config.minBalanceUsd ?? 3) || 0);
+  const minQuota = Math.max(1, Math.min(100, Number(config.minQuotaPercent ?? 15) || 15));
   if (provider.kind === 'balance') {
     const value = Number(provider.balance);
     if (!Number.isFinite(value)) return null;
     const symbol = provider.currency === 'CNY' ? '¥' : '$';
-    const threshold = provider.currency === 'CNY' ? 5 : 1;
+    const threshold = provider.currency === 'CNY' ? minCny : minUsd;
     if (provider.available === false || value <= 0) {
       return {
         level: 'critical',
@@ -36,7 +39,7 @@ export function lowBalanceAlert(provider) {
     if (value <= threshold) {
       return {
         level: 'warning',
-        text: `${provider.name} 余额只剩 ${symbol}${value.toFixed(2)}，建议尽快充值。`,
+        text: `${provider.name} 余额只剩 ${symbol}${value.toFixed(2)}（提醒下限 ${symbol}${threshold.toFixed(2)}），建议尽快充值。`,
       };
     }
     return null;
@@ -51,12 +54,12 @@ export function lowBalanceAlert(provider) {
       };
     }
     const low = windows
-      .filter((window) => Number(window.remainingPercent) <= 10)
+      .filter((window) => Number(window.remainingPercent) <= minQuota)
       .sort((left, right) => left.remainingPercent - right.remainingPercent)[0];
     if (low) {
       return {
         level: 'warning',
-        text: `${provider.name} 的${low.label}额度只剩 ${low.remainingPercent}%，注意别做到一半被限流。`,
+        text: `${provider.name} 的${low.label}额度只剩 ${low.remainingPercent}%（提醒下限 ${minQuota}%），注意别做到一半被限流。`,
       };
     }
   }
@@ -90,7 +93,8 @@ export class BalanceMonitor {
 
   enabled() {
     if (this.core.mode === 'client') return false;
-    return this.core.state.get('config/balanceNotify', true) !== false;
+    if (this.core.state.get('config/balanceNotify', true) === false) return false;
+    return this.core.state.balanceConfig?.().enabled !== false;
   }
 
   quietNow() {
@@ -139,10 +143,11 @@ export class BalanceMonitor {
     const list = Array.isArray(providers) ? providers : [];
     const state = this.core.state.get('balance/alertState', {}) || {};
     const next = { ...state };
+    const config = this.core.state.balanceConfig?.() || {};
     const alerts = [];
     for (const provider of list) {
       const key = `${provider.id}:${provider.kind}`;
-      const alert = lowBalanceAlert(provider);
+      const alert = lowBalanceAlert(provider, config);
       if (!alert) {
         delete next[key];
         continue;

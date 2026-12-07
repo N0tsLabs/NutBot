@@ -8,8 +8,24 @@
  * Gradle 的 preBuild 已挂这个脚本；构建 APK 前会自动同步。
  */
 import { createHash } from 'node:crypto';
-import { cpSync, existsSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { cpSync, existsSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
+import { transformSync } from 'esbuild';
+
+/** 旧 Android WebView（Chrome 61）不认识 ?. / ?? 等语法，构建 APK 时转译。 */
+const LEGACY_WEB = new Set(['web/app.js', 'web/office.js', 'web/ui-components.js']);
+
+function expected(file, buffer) {
+  if (!LEGACY_WEB.has(file)) return buffer;
+  const result = transformSync(buffer.toString('utf8'), {
+    loader: 'js',
+    target: ['chrome61'],
+    format: 'esm',
+    charset: 'utf8',
+    legalComments: 'none',
+  });
+  return Buffer.from(result.code);
+}
 
 const root = process.cwd();
 const source = join(root, 'src');
@@ -23,7 +39,7 @@ function files(dir, base = dir, out = []) {
     const full = join(dir, name);
     const stat = statSync(full);
     if (stat.isDirectory()) files(full, base, out);
-    else out.push(relative(base, full));
+    else out.push(relative(base, full).replace(/\\/g, '/'));
   }
   return out.sort();
 }
@@ -46,7 +62,10 @@ for (const file of sourceFiles) {
   const from = join(source, file);
   const to = join(target, file);
   if (!existsSync(to)) differences.push({ type: 'missing', file });
-  else if (hash(from) !== hash(to)) differences.push({ type: 'changed', file });
+  else {
+    const want = createHash('sha256').update(expected(file, readFileSync(from))).digest('hex');
+    if (want !== hash(to)) differences.push({ type: 'changed', file });
+  }
 }
 
 if (checkOnly) {
@@ -61,4 +80,10 @@ if (checkOnly) {
 
 rmSync(target, { recursive: true, force: true });
 cpSync(source, target, { recursive: true });
-if (!quiet) console.log(`已同步 ${sourceFiles.length} 个文件 → ${relative(root, target)}`);
+for (const file of sourceFiles) {
+  if (!LEGACY_WEB.has(file)) continue;
+  const from = join(source, file);
+  const to = join(target, file);
+  writeFileSync(to, expected(file, readFileSync(from)), 'utf8');
+}
+if (!quiet) console.log(`已同步 ${sourceFiles.length} 个文件 → ${relative(root, target)}（Web JS 已转译到 Chrome 61）`);

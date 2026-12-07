@@ -114,8 +114,8 @@ export function createDeviceTools({ core }) {
     },
     edit_file: {
       ...local.edit_file,
-      async run(args) {
-        return local.edit_file.run(args);
+      async run(args, context = {}) {
+        return local.edit_file.run(args, context);
       },
     },
     grep: {
@@ -142,7 +142,7 @@ export function createDeviceTools({ core }) {
         required: ['path', 'content'],
         additionalProperties: false,
       },
-      async run(args) {
+      async run(args, context = {}) {
         const path = String(args?.path || '').trim();
         // 参数被截断/模型只给了 raw 时，不能把 cwd 当成文件路径去写。
         if (!path) throw new N0tsError('write_file 需要完整的 path', { code: 'tool_bad_args', status: 400 });
@@ -151,10 +151,20 @@ export function createDeviceTools({ core }) {
         if (Buffer.byteLength(content, 'utf8') > MAX_WRITE_BYTES) {
           throw new N0tsError('文件太大，P1 限制 256KB', { code: 'tool_too_large', status: 400 });
         }
+        const before = await core?.fileHistory?.snapshot?.(target).catch(() => null);
         mkdirSync(dirname(target), { recursive: true });
         writeFileSync(target, content, 'utf8');
-        core?.audit?.append?.({ actor: 'local', action: 'device.write_file', target, detail: { bytes: Buffer.byteLength(content) } });
-        return { path: target, bytes: Buffer.byteLength(content) };
+        const after = await core?.fileHistory?.snapshot?.(target).catch(() => null);
+        const record = core?.fileHistory?.record?.({
+          path: target,
+          before,
+          after,
+          tool: 'write_file',
+          mode: 'write',
+          context,
+        });
+        core?.audit?.append?.({ actor: 'local', action: 'device.write_file', target, detail: { bytes: Buffer.byteLength(content), historyId: record?.id } });
+        return { path: target, bytes: Buffer.byteLength(content), ...(record ? { historyId: record.id } : {}) };
       },
     },
 

@@ -4,8 +4,10 @@ import os
 import shutil
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-SRC = os.path.join(ROOT, "release", "node-runtime", "data", "data", "com.termux", "files", "usr")
-DST = os.path.join(ROOT, "android", "app", "src", "main", "jniLibs", "arm64-v8a")
+SRC = os.environ.get("N0TS_NODE_RUNTIME") or os.path.join(ROOT, "release", "node-runtime")
+SRC = os.path.join(SRC, "data", "data", "com.termux", "files", "usr")
+ABI = os.environ.get("N0TS_ANDROID_ABI") or "arm64-v8a"
+DST = os.path.join(ROOT, "android", "app", "src", "main", "jniLibs", ABI)
 
 RENAMES = {
     "libz.so.1": "libz.so",

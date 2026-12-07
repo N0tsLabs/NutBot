@@ -10,36 +10,54 @@ const silent = createLogger('test', { level: 'silent' });
 
 function stubCore(options = {}) {
   const store = {};
-  const messages = options.messages || [
-    { id: 'm1', role: 'user', text: '早上好', at: new Date(2026, 9, 29, 8, 0).toISOString() },
-    { id: 'm2', role: 'assistant', text: '早上好，今天有什么安排？', at: new Date(2026, 9, 29, 8, 1).toISOString() },
-  ];
   const events = new EventEmitter();
+  const messages = [];
   const core = {
     mode: options.mode || 'server',
     deviceId: options.deviceId || 'dev_1',
     events,
     kick() {},
-    paths: { catalog: join(tmpdir(), `n0ts-pro-catalog-${Date.now()}.json`) },
+    paths: { catalog: join(tmpdir(), `n0ts-brief-catalog-${Date.now()}.json`) },
     logger: silent,
-    chat: { messages: () => messages, active: options.active || null },
-    memory: { prompt: () => '- fact/1: 用户喜欢简洁的回答' },
+    chat: {
+      active: options.active || null,
+      messages: () => messages,
+      append(message) {
+        store[`thread/msg/${message.id}`] = message;
+        return message;
+      },
+    },
+    memory: {
+      prompt: () => '- fact/1: 用户喜欢简洁的回答',
+      list: () => options.facts || [],
+    },
+    sessions: {
+      list: () => ({ tasks: options.sessions || [] }),
+      listApprovals: () => options.approvals || [],
+    },
+    scheduler: { list: () => options.schedules || [] },
+    peers: { peers: () => options.peers || [] },
+    tasks: { stats: () => ({ total: 0, running: 0, queued: 0 }) },
+    channels: { notifyPrimary: () => {} },
     state: {
-      proactive: () => ({
+      briefs: () => ({
         enabled: options.enabled !== false,
-        quietHours: { start: '23:00', end: '08:00' },
-        minIntervalMin: 90,
-        maxPerDay: 4,
+        morning: { enabled: true, time: '08:30' },
+        daily: { enabled: true, time: '21:00' },
+        weekly: { enabled: true, weekday: 0, time: '18:00' },
+        maxItems: 12,
+      }),
+      identity: () => ({ userName: '测试用户', timezone: 'Asia/Shanghai' }),
+      displayName: () => '坚果',
+      personaPrompt: () => '你是测试助手。',
+      models: () => options.models || ({
+        default: { provider: 'fake', model: 'fake-model' },
+        providers: { fake: { apiKey: 'sk-fake', baseURL: 'http://127.0.0.1:1/v1', kind: 'openai', models: [] } },
       }),
       get: (key, fallback) => (key in store ? store[key] : fallback),
       set: (key, value) => {
         store[key] = value;
       },
-      models: () => ({
-        default: { provider: 'fake', model: 'fake-model' },
-        providers: { fake: { apiKey: 'sk-fake', baseURL: 'http://127.0.0.1:1/v1', kind: 'openai', models: [] } },
-      }),
-      personaPrompt: () => '你是测试助手。',
     },
     async cluster() {
       return { ok: true, devices: options.devices || [{ id: 'dev_1', name: '本机', online: true }] };
@@ -50,97 +68,71 @@ function stubCore(options = {}) {
 
 const atNoon = () => new Date(2026, 9, 29, 12, 0);
 
-test('主动交互：空闲时生成一条消息并写入线程', async () => {
-  const { core, store, events } = stubCore();
-  const service = new ProactiveService({ core, now: atNoon, chatFn: async () => ({ text: '记得下午三点开会。' }) });
-  const message = await service.tick({ force: true });
+test('简报：每日复盘没有模型时也能生成确定性摘要', async () => {
+  const { core, store } = stubCore({
+    models: { default: null, providers: {} },
+    sessions: [
+      { id: 'task_1', title: '整理文件', status: 'done', updatedAt: atNoon().toISOString(), workdir: '/tmp/project-a' },
+      { id: 'task_2', title: '写报告', status: 'blocked', updatedAt: atNoon().toISOString() },
+    ],
+    facts: [{ key: 'fact/city', value: { text: '住在杭州' }, updatedAt: atNoon().toISOString() }],
+  });
+  const service = new ProactiveService({ core, now: atNoon, chatFn: async () => ({ text: '' }) });
+  const message = await service.runBrief('daily', { force: true });
   assert.ok(message);
-  assert.equal(message.proactive, true);
-  assert.ok(store['proactive/state'].lastAt);
-  assert.equal(store[`thread/msg/${message.id}`].text, '记得下午三点开会。');
-  let emitted = false;
-  events.on('chat.event', (event) => {
-    if (event.type === 'message') emitted = true;
-  });
-  await service.tick({ force: true });
-  assert.equal(emitted, true);
+  assert.equal(message.briefKind, 'daily');
+  assert.match(message.text, /完成了 1 个任务/);
+  assert.match(message.text, /住在杭州/);
+  assert.equal(store[`thread/msg/${message.id}`].kind, 'brief');
 });
 
-test('主动交互：关闭后不触发', async () => {
+test('简报：关闭后不生成', async () => {
   const { core } = stubCore({ enabled: false });
-  let called = 0;
-  const service = new ProactiveService({ core, now: atNoon, chatFn: async () => { called += 1; return { text: 'hi' }; } });
-  assert.equal(await service.tick(), null);
-  assert.equal(called, 0);
+  const service = new ProactiveService({ core, now: atNoon, chatFn: async () => ({ text: 'hi' }) });
+  assert.equal(await service.runBrief('daily'), null);
+  assert.equal(await service.tick({ force: true }), null);
 });
 
-test('主动交互：静默时段不触发', async () => {
-  const { core } = stubCore();
-  let called = 0;
-  const service = new ProactiveService({
-    core,
-    now: () => new Date(2026, 9, 29, 2, 0),
-    chatFn: async () => { called += 1; return { text: 'hi' }; },
+test('简报：早晨模型返回 SILENCE 时保持安静', async () => {
+  const { core, store } = stubCore({
+    sessions: [{ id: 'task_1', title: '等待处理', status: 'review', updatedAt: atNoon().toISOString() }],
   });
-  assert.equal(await service.tick(), null);
-  assert.equal(called, 0);
-});
-
-test('主动交互：模型回复 SILENCE 时不发消息', async () => {
-  const { core, store } = stubCore();
   const service = new ProactiveService({ core, now: atNoon, chatFn: async () => ({ text: 'SILENCE' }) });
-  assert.equal(await service.tick({ force: true }), null);
+  assert.equal(await service.runBrief('morning', { force: true }), null);
   assert.equal(Object.keys(store).filter((key) => key.startsWith('thread/msg/')).length, 0);
+  assert.equal(store['brief/state/morning'].silent, true);
 });
 
-test('主动交互：模型输出推理过程时不发消息', async () => {
-  const { core, store } = stubCore();
-  const reasoning = 'Nov 17, 2026. Is there a good reason to speak? Let me compute. Output SILENCE.';
-  const service = new ProactiveService({ core, now: atNoon, chatFn: async () => ({ text: reasoning }) });
-  assert.equal(await service.tick({ force: true }), null);
-  assert.equal(Object.keys(store).filter((key) => key.startsWith('thread/msg/')).length, 0);
-});
-
-test('主动交互：JSON 输出正常发消息', async () => {
-  const { core } = stubCore();
+test('简报：早晨 JSON speak=true 生成一条消息', async () => {
+  const { core } = stubCore({
+    sessions: [{ id: 'task_1', title: '今天要交报告', status: 'review', updatedAt: atNoon().toISOString() }],
+  });
   const service = new ProactiveService({
     core,
     now: atNoon,
-    chatFn: async () => ({ text: '{"speak":true,"text":"下午记得喝水"}' }),
+    chatFn: async () => ({ text: '{"speak":true,"text":"今天要交报告，记得留出时间。"}' }),
   });
-  const message = await service.tick({ force: true });
-  assert.equal(message.text, '下午记得喝水');
+  const message = await service.runBrief('morning', { force: true });
+  assert.ok(message);
+  assert.equal(message.text, '今天要交报告，记得留出时间。');
+  assert.equal(message.briefKind, 'morning');
 });
 
-test('主动交互：JSON speak=false 不发消息', async () => {
-  const { core, store } = stubCore();
-  const service = new ProactiveService({ core, now: atNoon, chatFn: async () => ({ text: '{"speak":false}' }) });
-  assert.equal(await service.tick({ force: true }), null);
-  assert.equal(Object.keys(store).filter((key) => key.startsWith('thread/msg/')).length, 0);
-});
-
-test('主动交互：超长文本不发消息', async () => {
-  const { core, store } = stubCore();
-  const service = new ProactiveService({ core, now: atNoon, chatFn: async () => ({ text: '很长'.repeat(80) }) });
-  assert.equal(await service.tick({ force: true }), null);
-  assert.equal(Object.keys(store).filter((key) => key.startsWith('thread/msg/')).length, 0);
-});
-
-test('主动交互：半截 JSON 不会被人话发出去', async () => {
-  const { core, store } = stubCore();
-  const service = new ProactiveService({ core, now: atNoon, chatFn: async () => ({ text: '{"spe' }) });
-  assert.equal(await service.tick({ force: true }), null);
-  assert.equal(Object.keys(store).filter((key) => key.startsWith('thread/msg/')).length, 0);
-});
-
-test('主动交互：集群里只让 id 最小的设备发声', async () => {
+test('简报：集群里只让 id 最小的设备生成', async () => {
   const devices = [
     { id: 'dev_2', name: '电脑B', online: true },
     { id: 'dev_1', name: '电脑A', online: true },
   ];
   const { core } = stubCore({ devices, deviceId: 'dev_2' });
   let called = 0;
-  const service = new ProactiveService({ core, now: atNoon, chatFn: async () => { called += 1; return { text: 'hi' }; } });
-  assert.equal(await service.tick({ force: true }), null);
+  const service = new ProactiveService({ core, now: atNoon, chatFn: async () => { called += 1; return { text: '{"speak":true,"text":"hi"}' }; } });
+  assert.equal(await service.runBrief('daily', { force: true }), null);
   assert.equal(called, 0);
+});
+
+test('简报：同一天不重复生成（非 force）', async () => {
+  const { core, store } = stubCore();
+  store['brief/state/daily'] = { day: '2026-10-29', at: atNoon().toISOString() };
+  const service = new ProactiveService({ core, now: atNoon, chatFn: async () => ({ text: '' }) });
+  assert.equal(await service.runBrief('daily'), null);
 });

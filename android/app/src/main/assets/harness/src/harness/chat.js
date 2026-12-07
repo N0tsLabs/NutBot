@@ -1255,7 +1255,14 @@ export class ChatService {
             }
             // 批准后重新广播一次，界面继续显示「正在做什么」。
             this.emit({ type: 'tool.start', runId, name: call.name, args });
-            result = await abortable(withToolTimeout(call.name, tool.run(args, { approved, signal }), this.toolTimeouts), signal);
+            result = await abortable(withToolTimeout(call.name, tool.run(args, {
+              approved,
+              signal,
+              sessionId: this.sessionId,
+              runId,
+              taskId: this.sessionId,
+              employeeName: this.employee?.name || '',
+            }), this.toolTimeouts), signal);
           } catch (err) {
             ok = false;
             result = { error: err.message };

@@ -37,7 +37,14 @@ import org.json.JSONObject
  */
 class WebShellActivity : AppCompatActivity() {
 
+    companion object {
+        const val WEBVIEW_ID = 1001
+        const val LOADING_ID = 1002
+    }
+
     private lateinit var webView: WebView
+    private var pendingRoute: String? = null
+    private var pendingSession: String = ""
     private lateinit var loading: FrameLayout
     private lateinit var loadingHint: TextView
     private var voiceIO: VoiceIO? = null
@@ -70,12 +77,21 @@ class WebShellActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if ((applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0) {
+            WebView.setWebContentsDebuggingEnabled(true)
+        }
         android.util.Log.i("NutBotWeb", "WebShell onCreate")
+        consumeRoute(intent)
         voiceIO = VoiceIO(this)
         val root = FrameLayout(this)
         webView = WebView(this)
+        webView.id = WEBVIEW_ID
+        webView.contentDescription = "NutBot 网页界面"
         root.addView(webView, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-        loading = FrameLayout(this).apply { setBackgroundColor(0xFF131511.toInt()) }
+        loading = FrameLayout(this).apply {
+            id = LOADING_ID
+            setBackgroundColor(0xFF131511.toInt())
+        }
         val spinner = ProgressBar(this).apply {
             indeterminateTintList = android.content.res.ColorStateList.valueOf(0xFFD9855C.toInt())
         }
@@ -93,7 +109,42 @@ class WebShellActivity : AppCompatActivity() {
         root.addView(loading, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         setContentView(root)
         configureWebView()
+        if (Build.VERSION.SDK_INT >= 33 &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 23)
+        }
         bootLocalHarness()
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        consumeRoute(intent)
+        applyPendingRoute()
+    }
+
+    /** 通知点进来时带上路由：审批收件箱，或某个会话。 */
+    private fun consumeRoute(intent: Intent?) {
+        val route = intent?.getStringExtra("nutbot_route") ?: return
+        pendingRoute = route
+        pendingSession = intent.getStringExtra("nutbot_session") ?: ""
+        intent.removeExtra("nutbot_route")
+        intent.removeExtra("nutbot_session")
+    }
+
+    private fun applyPendingRoute() {
+        val route = pendingRoute ?: return
+        if (!::webView.isInitialized) return
+        pendingRoute = null
+        webView.postDelayed({
+            val script = when (route) {
+                "approvals" -> "window.NutBotOpenApprovals && window.NutBotOpenApprovals()"
+                "session" -> "window.NutBotOpenSession && window.NutBotOpenSession(${JSONObject.quote(pendingSession.ifEmpty { "main" })})"
+                else -> ""
+            }
+            if (script.isNotEmpty()) webView.evaluateJavascript(script, null)
+        }, 1200)
     }
 
     private fun bootLocalHarness() {
@@ -210,6 +261,7 @@ class WebShellActivity : AppCompatActivity() {
 
             override fun onPageFinished(view: WebView, url: String) {
                 loading.visibility = View.GONE
+                applyPendingRoute()
             }
         }
         webView.webChromeClient = object : WebChromeClient() {
@@ -381,6 +433,57 @@ class WebShellActivity : AppCompatActivity() {
 
         @JavascriptInterface
         fun stopVoice() = this@WebShellActivity.stopVoice()
+
+        @JavascriptInterface
+        fun notifyApproval(tool: String, detail: String) {
+            runCatching {
+                android.util.Log.i("NutBotWeb", "notifyApproval $tool")
+                val manager = getSystemService(NOTIFICATION_SERVICE) as android.app.NotificationManager
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    manager.createNotificationChannel(
+                        android.app.NotificationChannel(
+                            "nutbot-approval",
+                            "工具审批",
+                            android.app.NotificationManager.IMPORTANCE_HIGH,
+                        ),
+                    )
+                }
+                val intent = Intent(this@WebShellActivity, WebShellActivity::class.java).apply {
+                    flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                    putExtra("nutbot_route", "approvals")
+                }
+                val pending = android.app.PendingIntent.getActivity(
+                    this@WebShellActivity,
+                    42,
+                    intent,
+                    android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE,
+                )
+                val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    android.app.Notification.Builder(this@WebShellActivity, "nutbot-approval")
+                } else {
+                    android.app.Notification.Builder(this@WebShellActivity)
+                }
+                manager.notify(
+                    42,
+                    builder
+                        .setContentTitle("需要批准：${tool.ifBlank { "工具调用" }}")
+                        .setContentText(detail.take(80))
+                        .setSmallIcon(android.R.drawable.stat_notify_sync)
+                        .setPriority(android.app.Notification.PRIORITY_HIGH)
+                        .setContentIntent(pending)
+                        .setAutoCancel(true)
+                        .build(),
+                )
+                android.util.Log.i("NutBotWeb", "notifyApproval sent")
+            }.onFailure { android.util.Log.e("NutBotWeb", "notifyApproval failed", it) }
+        }
+
+        @JavascriptInterface
+        fun cancelApproval() {
+            runCatching {
+                (getSystemService(NOTIFICATION_SERVICE) as android.app.NotificationManager).cancel(42)
+            }
+        }
 
         @JavascriptInterface
         fun toast(message: String) = this@WebShellActivity.toast(message)

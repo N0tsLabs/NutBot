@@ -29,7 +29,7 @@ import { MAIN_SESSION, archiveSession, deleteSession, readSession, unarchiveSess
 import { getFeishuRegister, publicFeishuSession, startFeishuRegister, waitFeishuReady } from './feishu-register.js';
 import { getQqRegister, publicQqSession, startQqRegister, waitQqReady } from './qq-register.js';
 import { testRecognitionCommand } from './voice/engines.js';
-import { chatCompletion, loadCatalog, maskProvider, mergeProviders, providerKind, testProvider } from './models.js';
+import { chatCompletion, loadCatalog, maskProvider, mergeProviders, providerKind, providerMeta, testProvider } from './models.js';
 import { TEAM_PRESETS, TEAM_TOOL_CATALOG } from './team.js';
 import { collectBalances } from './balance.js';
 import { isOfflineError } from './outbox.js';
@@ -78,6 +78,7 @@ export function createApi(core) {
     ['POST', '/api/server/merge', 'admin', mergeServerHandler],
     ['POST', '/api/server/detach', 'admin', detachServerHandler],
     ['GET', '/api/setup/catalog', 'public', setupCatalog],
+    ['GET', '/api/setup/local', 'public', localModels],
     ['POST', '/api/setup/test', 'public', setupTest],
 
     ['GET', '/api/harness', 'admin', getHarness],
@@ -115,6 +116,8 @@ export function createApi(core) {
     ['GET', '/api/skills', 'admin', listSkills],
     ['PUT', '/api/skills', 'admin', putSkill],
     ['DELETE', '/api/skills', 'admin', deleteSkill],
+    ['POST', '/api/skills/import', 'admin', importSkill],
+    ['GET', '/api/skills/:name/export', 'admin', exportSkill],
 
     ['GET', '/api/schedules', 'admin', listSchedules],
     ['POST', '/api/schedules', 'admin', createSchedule],
@@ -131,7 +134,15 @@ export function createApi(core) {
 
     ['GET', '/api/audit', 'admin', listAudit],
     ['GET', '/api/usage', 'admin', usageStats],
+    ['GET', '/api/briefs', 'admin', getBriefs],
+    ['PUT', '/api/briefs', 'admin', updateBriefs],
+    ['POST', '/api/briefs/run', 'admin', runBriefNow],
+    ['GET', '/api/permissions', 'admin', permissionsSummary],
+    ['GET', '/api/history', 'admin', listFileHistory],
+    ['GET', '/api/history/:id', 'admin', getFileHistory],
+    ['POST', '/api/history/:id/restore', 'admin', restoreFileHistory],
     ['GET', '/api/models', 'admin', listModels],
+    ['GET', '/api/models/local', 'admin', localModels],
     ['GET', '/api/models/requests', 'admin', modelRequests],
     ['GET', '/api/team', 'admin', listTeamApi],
     ['POST', '/api/team', 'admin', createEmployeeApi],
@@ -232,8 +243,11 @@ export function createApi(core) {
     '/api/approvals',
     '/api/audit',
     '/api/usage',
+    '/api/briefs',
+    '/api/permissions',
     '/api/backup',
     '/api/security',
+    '/api/history',
   ];
   const isClientServerPath = (pathname) => {
     // 渠道入站是给外部 webhook 的公开地址，不能要求本机 UI token。
@@ -391,6 +405,34 @@ async function initHarness({ core, body }) {
 }
 
 /** 首次引导：还没初始化时也能查目录、测 Key。 */
+/** 探测本机 Ollama / LM Studio，让用户不填云 Key 也能先跑起来。 */
+async function localModels() {
+  const probe = async (url, kind) => {
+    try {
+      const response = await fetch(url, { signal: AbortSignal.timeout(1200) });
+      if (!response.ok) return { available: false, kind, models: [] };
+      const data = await response.json();
+      const models = kind === 'ollama'
+        ? (data.models || []).map((item) => ({ id: item.name, name: item.name }))
+        : (data.data || []).map((item) => ({ id: item.id, name: item.id }));
+      return { available: true, kind, models: models.slice(0, 80) };
+    } catch {
+      return { available: false, kind, models: [] };
+    }
+  };
+  const [ollama, lmstudio] = await Promise.all([
+    probe('http://127.0.0.1:11434/api/tags', 'ollama'),
+    probe('http://127.0.0.1:1234/v1/models', 'lmstudio'),
+  ]);
+  return {
+    ok: true,
+    providers: [
+      { ...ollama, id: 'local_ollama', name: 'Ollama', baseURL: 'http://127.0.0.1:11434/v1', kind: 'openai', costHint: '本地' },
+      { ...lmstudio, id: 'local_lmstudio', name: 'LM Studio', baseURL: 'http://127.0.0.1:1234/v1', kind: 'openai', costHint: '本地' },
+    ].filter((item) => item.available || item.models.length),
+  };
+}
+
 async function setupCatalog({ core, url }) {
   if (core.initialized) throw badRequest('已经初始化，请在「模型」页配置');
   const { catalog } = await catalogFor(core);
@@ -406,6 +448,7 @@ async function setupCatalog({ core, url }) {
         api: provider.api || '',
         kind: providerKind(provider),
         models: (provider.models || []).slice(0, 300),
+        ...providerMeta(provider),
       },
     };
   }
@@ -431,6 +474,7 @@ async function setupCatalog({ core, url }) {
       name: provider.name,
       kind: providerKind(provider),
       modelCount: (provider.models || []).length,
+      ...providerMeta(provider),
     })),
   };
 }
@@ -614,6 +658,9 @@ function sharedConfig(core) {
     agent: core.state.agentConfig(),
     identity: core.state.identity(),
     proactive: core.state.proactive(),
+    briefs: core.state.briefs(),
+    balance: core.state.balanceConfig(),
+    eventRules: core.state.eventRules(),
     autoApprove: core.state.get('config/autoApprove', false) === true,
     balanceNotify: core.state.get('config/balanceNotify', true) !== false,
   };
@@ -675,6 +722,23 @@ function applySharedConfig(core, body) {
   if (body?.proactive && typeof body.proactive === 'object') {
     core.state.updateProactive(body.proactive);
   }
+  if (body?.briefs && typeof body.briefs === 'object') {
+    core.state.updateBriefs(body.briefs);
+    core.syncBriefSchedules?.();
+  }
+  if (body?.balance && typeof body.balance === 'object') {
+    core.state.updateBalanceConfig(body.balance);
+  }
+  if (body?.eventRules !== undefined) {
+    if (!Array.isArray(body.eventRules)) throw badRequest('eventRules 必须是数组');
+    const current = new Map(core.state.eventRules().map((rule) => [rule.id, rule]));
+    for (const [id, rule] of current) {
+      if (!body.eventRules.some((item) => item?.id === id)) core.state.removeEventRule(id);
+    }
+    for (const rule of body.eventRules.slice(0, 100)) {
+      core.state.upsertEventRule(rule);
+    }
+  }
 }
 
 async function updateConfig({ core, body }) {
@@ -699,7 +763,7 @@ async function updateConfig({ core, body }) {
   // 客户端：人格、策略、工作区、主动聊天这些共享配置写到服务器；主题留在本机。
   if (core.mode === 'client') {
     const shared = {};
-    for (const key of ['policy', 'agent', 'workspace', 'autoApprove', 'proactive', 'balanceNotify']) {
+    for (const key of ['policy', 'agent', 'workspace', 'autoApprove', 'proactive', 'balanceNotify', 'briefs', 'balance', 'eventRules']) {
       if (input[key] !== undefined) shared[key] = input[key];
     }
     const remote = Object.keys(shared).length
@@ -1164,6 +1228,100 @@ function deleteSkill({ core, url }) {
   return { ok: true };
 }
 
+/** 兼容 Agent Skills / SKILL.md：YAML frontmatter + Markdown 正文。 */
+export function splitSkillMarkdown(content) {
+  const raw = String(content || '').replace(/\r\n/g, '\n');
+  if (!raw.startsWith('---\n')) {
+    return { meta: {}, body: raw.trim(), hasFrontmatter: false };
+  }
+  const end = raw.indexOf('\n---', 4);
+  if (end < 0) return { meta: {}, body: raw.trim(), hasFrontmatter: false };
+  const head = raw.slice(4, end).split('\n');
+  const meta = {};
+  let currentKey = '';
+  for (const line of head) {
+    if (!line.trim() || line.trim().startsWith('#')) continue;
+    const match = /^([A-Za-z0-9_.-]+)\s*:\s*(.*)$/.exec(line);
+    if (match) {
+      currentKey = match[1];
+      let value = match[2].trim();
+      if ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'"))) {
+        value = value.slice(1, -1);
+      }
+      if (value.startsWith('[') || value.startsWith('{')) {
+        try {
+          meta[currentKey] = JSON.parse(value.replace(/'/g, '"'));
+        } catch {
+          meta[currentKey] = value;
+        }
+      } else {
+        meta[currentKey] = value;
+      }
+    } else if (currentKey && /^\s+/.test(line)) {
+      // 缩进子项：保留成数组/字符串，足够覆盖 metadata 里的简单字段。
+      const item = line.trim().replace(/^-\s*/, '');
+      if (Array.isArray(meta[currentKey])) meta[currentKey].push(item);
+      else if (meta[currentKey]) meta[currentKey] = `${meta[currentKey]}\n${item}`;
+      else meta[currentKey] = item;
+    }
+  }
+  return { meta, body: raw.slice(end + 4).trim(), hasFrontmatter: true };
+}
+
+function normalizeSkillName(value, fallback = '') {
+  const source = String(value || fallback || '').trim().toLowerCase();
+  const name = source.replace(/\s+/g, '-').replace(/[^a-z0-9._-]/g, '').replace(/^-+|-+$/g, '').slice(0, 64);
+  if (!name) throw badRequest('技能需要 name，且只能包含字母、数字、. _ -');
+  return name;
+}
+
+function importSkill({ core, body }) {
+  assertInitialized(core);
+  const content = String(body?.content || '').slice(0, 200_000);
+  if (!content.trim()) throw badRequest('SKILL.md 内容不能为空');
+  const { meta, body: markdown } = splitSkillMarkdown(content);
+  const name = normalizeSkillName(body?.name || meta.name || meta.slug, 'imported-skill');
+  const description = String(meta.description || body?.description || '').slice(0, 400);
+  const allowedTools = Array.isArray(meta['allowed-tools'])
+    ? meta['allowed-tools']
+    : (typeof meta['allowed-tools'] === 'string'
+      ? meta['allowed-tools'].split(',').map((item) => item.trim()).filter(Boolean)
+      : []);
+  const skill = core.state.upsertSkill({
+    name,
+    description,
+    body: markdown,
+    executor: 'agent',
+    format: 'skill-md',
+    license: meta.license || '',
+    allowedTools,
+    metadata: meta.metadata && typeof meta.metadata === 'object' ? meta.metadata : {},
+    importedAt: new Date().toISOString(),
+  });
+  core.audit.append({ actor: 'local', action: 'skill.import', target: name });
+  core.kick();
+  return { ok: true, skill, parsed: { name, description, allowedTools, hasFrontmatter: Boolean(meta.name) } };
+}
+
+function exportSkill({ core, params }) {
+  assertInitialized(core);
+  const skill = core.state.skill(params.name);
+  if (!skill) throw notFound(`技能不存在：${params.name}`);
+  const quote = (value) => JSON.stringify(String(value || ''));
+  const lines = ['---', `name: ${quote(skill.name)}`];
+  if (skill.description) lines.push(`description: ${quote(skill.description)}`);
+  if (skill.license) lines.push(`license: ${quote(skill.license)}`);
+  if (Array.isArray(skill.allowedTools) && skill.allowedTools.length) {
+    lines.push(`allowed-tools: ${JSON.stringify(skill.allowedTools)}`);
+  }
+  if (skill.metadata && Object.keys(skill.metadata).length) {
+    lines.push(`metadata: ${JSON.stringify(skill.metadata)}`);
+  }
+  lines.push('---', '', String(skill.body || ''));
+  const content = `${lines.join('\n').replace(/\n{3,}$/g, '\n')}\n`;
+  return { ok: true, name: skill.name, content };
+}
+
 /* ------------------------------- 定时 ------------------------------- */
 
 function listSchedules({ core }) {
@@ -1437,6 +1595,21 @@ async function phonePanel({ core, body }) {
   core.phone.touch(phone);
   const action = String(body?.action || 'overview');
 
+  // 客户端模式的手机通知也必须看服务器上的审批/消息，否则本机内核什么都看不到。
+  if (core.mode === 'client') {
+    if (action === 'approvals') return proxyChat(core, 'GET', '/api/approvals');
+    if (action === 'messages') {
+      const sid = String(body?.sid || 'main');
+      const limit = Math.min(Math.max(Number(body?.limit) || 60, 1), 200);
+      return proxyChat(core, 'GET', `/api/chat/messages?sid=${encodeURIComponent(sid)}&limit=${limit}`);
+    }
+    if (action === 'send') {
+      const text = String(body?.text || '').trim();
+      if (!text) throw badRequest('消息不能为空');
+      return proxyChat(core, 'POST', '/api/chat/messages', { text, sid: String(body?.sid || 'main') });
+    }
+  }
+
   if (action === 'overview') {
     const models = core.state.models();
     const cluster = await core.cluster();
@@ -1618,6 +1791,11 @@ async function phonePanel({ core, body }) {
   if (action === 'approve') {
     const approved = Boolean(body?.approved);
     const scope = body?.scope === 'session' ? 'session' : 'once';
+    if (core.mode === 'client') {
+      const result = await proxyChat(core, 'POST', '/api/chat/approve', { id: body?.id, approve: approved, scope });
+      core.audit.append({ actor: 'phone', action: 'phone.approve', target: String(body?.id), ok: approved });
+      return { ok: true, approved, scope, sessionId: result?.sessionId || 'main' };
+    }
     const sid = core.sessions?.approve?.(body?.id, approved, scope) || '';
     if (!sid) core.chat.approve(body?.id, approved, scope);
     core.audit.append({ actor: 'phone', action: 'phone.approve', target: String(body?.id), ok: approved });
@@ -2141,7 +2319,10 @@ async function deviceExec({ core, body }) {
   const tool = String(body?.tool || '');
   const handler = core.deviceTools?.[tool];
   if (!handler) throw badRequest(`未知的设备工具：${tool || '(空)'}`);
-  const result = await handler.run(body?.args || {}, { approved: Boolean(body?.approved) });
+  const result = await handler.run(body?.args || {}, {
+    approved: Boolean(body?.approved),
+    ...(body?.context && typeof body.context === 'object' ? body.context : {}),
+  });
   return { ok: true, result };
 }
 
@@ -2197,6 +2378,16 @@ async function voiceTest({ core, body }) {
 
 const POPULAR_PROVIDERS = [
   'deepseek',
+  'moonshotai',
+  'moonshotai-cn',
+  'zhipuai',
+  'minimax',
+  'minimax-cn',
+  'alibaba',
+  'siliconflow',
+  'siliconflow-cn',
+  'volcengine',
+  'stepfun',
   'openai',
   'anthropic',
   'google',
@@ -2204,10 +2395,6 @@ const POPULAR_PROVIDERS = [
   'groq',
   'mistral',
   'xai',
-  'moonshotai',
-  'zhipuai',
-  'alibaba',
-  'siliconflow',
   'ollama',
 ];
 
@@ -2227,6 +2414,11 @@ function providerSummary(provider, config) {
     keyHint: conf.apiKey ? `••••${String(conf.apiKey).slice(-4)}` : '',
     modelCount: (provider.models || []).length,
     configured: Boolean(conf.apiKey),
+    recommended: provider.recommended === true,
+    recommendedRank: Number(provider.recommendedRank) || 100,
+    costHint: provider.costHint || '',
+    keyUrl: provider.keyUrl || provider.doc || '',
+    pricingUrl: provider.pricingUrl || provider.doc || '',
   };
 }
 
@@ -2358,8 +2550,14 @@ async function listModels({ core }) {  assertInitialized(core);
   const config = core.state.models();
   const merged = mergeProviders(catalog, config);
   const providers = merged.map((provider) => providerSummary(provider, config));
-  const rank = (provider) => (provider.configured ? 0 : POPULAR_PROVIDERS.includes(provider.id) ? 1 : 2);
-  providers.sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name));
+  const popularRank = (id) => {
+    const index = POPULAR_PROVIDERS.indexOf(id);
+    return index < 0 ? 999 : index;
+  };
+  const rank = (provider) => (provider.configured ? -1 : popularRank(provider.id));
+  providers.sort((a, b) => rank(a) - rank(b)
+    || (Number(a.recommendedRank) || 100) - (Number(b.recommendedRank) || 100)
+    || a.name.localeCompare(b.name));
   const defaultProvider = config.default?.provider ? providers.find((item) => item.id === config.default.provider) : null;
   return {
     ok: true,
@@ -2407,6 +2605,7 @@ async function modelCatalog({ core, url }) {
       scored.push({ provider, rank: nameHit >= 0 ? nameHit : 3 });
     }
     scored.sort((left, right) => left.rank - right.rank
+      || (Number(left.provider.recommendedRank) || 100) - (Number(right.provider.recommendedRank) || 100)
       || String(left.provider.name || '').localeCompare(String(right.provider.name || '')));
     providers = scored.map((item) => item.provider);
   } else {
@@ -2431,6 +2630,7 @@ async function modelCatalog({ core, url }) {
     source,
     updatedAt: catalog.updatedAt,
     total: providers.length,
+    returned: Math.min(providers.length, limit),
     providers: providers.slice(0, limit).map((provider) => {
       const conf = config.providers[provider.id] || {};
       const models = (provider.models || [])
@@ -2791,37 +2991,160 @@ function listAudit({ core, url }) {
 /** 本机累计用量：按已保存消息里的 usage 汇总，不包含供应商后台的隐藏成本。 */
 function usageStats({ core }) {
   assertInitialized(core);
+  // 办公室和设置页会频繁刷新；5 秒内复用同一份统计，避免反复扫全量消息。
+  if (core._usageCache && Date.now() - core._usageCache.at < 5000) return core._usageCache.value;
   const entries = core.memory?.list?.({ prefix: 'thread/msg/', limit: 100_000 }) || [];
+  const sessions = new Map();
+  for (const key of core.state.keys('session/')) {
+    const session = core.state.get(key, null);
+    if (session?.id) sessions.set(session.id, session);
+  }
   let input = 0;
   let output = 0;
   let messages = 0;
   const models = new Map();
+  const byEmployee = new Map();
+  const byProject = new Map();
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+  let todayInput = 0;
+  let todayOutput = 0;
+  const add = (map, key, value) => {
+    const current = map.get(key) || { input: 0, output: 0, messages: 0 };
+    current.input += value.input;
+    current.output += value.output;
+    current.messages += value.messages;
+    map.set(key, current);
+  };
   for (const entry of entries) {
     const message = entry?.value;
     const usage = message?.usage;
     if (!usage) continue;
     const inTokens = Number(usage.input ?? usage.prompt_tokens ?? 0) || 0;
     const outTokens = Number(usage.output ?? usage.completion_tokens ?? 0) || 0;
+    const value = { input: inTokens, output: outTokens, messages: 1 };
     input += inTokens;
     output += outTokens;
     messages += 1;
+    if (Date.parse(message.at || entry.updatedAt || 0) >= today.getTime()) {
+      todayInput += inTokens;
+      todayOutput += outTokens;
+    }
     const model = String(message.model || 'unknown');
-    const current = models.get(model) || { input: 0, output: 0, messages: 0 };
-    current.input += inTokens;
-    current.output += outTokens;
-    current.messages += 1;
-    models.set(model, current);
+    add(models, model, value);
+    const session = sessions.get(String(message.sessionId || 'main'));
+    const employee = session?.employeeName || (message.sessionId && message.sessionId !== 'main' ? '未分配员工' : '主助理');
+    add(byEmployee, employee, value);
+    const project = session?.workdir
+      ? basename(String(session.workdir).replace(/[\\/]+$/, '')) || '未命名项目'
+      : (session?.kind === 'task' ? '未指定项目' : '主对话');
+    add(byProject, project, value);
   }
-  return {
+  const rows = (map) => [...map.entries()]
+    .map(([name, value]) => ({ name, ...value, total: value.input + value.output }))
+    .sort((left, right) => right.total - left.total)
+    .slice(0, 20);
+  const value = {
     ok: true,
     input,
     output,
     messages,
-    models: [...models.entries()]
-      .map(([model, value]) => ({ model, ...value }))
-      .sort((left, right) => (right.input + right.output) - (left.input + left.output))
-      .slice(0, 10),
+    today: { input: todayInput, output: todayOutput },
+    models: rows(models).map((item) => ({ ...item, model: item.name })),
+    byEmployee: rows(byEmployee),
+    byProject: rows(byProject),
   };
+  core._usageCache = { at: Date.now(), value };
+  return value;
+}
+
+function getBriefs({ core }) {
+  assertInitialized(core);
+  return {
+    ok: true,
+    briefs: core.state.briefs(),
+    schedules: (core.scheduler?.list?.() || []).filter((schedule) => schedule.executor === 'proactive'),
+  };
+}
+
+function updateBriefs({ core, body }) {
+  assertInitialized(core);
+  const briefs = core.state.updateBriefs(body || {});
+  core.syncBriefSchedules?.();
+  core.kick?.();
+  return { ok: true, briefs, schedules: (core.scheduler?.list?.() || []).filter((schedule) => schedule.executor === 'proactive') };
+}
+
+async function runBriefNow({ core, body }) {
+  assertInitialized(core);
+  const kind = ['morning', 'daily', 'weekly'].includes(String(body?.kind)) ? String(body.kind) : 'daily';
+  const message = await core.proactive?.runBrief(kind, { force: true });
+  return { ok: true, kind, message };
+}
+
+function permissionsSummary({ core }) {
+  assertInitialized(core);
+  const policy = core.state.policy();
+  const devices = (core.peers?.peers?.() || []).map((device) => ({
+    id: device.id,
+    name: device.name,
+    platform: device.platform || '',
+    online: device.online !== false,
+    self: device.id === core.deviceId,
+    role: device.role || 'device',
+    capabilities: {
+      files: true,
+      shell: !['android'].includes(String(device.platform || '').toLowerCase()),
+      browser: !['android'].includes(String(device.platform || '').toLowerCase()),
+      phone: String(device.platform || '').toLowerCase() === 'android',
+    },
+  }));
+  const approvals = core.sessions?.listApprovals?.() || core.chat?.listApprovals?.() || [];
+  return {
+    ok: true,
+    mode: core.mode,
+    workspace: core.state.get('config/workspace', '') || core.paths?.home || '',
+    autoApprove: core.state.get('config/autoApprove', false) === true,
+    policy,
+    devices,
+    approvals: {
+      count: approvals.length,
+      items: approvals.slice(0, 20),
+    },
+    summary: {
+      workspaceWrites: '自动执行',
+      outsideWorkspace: policy.onMiss === 'deny' ? '拒绝' : '需要批准',
+      crossDevice: '需要批准',
+      phoneWrites: '需要批准',
+      configChanges: '需要批准',
+      fullAccess: core.state.get('config/autoApprove', false) === true,
+    },
+  };
+}
+
+function listFileHistory({ core, url }) {
+  assertInitialized(core);
+  const path = String(url.searchParams.get('path') || '').trim();
+  return {
+    ok: true,
+    items: core.fileHistory?.list({
+      path,
+      taskId: String(url.searchParams.get('taskId') || ''),
+      sessionId: String(url.searchParams.get('sessionId') || ''),
+      limit: Number(url.searchParams.get('limit')) || 50,
+    }) || [],
+  };
+}
+
+async function getFileHistory({ core, params }) {
+  assertInitialized(core);
+  return { ok: true, ...(await core.fileHistory.diff(params.id)) };
+}
+
+async function restoreFileHistory({ core, params, body }) {
+  assertInitialized(core);
+  const record = await core.fileHistory.restore(params.id, { force: body?.force === true });
+  return { ok: true, record };
 }
 
 /**

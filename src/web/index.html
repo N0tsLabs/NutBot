@@ -14,7 +14,7 @@
     <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-title" content="坚果助手" />
-    <link rel="stylesheet" href="/style.css?v=27" />
+    <link rel="stylesheet" href="/style.css?v=28" />
     <link rel="stylesheet" href="/ui-components.css?v=7" />
   </head>
   <body>
@@ -57,6 +57,10 @@
           <button data-route="assistant" title="对话">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5h16v11H9l-5 4V5z"/></svg>
             <span class="nav-label">对话</span>
+          </button>
+          <button data-route="approvals" title="审批">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 4h12v16l-6-4-6 4V4z"/><path d="M9 9h6M9 12h6"/></svg>
+            <span class="nav-label">审批</span><span class="nav-badge hidden" id="nav-badge-approvals"></span>
           </button>
           <button data-route="automation" title="自动化">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M12 7v5l3 2"/></svg>
@@ -137,7 +141,8 @@
 
     <div id="toast" class="toast"></div>
 
+    <script src="/polyfills.js?v=1"></script>
     <script src="/ui-components.js?v=6"></script>
-    <script type="module" src="/app.js?v=28"></script>
+    <script type="module" src="/app.js?v=32"></script>
   </body>
 </html>
