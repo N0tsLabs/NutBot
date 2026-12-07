@@ -618,14 +618,15 @@ export function createAssistantTools({ core, sessionId = 'main', workspace = '' 
       description:
         '操作浏览器。mode=builtin 用目标设备的内置浏览器（桌面版，会弹实时小窗）；'
         + 'mode=real 用 OpenCode Browse 操作真实浏览器（复用登录态）；mode=auto 默认优先内置。'
-        + '动作为 navigate/snapshot/click/fill/screenshot/status/close/back/forward/reload。',
-      approval: (args = {}) => !['snapshot', 'screenshot', 'status'].includes(String(args.action || '').toLowerCase()),
+        + '动作为 navigate/snapshot/click/fill/inspect/screenshot/status/close/back/forward/reload。'
+        + 'inspect 传 selector，返回元素的 HTML、关键 CSS、尺寸和裁剪截图，适合前端/设计任务。',
+      approval: (args = {}) => !['snapshot', 'screenshot', 'inspect', 'status'].includes(String(args.action || '').toLowerCase()),
       parameters: {
         type: 'object',
         properties: {
           mode: { type: 'string', enum: ['auto', 'real', 'builtin'], description: '默认 auto' },
           device: deviceParam,
-          action: { type: 'string', enum: ['navigate', 'snapshot', 'click', 'fill', 'screenshot', 'status', 'close', 'back', 'forward', 'reload'] },
+          action: { type: 'string', enum: ['navigate', 'snapshot', 'click', 'fill', 'inspect', 'screenshot', 'status', 'close', 'back', 'forward', 'reload'] },
           url: { type: 'string', description: 'navigate 的网址' },
           ref: { type: 'string', description: 'snapshot 返回的元素 ref，例如 e1' },
           selector: { type: 'string', description: 'CSS 选择器（没有 ref 时用）' },
@@ -637,10 +638,16 @@ export function createAssistantTools({ core, sessionId = 'main', workspace = '' 
       async run(args = {}, context = {}) {
         const target = await resolveDevice(core, args?.device);
         const action = String(args?.action || '').toLowerCase();
-        const allowed = ['navigate', 'snapshot', 'click', 'fill', 'screenshot', 'status', 'close', 'back', 'forward', 'reload'];
+        const allowed = ['navigate', 'snapshot', 'click', 'fill', 'inspect', 'screenshot', 'status', 'close', 'back', 'forward', 'reload'];
         if (!allowed.includes(action)) throw new N0tsError(`不支持的浏览器动作：${action}`, { code: 'tool_bad_args', status: 400 });
         let mode = String(args?.mode || 'auto').toLowerCase();
         if (mode === 'auto') mode = target.local && core.builtinBrowser?.available ? 'builtin' : 'real';
+        if (action === 'inspect' && mode !== 'builtin') {
+          if (!target.local || !core.builtinBrowser?.available) {
+            throw new N0tsError('inspect 只支持桌面版内置浏览器', { code: 'builtin_browser_unavailable', status: 503 });
+          }
+          mode = 'builtin';
+        }
         const payload = {
           action,
           url: args?.url,
@@ -649,7 +656,30 @@ export function createAssistantTools({ core, sessionId = 'main', workspace = '' 
           value: args?.value,
         };
         if (mode === 'builtin') {
-          return execOn(core, target, 'builtin_browser', payload, Boolean(context.approved));
+          const result = await execOn(core, target, 'builtin_browser', payload, Boolean(context.approved));
+          if (action === 'inspect' && result?.dataUrl) {
+            // 不要把 base64 塞回模型上下文：落盘并发成图片消息，视觉模型下一轮直接看。
+            const raw = String(result.dataUrl);
+            const base64 = raw.slice(raw.indexOf(',') + 1);
+            const buffer = Buffer.from(base64, 'base64');
+            const dir = core.paths?.uploadsDir;
+            if (buffer.length && dir) {
+              mkdirSync(dir, { recursive: true });
+              const file = join(dir, `design-${Date.now()}.png`);
+              writeFileSync(file, buffer);
+              const shared = await shareImage(core, sessionId, file, '设计元素截图');
+              return {
+                ...result,
+                dataUrl: undefined,
+                bytes: buffer.length,
+                ...(shared
+                  ? { shared: true, note: '元素截图已发到会话，下一轮可以直接看到。' }
+                  : { note: '元素截图已生成，但没有发到会话。' }),
+              };
+            }
+            return { ...result, dataUrl: undefined, note: '元素截图已生成。' };
+          }
+          return result;
         }
         return execOn(core, target, 'browse', {
           action,

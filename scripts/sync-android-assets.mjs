@@ -13,7 +13,7 @@ import { join, relative } from 'node:path';
 import { transformSync } from 'esbuild';
 
 /** 旧 Android WebView（Chrome 61）不认识 ?. / ?? 等语法，构建 APK 时转译。 */
-const LEGACY_WEB = new Set(['web/app.js', 'web/office.js', 'web/ui-components.js']);
+const LEGACY_WEB = new Set(['web/app.js', 'web/office.js', 'web/ui-components.js', 'web/design-context.js']);
 
 function expected(file, buffer) {
   if (!LEGACY_WEB.has(file)) return buffer;

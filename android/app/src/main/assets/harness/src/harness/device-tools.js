@@ -210,11 +210,11 @@ export function createDeviceTools({ core }) {
     },
 
     builtin_browser: {
-      description: '操作本机内置浏览器（桌面版）。动作：navigate/snapshot/click/fill/screenshot/status/close。',
+      description: '操作本机内置浏览器（桌面版）。动作：navigate/snapshot/click/fill/inspect/screenshot/status/close。',
       parameters: {
         type: 'object',
         properties: {
-          action: { type: 'string', enum: ['navigate', 'snapshot', 'click', 'fill', 'screenshot', 'status', 'close', 'back', 'forward', 'reload'] },
+          action: { type: 'string', enum: ['navigate', 'snapshot', 'click', 'fill', 'inspect', 'screenshot', 'status', 'close', 'back', 'forward', 'reload'] },
           url: { type: 'string' },
           ref: { type: 'string', description: 'snapshot 返回的元素 ref，例如 e1' },
           selector: { type: 'string', description: 'CSS 选择器（没有 ref 时用）' },
@@ -231,6 +231,7 @@ export function createDeviceTools({ core }) {
         const action = String(args.action || '').toLowerCase();
         if (action === 'navigate') return bridge.navigate(String(args.url || ''));
         if (action === 'snapshot') return bridge.snapshot();
+        if (action === 'inspect') return bridge.inspect(String(args.selector || args.ref || ''));
         if (action === 'screenshot') return bridge.screenshot();
         if (action === 'status') return bridge.status();
         if (action === 'close') return bridge.close();

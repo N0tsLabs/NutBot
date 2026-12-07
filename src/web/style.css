@@ -1970,6 +1970,7 @@ body.embed-chat .chat-list { padding-top: 12px; }
   font-size: 16px; line-height: 1; cursor: pointer;
 }
 .builtin-browser-head button:hover { background: var(--surface-3); color: var(--text); }
+.builtin-browser-head button.active { background: rgba(41, 151, 255, 0.18); color: #2997ff; }
 #bb-address {
   flex: 1; min-width: 0; height: 26px; padding: 0 8px;
   border: 1px solid var(--line-soft); border-radius: 7px;

@@ -92,7 +92,7 @@ export class HarnessCore {  /**
     this.audit = null;
     this.chat = null;
     this.deviceTools = null;
-    /** @type {{ available?: boolean, navigate?: Function, snapshot?: Function, click?: Function, fill?: Function, screenshot?: Function, status?: Function, close?: Function, back?: Function, forward?: Function, reload?: Function } | null} */
+    /** @type {{ available?: boolean, navigate?: Function, snapshot?: Function, click?: Function, fill?: Function, inspect?: Function, screenshot?: Function, status?: Function, close?: Function, back?: Function, forward?: Function, reload?: Function } | null} */
     this.builtinBrowser = null;
     this.proactive = null;
     this.voice = null;

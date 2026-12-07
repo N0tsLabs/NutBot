@@ -54,6 +54,7 @@ async function main() {
       snapshot: () => browserRequest('snapshot'),
       click: (ref) => browserRequest('click', { ref }),
       fill: (ref, value) => browserRequest('fill', { ref, value }),
+      inspect: (selector) => browserRequest('inspect', { selector }),
       screenshot: () => browserRequest('screenshot'),
       status: () => browserRequest('status'),
       close: () => browserRequest('close'),

@@ -1,4 +1,5 @@
 var _a, _b, _c, _d, _e, _f;
+import { buildDesignContext } from "./design-context.js";
 const STATUS_LABEL = {
   queued: "排队中",
   awaiting_approval: "待批准",
@@ -10019,6 +10020,46 @@ function setupBuiltinBrowser() {
   const address = $("#bb-address");
   const bridge = (_a2 = window.n0tsDesktop) == null ? void 0 : _a2.builtinBrowser;
   const toggle = $("#builtin-browser-toggle");
+  const pickButton = $("#bb-pick");
+  let picking = false;
+  const setPicking = (value) => {
+    picking = Boolean(value);
+    if (!pickButton) return;
+    pickButton.classList.toggle("active", picking);
+    pickButton.textContent = picking ? "停" : "⌖";
+    pickButton.title = picking ? "取消选择元素" : "选择页面元素（设计模式）";
+  };
+  const attachDesignContext = async (payload = {}) => {
+    const element = payload.element;
+    if (!element) return;
+    const block = buildDesignContext(element);
+    if (!block) return toast("没有抓到元素信息", true);
+    navigate("assistant");
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    const input = $("#chat-input");
+    if (!input) return toast("已抓到元素，但当前没有对话输入框", true);
+    input.value = input.value.trim() ? `${input.value.trim()}
+
+${block}` : block;
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    input.focus();
+    const dataUrl = String(payload.dataUrl || "");
+    const comma = dataUrl.indexOf(",");
+    if (comma > 0) {
+      try {
+        const meta = dataUrl.slice(0, comma);
+        const mime = (/^data:([^;]+)/.exec(meta) || [])[1] || "image/png";
+        const binary = atob(dataUrl.slice(comma + 1));
+        const bytes = new Uint8Array(binary.length);
+        for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
+        const file = new File([bytes], `design-${element.tag || "element"}.png`, { type: mime });
+        await addChatImage(file);
+      } catch (err) {
+        toast(`元素截图附加失败：${err.message}`, true);
+      }
+    }
+    toast("已加入设计上下文，补一句你想怎么改就可以发送");
+  };
   const setMeta = (payload = {}) => {
     if (payload.url && document.activeElement !== address) address.value = payload.url;
     panel.dataset.loading = payload.loading ? "1" : "";
@@ -10041,6 +10082,7 @@ function setupBuiltinBrowser() {
   };
   const hide = () => {
     panel.classList.add("hidden");
+    setPicking(false);
     bridge == null ? void 0 : bridge.hide();
   };
   const normalizeUrl = (value) => {
@@ -10051,8 +10093,10 @@ function setupBuiltinBrowser() {
   };
   (_b2 = bridge == null ? void 0 : bridge.onEvent) == null ? void 0 : _b2.call(bridge, (payload = {}) => {
     if (payload.type === "open") show(payload);
-    else if (payload.type === "close") panel.classList.add("hidden");
-    else if (payload.type === "updated" || payload.type === "loading") setMeta(payload);
+    else if (payload.type === "close") {
+      panel.classList.add("hidden");
+      setPicking(false);
+    } else if (payload.type === "updated" || payload.type === "loading") setMeta(payload);
     else if (payload.type === "error") toast(payload.error || "内置浏览器加载失败", true);
   });
   (_c2 = $("#bb-close")) == null ? void 0 : _c2.addEventListener("click", hide);
@@ -10063,6 +10107,31 @@ function setupBuiltinBrowser() {
     if (event.key !== "Enter") return;
     const url = normalizeUrl(address.value);
     if (url) bridge == null ? void 0 : bridge.action("navigate", { url });
+  });
+  pickButton == null ? void 0 : pickButton.addEventListener("click", async () => {
+    if (!bridge) {
+      toast("内置浏览器只在桌面版可用", true);
+      return;
+    }
+    if (picking) {
+      setPicking(false);
+      await bridge.action("pickcancel").catch(() => {
+      });
+      return;
+    }
+    setPicking(true);
+    try {
+      const result = await bridge.action("pick");
+      if (result == null ? void 0 : result.cancelled) {
+        toast("已取消选择元素");
+        return;
+      }
+      await attachDesignContext(result);
+    } catch (err) {
+      toast(err.message || "选择元素失败", true);
+    } finally {
+      setPicking(false);
+    }
   });
   toggle == null ? void 0 : toggle.addEventListener("click", async () => {
     if (!bridge) {

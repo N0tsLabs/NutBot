@@ -10,6 +10,7 @@ const { cpSync, existsSync, mkdirSync, rmSync, writeFileSync } = require('node:f
 const { execFileSync } = require('node:child_process');
 const { dirname, join, resolve } = require('node:path');
 const { createUpdater } = require('./updater.cjs');
+const { runtimeSource: builtinPickRuntime } = require('./builtin-pick.cjs');
 
 const APP_ROOT = join(__dirname, '..', '..');
 const ASSETS = join(APP_ROOT, 'assets');
@@ -128,6 +129,7 @@ let trayWindow = null;
 let builtinView = null;
 let builtinBounds = null;
 let builtinAttached = false;
+let builtinPicking = false;
 let coreProcess = null;
 let coreInfo = null;
 /** @type {any} */
@@ -461,6 +463,60 @@ function builtinStatus() {
   };
 }
 
+/** 取消正在等待用户点选的设计模式；页面脚本会 resolve 成 cancelled。 */
+async function cancelBuiltinPick() {
+  // 没有在点选时不要碰 executeJavaScript：空白 WebContentsView 上它可能永远不返回，
+  // 会把后面的 navigate 一起卡死。
+  if (!builtinPicking) return;
+  const wc = builtinView?.webContents;
+  if (!wc || wc.isDestroyed()) return;
+  try {
+    await Promise.race([
+      wc.executeJavaScript(
+        'window.__n0tsPicker && window.__n0tsPicker.cancel && window.__n0tsPicker.cancel()',
+        true,
+      ),
+      new Promise((resolve) => setTimeout(resolve, 1500)),
+    ]);
+  } catch {
+    /* 页面已经跳走或销毁 */
+  }
+}
+
+/** 按元素 rect 裁剪截图；CDP 比 capturePage 在隐藏/未合成窗口里更稳。 */
+async function builtinClipScreenshot(rect, viewport) {
+  const view = builtinView;
+  if (!view || view.webContents.isDestroyed()) return '';
+  const wc = view.webContents;
+  const vw = Number(viewport?.width) || 0;
+  const vh = Number(viewport?.height) || 0;
+  let x = Math.max(0, Number(rect?.x) || 0);
+  let y = Math.max(0, Number(rect?.y) || 0);
+  let width = Math.max(1, Number(rect?.width) || 1);
+  let height = Math.max(1, Number(rect?.height) || 1);
+  if (vw > 0) {
+    x = Math.min(x, vw - 1);
+    width = Math.min(width, vw - x);
+  }
+  if (vh > 0) {
+    y = Math.min(y, vh - 1);
+    height = Math.min(height, vh - y);
+  }
+  const clip = { x, y, width, height, scale: 1 };
+  try {
+    if (!wc.debugger.isAttached()) wc.debugger.attach('1.3');
+    const shot = await wc.debugger.sendCommand('Page.captureScreenshot', { format: 'png', clip });
+    return String(shot?.data || '');
+  } catch {
+    try {
+      const image = await wc.capturePage({ x, y, width, height });
+      return image.toPNG().toString('base64');
+    } catch {
+      return '';
+    }
+  }
+}
+
 function showBuiltinView(bounds, notify = true) {
   if (!mainWindow) return builtinStatus();
   const view = ensureBuiltinView();
@@ -474,6 +530,7 @@ function showBuiltinView(bounds, notify = true) {
 }
 
 function hideBuiltinView() {
+  void cancelBuiltinPick();
   try {
     builtinView?.setVisible(false);
   } catch {
@@ -484,6 +541,7 @@ function hideBuiltinView() {
 }
 
 function destroyBuiltinView() {
+  void cancelBuiltinPick();
   try {
     builtinView?.setVisible(false);
     if (builtinView && builtinAttached) mainWindow?.contentView.removeChildView(builtinView);
@@ -521,10 +579,15 @@ async function builtinAction(action, args = {}) {
 
   if (act === 'status') return builtinStatus();
   if (act === 'close' || act === 'hide') return hideBuiltinView();
+  if (act === 'pickcancel') {
+    await cancelBuiltinPick();
+    return { ok: true, cancelled: true };
+  }
 
   showBuiltinView(args?.bounds);
 
   if (act === 'navigate') {
+    await cancelBuiltinPick();
     const url = String(args?.url || '').trim();
     if (!/^(https?:|about:blank)/i.test(url)) throw new Error('只支持 http/https 网址');
     await Promise.race([
@@ -533,6 +596,40 @@ async function builtinAction(action, args = {}) {
     ]);
     await new Promise((resolve) => setTimeout(resolve, 250));
     return builtinStatus();
+  }
+  if (act === 'pick') {
+    if (builtinPicking) return { ok: true, picking: true };
+    builtinPicking = true;
+    try {
+      const picked = await wc.executeJavaScript(
+        `(() => { const api = ${builtinPickRuntime}; return api.builtinPickInPage(); })()`,
+        true,
+      );
+      if (!picked || picked.cancelled) return { ok: true, cancelled: true };
+      const data = await builtinClipScreenshot(picked.element?.rect, picked.element?.page?.viewport);
+      return {
+        ok: true,
+        element: picked.element,
+        dataUrl: data ? `data:image/png;base64,${data}` : '',
+      };
+    } finally {
+      builtinPicking = false;
+    }
+  }
+  if (act === 'inspect') {
+    const selector = String(args?.selector || args?.ref || '').trim();
+    if (!selector) throw new Error('inspect 需要 selector');
+    const described = await wc.executeJavaScript(
+      `(() => { const api = ${builtinPickRuntime}; return api.builtinDescribeInPage(${JSON.stringify(selector)}); })()`,
+      true,
+    );
+    if (!described?.ok) throw new Error(described?.error || '找不到元素');
+    const data = await builtinClipScreenshot(described.element?.rect, described.element?.page?.viewport);
+    return {
+      ok: true,
+      element: described.element,
+      dataUrl: data ? `data:image/png;base64,${data}` : '',
+    };
   }
   if (act === 'snapshot') {
     return await wc.executeJavaScript(BUILTIN_SNAPSHOT_SCRIPT, true);
