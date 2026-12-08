@@ -503,6 +503,10 @@ td.mono { font-family: var(--mono); font-size: 12px; }
 
 .roundtable-config-grid { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(220px, 0.8fr); gap: 16px; margin-top: 14px; }
 .roundtable-config-grid > label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
+.roundtable-models-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.roundtable-model-search { width: 100%; margin-top: 3px; }
+.roundtable-model-match { margin: 1px 0 2px; }
+.roundtable-model-empty { padding: 18px 10px; text-align: center; color: var(--text-faint); }
 .roundtable-config-models {
   margin-top: 4px; max-height: 240px; overflow: auto;
   border: 1px solid var(--line-soft); border-radius: 10px; background: var(--surface-2);

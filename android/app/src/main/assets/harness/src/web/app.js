@@ -8217,19 +8217,23 @@ function roundtableView() {
     state.roundtableDraft = { ...cfg, models: Array.isArray(cfg.models) ? cfg.models.map((item) => ({ ...item })) : [] };
   }
   const draft = state.roundtableDraft;
-  const selected = new Set(draft.models.map((item) => `${item.provider}/${item.model}`));
-  const modelOptions = models.slice().sort((left, right) => {
-    const leftSelected = selected.has(`${left.provider}/${left.model}`) ? 1 : 0;
-    const rightSelected = selected.has(`${right.provider}/${right.model}`) ? 1 : 0;
-    return rightSelected - leftSelected || String(left.label || left.model).localeCompare(String(right.label || right.model), "zh-CN");
-  });
+  const selectedKeys = () => new Set(draft.models.map((item) => `${item.provider}/${item.model}`));
   const selectedLabel = () => `参与模型（已选 ${draft.models.length}）`;
   const countNode = h("span", { class: "muted small" }, selectedLabel());
-  const toggleModel = (model, checked) => {
+  const matchNode = h("span", { class: "muted small" }, models.length ? `${models.length} 个可用模型` : "没有可用模型");
+  const modelSearch = h("input", {
+    type: "search",
+    class: "roundtable-model-search",
+    placeholder: "搜索模型名称或供应商",
+    autocomplete: "off"
+  });
+  const modelList = h("div", { class: "roundtable-config-models" });
+  const toggleModel = (model, checked, input) => {
     const key = `${model.provider}/${model.model}`;
     let next = draft.models.filter((item) => `${item.provider}/${item.model}` !== key);
     if (checked) {
       if (next.length >= 6) {
+        if (input) input.checked = false;
         toast("最多选 6 个参与模型", true);
         return;
       }
@@ -8238,6 +8242,37 @@ function roundtableView() {
     draft.models = next;
     countNode.textContent = selectedLabel();
   };
+  const renderModels = () => {
+    if (!models.length) {
+      matchNode.textContent = "没有可用模型";
+      modelList.replaceChildren(h("div", { class: "muted small roundtable-model-empty" }, "还没有配置 API Key 的模型。先到「模型」页配置供应商。"));
+      return;
+    }
+    const query = String(modelSearch.value || "").trim().toLowerCase();
+    const picked = selectedKeys();
+    const visible = models.filter((model) => !query || String(model.label || model.model || "").toLowerCase().includes(query) || String(model.model || "").toLowerCase().includes(query) || String(model.providerName || model.provider || "").toLowerCase().includes(query)).sort((left, right) => {
+      const leftSelected = picked.has(`${left.provider}/${left.model}`) ? 1 : 0;
+      const rightSelected = picked.has(`${right.provider}/${right.model}`) ? 1 : 0;
+      return rightSelected - leftSelected || String(left.label || left.model).localeCompare(String(right.label || right.model), "zh-CN");
+    });
+    matchNode.textContent = query ? `匹配 ${visible.length} / ${models.length}` : `${models.length} 个可用模型`;
+    modelList.replaceChildren(...visible.length ? visible.map((model) => {
+      const key = `${model.provider}/${model.model}`;
+      return h(
+        "label",
+        { class: "roundtable-model-row", title: key },
+        h("input", {
+          type: "checkbox",
+          checked: picked.has(key),
+          onchange: (event) => toggleModel(model, event.target.checked, event.target)
+        }),
+        h("span", { class: "roundtable-model-name" }, model.label || model.model),
+        h("span", { class: "roundtable-model-provider" }, model.providerName || model.provider)
+      );
+    }) : [h("div", { class: "muted small roundtable-model-empty" }, query ? "没有匹配的模型" : "没有可用模型")]);
+  };
+  modelSearch.addEventListener("input", renderModels);
+  renderModels();
   const save = async () => {
     try {
       const saved = await api("/api/roundtable", {
@@ -8301,26 +8336,15 @@ function roundtableView() {
       h(
         "label",
         {},
-        h("span", {}, "参与模型"),
-        countNode,
         h(
           "div",
-          { class: "roundtable-config-models" },
-          models.length ? modelOptions.map((model) => {
-            const key = `${model.provider}/${model.model}`;
-            return h(
-              "label",
-              { class: "roundtable-model-row", title: key },
-              h("input", {
-                type: "checkbox",
-                checked: selected.has(key),
-                onchange: (event) => toggleModel(model, event.target.checked)
-              }),
-              h("span", { class: "roundtable-model-name" }, model.label || model.model),
-              h("span", { class: "roundtable-model-provider" }, model.providerName || model.provider)
-            );
-          }) : h("div", { class: "muted small" }, "还没有配置 API Key 的模型。先到「模型」页配置供应商。")
+          { class: "roundtable-models-head" },
+          h("span", {}, "参与模型"),
+          countNode
         ),
+        modelSearch,
+        h("div", { class: "roundtable-model-match" }, matchNode),
+        modelList,
         h(
           "div",
           { class: "muted small", style: "margin-top:6px" },
