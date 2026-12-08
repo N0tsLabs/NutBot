@@ -212,6 +212,14 @@ export class RoundtableService {
     };
   }
 
+  /** 给下一轮和裁判看的紧凑版；解析失败时退回原文。 */
+  describe(entry) {
+    const reasons = Array.isArray(entry.reasons) && entry.reasons.length ? `理由：${entry.reasons.join('；')}` : '';
+    const risk = entry.risk ? `风险：${entry.risk}` : '';
+    const parts = [entry.recommendation, reasons, risk].filter(Boolean);
+    return (parts.length ? parts.join('；') : String(entry.text || '')).slice(0, 1800);
+  }
+
   brief(question, context, options, stakes) {
     return [
       `问题：${question}`,
@@ -228,12 +236,33 @@ export class RoundtableService {
     return [
       `你是决策圆桌中的「${role.name}」。`,
       role.system,
-      '独立判断，不要迎合其他人。输出：',
-      '1. 结论（一句话）',
-      '2. 理由（2-3 条）',
-      '3. 最大风险',
-      '4. 置信度：高/中/低',
+      '独立判断，不要迎合其他人。只输出一个 JSON 对象，不要 Markdown：',
+      '{"recommendation":"一句话结论","reasons":["理由1","理由2"],"risk":"最大风险","confidence":"high|medium|low"}',
     ].join('\n');
+  }
+
+  /** 席位输出尽量结构化；模型不听话时退回第一行，卡片仍然能展示。 */
+  parseSeatOutput(text) {
+    const raw = String(text || '').trim();
+    const parsed = parseJsonObject(raw);
+    if (parsed) {
+      return {
+        recommendation: String(parsed.recommendation || parsed.conclusion || '').trim().slice(0, 1000),
+        reasons: (Array.isArray(parsed.reasons) ? parsed.reasons : [])
+          .map((item) => String(item).slice(0, 500))
+          .filter(Boolean)
+          .slice(0, 3),
+        risk: String(parsed.risk || '').trim().slice(0, 500),
+        confidence: ['high', 'medium', 'low'].includes(parsed.confidence) ? parsed.confidence : 'medium',
+      };
+    }
+    const lines = raw.split(/\n+/).map((line) => line.replace(/^[-*\d.\s]+/, '').trim()).filter(Boolean);
+    return {
+      recommendation: (lines[0] || raw).slice(0, 1000),
+      reasons: [],
+      risk: '',
+      confidence: 'medium',
+    };
   }
 
   critiqueSystem(role) {
@@ -304,7 +333,7 @@ export class RoundtableService {
     const roundOne = [];
     const first = await Promise.allSettled(seatsWithRoles.map(async (seat) => {
       const output = await this.callModel(seat, this.seatSystem(seat.role), [{ role: 'user', content: brief }], maxTokens);
-      return { seat, ...output };
+      return { seat, ...output, ...this.parseSeatOutput(output.text) };
     }));
     for (const item of first) {
       if (item.status === 'fulfilled') roundOne.push(item.value);
@@ -326,7 +355,7 @@ export class RoundtableService {
       const second = await Promise.allSettled(roundOne.map(async (entry, index) => {
         const others = roundOne
           .filter((_, otherIndex) => otherIndex !== index)
-          .map((other, otherIndex) => `意见 ${String.fromCharCode(65 + otherIndex)}：${other.text.slice(0, 1800)}`)
+          .map((other, otherIndex) => `意见 ${String.fromCharCode(65 + otherIndex)}：${this.describe(other)}`)
           .join('\n\n');
         const output = await this.callModel(
           entry.seat,
@@ -349,12 +378,12 @@ export class RoundtableService {
       optionsList.length ? `候选方案：\n${optionsList.map((item, index) => `${index + 1}. ${item}`).join('\n')}` : '',
       `风险等级：${stakes}`,
       '第一轮意见：',
-      ...roundOne.map((entry) => `【${entry.seat.role.name} / ${entry.seat.label}】\n${entry.text}`),
+      ...roundOne.map((entry) => `【${entry.seat.role.name} / ${entry.seat.label}】\n${this.describe(entry)}`),
       ...(roundTwo.length
         ? ['第二轮质疑：', ...roundTwo.map((entry) => `【${entry.seat.role.name} / ${entry.seat.label}】\n${entry.text}`)]
         : []),
       '请只输出 JSON，不要 Markdown：',
-      '{"recommendation":"一句话推荐","reasons":["理由1","理由2"],"dissent":"反方最强意见","confidence":"high|medium|low","needsUser":true,"nextSteps":["下一步1"]}',
+      '{"recommendation":"一句话推荐","reasons":["理由1","理由2"],"consensus":"各席位共识","dissent":"反方最强意见","confidence":"high|medium|low","needsUser":true,"nextSteps":["下一步1"]}',
       '判断标准：信息不足、方案冲突无法收敛、或风险等级高且没有明确依据时，needsUser 设为 true。',
     ].filter(Boolean).join('\n\n');
 
@@ -368,6 +397,7 @@ export class RoundtableService {
           memo = {
             recommendation: String(parsed.recommendation || '').trim().slice(0, 1000),
             reasons: (Array.isArray(parsed.reasons) ? parsed.reasons : []).map((item) => String(item).slice(0, 500)).slice(0, 5),
+            consensus: String(parsed.consensus || '').trim().slice(0, 1000),
             dissent: String(parsed.dissent || '').trim().slice(0, 1000),
             confidence: ['high', 'medium', 'low'].includes(parsed.confidence) ? parsed.confidence : 'medium',
             needsUser: parsed.needsUser === true,
@@ -382,16 +412,17 @@ export class RoundtableService {
     }
     if (!memo) {
       memo = {
-        recommendation: roundOne[0]?.text?.slice(0, 800) || '没有形成明确结论',
-        reasons: [],
-        dissent: roundOne[1]?.text?.slice(0, 500) || '',
+        recommendation: roundOne[0]?.recommendation || roundOne[0]?.text?.slice(0, 800) || '没有形成明确结论',
+        reasons: roundOne[0]?.reasons || [],
+        consensus: '',
+        dissent: roundOne[1]?.recommendation || roundOne[1]?.text?.slice(0, 500) || '',
         confidence: 'low',
         needsUser: true,
         nextSteps: [],
       };
     }
 
-    const usage = roundOne.concat(roundTwo).reduce((sum, entry) => {
+    const usage = [...roundOne, ...roundTwo].reduce((sum, entry) => {
       const item = normalizeUsage(entry.usage);
       return {
         input: sum.input + item.input,
@@ -425,6 +456,10 @@ export class RoundtableService {
         { index: 1, opinions: roundOne.map((entry) => ({
           role: entry.seat.role.name,
           model: entry.seat.label,
+          recommendation: entry.recommendation || '',
+          reasons: entry.reasons || [],
+          risk: entry.risk || '',
+          confidence: entry.confidence || 'medium',
           text: entry.text,
         })) },
         ...(roundTwo.length ? [{ index: 2, opinions: roundTwo.map((entry) => ({

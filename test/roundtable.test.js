@@ -25,14 +25,22 @@ function fakeModelServer() {
         ? JSON.stringify({
           recommendation: '先补测试，再小步重构',
           reasons: ['当前风险可控', '测试能兜住回归'],
+          consensus: '先补测试、拆小步',
           dissent: '可能影响本周交付',
           confidence: 'medium',
           needsUser: false,
           nextSteps: ['先补关键路径测试', '再拆成两个小 PR'],
         })
-        : system.includes('质疑')
-          ? '质疑：如果本周必须上线，先补测试可能来不及；建议先做最小回滚方案。'
-          : '结论：可以重构，但要先补测试。理由：当前改动面大；风险：交付时间；置信度：中。';
+        : system.includes('决策圆桌中的')
+          ? JSON.stringify({
+            recommendation: system.includes('风险派') ? '先准备回滚开关，再做最小改动' : '可以重构，但先补测试',
+            reasons: ['当前改动面大', '测试能兜住回归'],
+            risk: '本周上线时间可能被挤压',
+            confidence: 'medium',
+          })
+          : system.includes('质疑')
+            ? '质疑：如果本周必须上线，先补测试可能来不及；建议先做最小回滚方案。'
+            : '结论：可以重构，但要先补测试。理由：当前改动面大；风险：交付时间；置信度：中。';
       res.writeHead(200, { 'content-type': 'application/json' });
       res.end(JSON.stringify({
         id: 'chatcmpl-roundtable',
@@ -114,7 +122,10 @@ test('决策圆桌：多模型讨论、两轮质疑、裁判收敛和配置读�
   assert.equal(result.participants.length, 2);
   assert.equal(result.rounds.length, 2);
   assert.ok(result.rounds[0].opinions.length >= 2);
+  assert.ok(result.rounds[0].opinions.every((opinion) => opinion.recommendation));
+  assert.ok(result.rounds[0].opinions.some((opinion) => opinion.risk));
   assert.equal(result.memo.recommendation, '先补测试，再小步重构');
+  assert.equal(result.memo.consensus, '先补测试、拆小步');
   assert.equal(result.memo.needsUser, false);
   assert.ok(result.usage.total >= 180);
   assert.match(result.summary, /决策圆桌/);

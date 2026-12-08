@@ -2020,30 +2020,89 @@ function renderReplyBar() {
 function roundtableCardNode(data = {}) {
   var _a2;
   const memo = data.memo || {};
-  const confidence = memo.confidence === "high" ? "高" : memo.confidence === "low" ? "低" : "中";
   const participants = Array.isArray(data.participants) ? data.participants : [];
   const rounds = Array.isArray(data.rounds) ? data.rounds : [];
+  const firstRound = rounds.find((round) => round.index === 1) || rounds[0] || {};
+  const opinions = Array.isArray(firstRound.opinions) ? firstRound.opinions : [];
+  const rows = opinions.length ? opinions : participants.map((item) => ({
+    role: item.role,
+    model: item.label,
+    recommendation: "",
+    reasons: [],
+    risk: "",
+    confidence: "medium"
+  }));
   const total = Number(((_a2 = data.usage) == null ? void 0 : _a2.total) || 0);
   const tokenText = total >= 1e3 ? `${(total / 1e3).toFixed(1)}k` : String(total || 0);
+  const confText = (value) => value === "high" ? "高" : value === "low" ? "低" : "中";
+  const fallback = (opinion) => String(opinion.recommendation || opinion.text || "").split("\n")[0].slice(0, 300);
   return h(
     "div",
     { class: "roundtable-card" },
     h(
       "div",
       { class: "roundtable-head" },
-      h("span", { class: "roundtable-title" }, "🧭 决策圆桌"),
-      h("span", { class: `roundtable-confidence ${memo.confidence || "medium"}` }, `置信度 ${confidence}`),
+      h("span", { class: "roundtable-title" }, "决策圆桌"),
+      h("span", { class: `roundtable-conf ${memo.confidence || "medium"}` }, `置信度 ${confText(memo.confidence)}`),
+      data.diversity === "single" ? h("span", { class: "roundtable-conf warn" }, "单模型推演") : null,
       h("span", { class: "roundtable-meta" }, `${participants.length} 个模型 · ${rounds.length} 轮 · ${tokenText} tokens`)
     ),
     h("div", { class: "roundtable-question" }, data.question || ""),
-    h("div", { class: "roundtable-recommendation" }, memo.recommendation || "没有形成明确结论"),
-    Array.isArray(memo.reasons) && memo.reasons.length ? h("ul", { class: "roundtable-reasons" }, ...memo.reasons.map((item) => h("li", {}, item))) : null,
-    memo.dissent ? h("div", { class: "roundtable-dissent" }, h("b", {}, "反方："), memo.dissent) : null,
-    memo.needsUser ? h("div", { class: "roundtable-needs" }, "需要你拍板") : null,
+    h(
+      "table",
+      { class: "roundtable-table" },
+      h("thead", {}, h(
+        "tr",
+        {},
+        h("th", {}, "席位"),
+        h("th", {}, "结论"),
+        h("th", {}, "置信度")
+      )),
+      h("tbody", {}, ...rows.map((opinion) => h(
+        "tr",
+        {},
+        h(
+          "td",
+          { class: "who" },
+          h("b", {}, opinion.role || "席位"),
+          h("span", {}, opinion.model || "")
+        ),
+        h(
+          "td",
+          {},
+          h("div", { class: "reco-mini" }, fallback(opinion) || "没有返回明确结论"),
+          Array.isArray(opinion.reasons) && opinion.reasons.length ? h("div", { class: "reason-mini" }, h("b", {}, "理由："), opinion.reasons.slice(0, 2).join("；")) : null,
+          opinion.risk ? h("div", { class: "risk-mini" }, h("b", {}, "风险："), opinion.risk) : null
+        ),
+        h(
+          "td",
+          { class: "conf-cell" },
+          h("span", { class: `roundtable-conf ${opinion.confidence || "medium"}` }, confText(opinion.confidence))
+        )
+      )))
+    ),
+    h(
+      "div",
+      { class: "roundtable-summary" },
+      h(
+        "div",
+        { class: "summary-head" },
+        h("b", { class: "summary-label" }, "裁判结论"),
+        h("span", { class: "roundtable-meta" }, `${rounds.length} 轮后收敛`)
+      ),
+      h("div", { class: "summary-reco" }, memo.recommendation || "没有形成明确结论"),
+      memo.consensus || memo.dissent ? h(
+        "div",
+        { class: "summary-split" },
+        memo.consensus ? h("div", { class: "summary-note good" }, h("span", {}, "一致"), memo.consensus) : null,
+        memo.dissent ? h("div", { class: "summary-note warn" }, h("span", {}, "分歧"), memo.dissent) : null
+      ) : null,
+      memo.needsUser ? h("div", { class: "summary-needs" }, "需要你拍板") : null
+    ),
     h(
       "details",
       { class: "roundtable-details" },
-      h("summary", {}, `查看讨论过程（${participants.map((item) => item.label).join(" · ") || "无"}）`),
+      h("summary", {}, "展开完整过程"),
       ...rounds.map((round) => h(
         "div",
         { class: "roundtable-round" },
@@ -2057,7 +2116,7 @@ function roundtableCardNode(data = {}) {
             h("b", {}, opinion.role || "席位"),
             h("span", {}, opinion.model || "")
           ),
-          h("div", { class: "roundtable-opinion-text" }, opinion.text || "")
+          h("div", { class: "roundtable-opinion-text" }, opinion.text || opinion.recommendation || "")
         ))
       ))
     )
