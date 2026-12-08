@@ -1685,8 +1685,15 @@ async function refreshLinkState() {
 /* --------------------------------- 路由 --------------------------------- */
 
 function openMobileSidebar() {
+  // 打开抽屉时收起手机键盘，避免键盘把导航挤到屏幕外。
+  if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
   $('#sidebar')?.classList.add('open');
   $('#sidebar-backdrop')?.classList.remove('hidden');
+}
+
+/** 手机/触屏上不要自动聚焦输入框：会直接弹出键盘，挡住刚打开的页面。 */
+function shouldAutoFocusInput() {
+  return !window.matchMedia('(hover: none) and (pointer: coarse)').matches && window.innerWidth > 860;
 }
 
 function closeMobileSidebar() {
@@ -1737,7 +1744,7 @@ function focusAssistantComposer() {
   state.chat.replyTo = null;
   state.chat.loaded = false;
   navigate('assistant');
-  setTimeout(() => $('#chat-input')?.focus(), 120);
+  if (shouldAutoFocusInput()) setTimeout(() => $('#chat-input')?.focus(), 120);
 }
 
 /** 从办公室进入某个会话：先切会话，再渲染对话页。 */
@@ -1767,7 +1774,7 @@ async function openSessionFromOffice(sid) {
     /* 已归档/不存在时忽略 */
   }
   await refreshSessions().catch(() => {});
-  setTimeout(() => $('#chat-input')?.focus(), 160);
+  if (shouldAutoFocusInput()) setTimeout(() => $('#chat-input')?.focus(), 160);
 }
 
 /** 接口失败时给用户能行动的原因，而不是只显示 Failed to fetch。 */
@@ -2922,7 +2929,7 @@ function openGoalDetail() {
       toast(err.message, true);
     }
   };
-  openModal(h('div', {},
+  openModal(h('div', { class: 'modal-shell' },
     h('div', { class: 'modal-head' }, h('h3', {}, '目标详情')),
     h('div', { class: 'modal-body' },
       h('div', { class: 'goal-facts' },
@@ -2960,7 +2967,7 @@ function openGoalDialog() {
       toast(err.message, true);
     }
   };
-  openModal(h('div', {},
+  openModal(h('div', { class: 'modal-shell' },
     h('div', { class: 'modal-head' }, h('h3', {}, '设一个长期目标')),
     h('div', { class: 'modal-body' },
       h('div', { class: 'field' }, h('span', {}, '要完成什么'), input),
@@ -3865,7 +3872,7 @@ async function openSessionPickerAsync() {
     list,
   ), { className: 'session-picker-modal' });
   renderList();
-  setTimeout(() => search.focus(), 30);
+  if (shouldAutoFocusInput()) setTimeout(() => search.focus(), 30);
 }
 
 /** 全局搜索：会话 + 记忆。 */
@@ -4260,7 +4267,7 @@ async function openReassignSession(session) {
     toast('没有其他可用员工', true);
     return;
   }
-  openModal(h('div', {},
+  openModal(h('div', { class: 'modal-shell' },
     h('div', { class: 'modal-head' },
       h('div', { style: 'flex:1' },
         h('h3', {}, `改派「${session.title || '任务'}」`),
@@ -4439,7 +4446,7 @@ function openTaskDialog(prefill = {}) {
       toast(err.message, true);
     }
   };
-  openModal(h('div', {},
+  openModal(h('div', { class: 'modal-shell' },
     h('div', { class: 'modal-head' }, h('h3', {}, '开一个任务')),
     h('div', { class: 'modal-body' },
       templateRow,
@@ -5051,7 +5058,7 @@ async function fileHistoryCard() {
 async function openHistoryDiff(id) {
   try {
     const data = await api(`/api/history/${encodeURIComponent(id)}`);
-    openModal(h('div', {},
+    openModal(h('div', { class: 'modal-shell' },
       h('div', { class: 'modal-head' },
         h('div', { style: 'flex:1' },
           h('h3', {}, data.name || '文件改动'),
@@ -5776,7 +5783,7 @@ function openModeHelp() {
     ['已连主机', '这台电脑连接另一台主机。'],
     ['单机', '不连接其他主机，只在本机使用。'],
   ];
-  openModal(h('div', {},
+  openModal(h('div', { class: 'modal-shell' },
     h('div', { class: 'modal-head' }, h('h3', {}, '三种模式')),
     h('div', { class: 'modal-body', style: 'display:grid;gap:10px' },
       ...rows.map(([name, desc]) => h('div', { class: 'card', style: 'display:grid;gap:4px' },
@@ -5799,7 +5806,7 @@ function openDetachDialog() {
       toast(err.message, true);
     }
   };
-  openModal(h('div', {},
+  openModal(h('div', { class: 'modal-shell' },
     h('div', { class: 'modal-head' }, h('h3', {}, '切换为单机')),
     h('div', { class: 'modal-body' },
       h('div', { class: 'hint-box' }, '本机数据保留。重启后不再连主机，同一网络的设备可直接连接。'),
@@ -6038,7 +6045,7 @@ const views = {
       }
     });
     setTimeout(() => {
-      input.focus();
+      if (shouldAutoFocusInput()) input.focus();
       renderPendingImages();
       renderReplyBar();
       updatePttButton();
@@ -6053,6 +6060,13 @@ const views = {
 
     return h('div', { class: 'chat-wrap' },
       h('div', { class: 'chat-topline' },
+        h('button', {
+          class: 'chat-nav-btn',
+          type: 'button',
+          title: '打开菜单',
+          'aria-label': '打开菜单',
+          onclick: openMobileSidebar,
+        }, '☰'),
         h('button', {
           class: 'session-picker-btn',
           title: '所有会话',
@@ -6670,7 +6684,7 @@ const views = {
           button.disabled = false;
         }
       };
-      openModal(h('div', {},
+      openModal(h('div', { class: 'modal-shell' },
         h('div', { class: 'modal-head' }, h('h3', {}, '编辑记忆'), h('span', { class: 'muted small mono' }, item.key)),
         h('div', { class: 'modal-body' }, h('div', { class: 'field' }, h('span', {}, '内容'), text)),
         h('div', { class: 'modal-foot' },
@@ -6814,7 +6828,7 @@ const views = {
                     h(
                       'tr',
                       {},
-                      h('td', { title: item.key }, memoryLabel(item.key)),
+                      h('td', { class: 'nowrap', title: item.key }, memoryLabel(item.key)),
                       h('td', {}, truncate(item.type === 'list' ? (item.items || []).map((entry) => entry.text).join(' | ') : memoryEntryText(item.value), 90)),
                       h('td', { class: 'muted small' }, sourceLabel(item)),
                       h('td', { class: 'muted small' }, fmtTime(item.updatedAt)),
@@ -7096,7 +7110,7 @@ const views = {
                       ? '给 OpenCode 插件 / 真实浏览器操作用；不能删除，只能停用。'
                       : server.description || ''),
                 ),
-                h('td', {}, server.transport),
+                h('td', { class: 'nowrap' }, server.transport),
                 h('td', { class: 'mono small' }, truncate(server.transport === 'stdio' ? `${server.command} ${(server.args || []).join(' ')}` : server.url, 70)),
                 h('td', {},
                   server.enabled ? h('span', { style: 'color:var(--green)' }, '启用') : h('span', { class: 'muted' }, '停用'),
@@ -7222,7 +7236,7 @@ const views = {
         if (!['feishu', 'qq'].includes(platform)) return toast('这个平台暂不支持扫码创建', true);
         const label = platform === 'qq' ? 'QQ 机器人' : '飞书应用';
         const bodyBox = h('div', { class: 'modal-body', style: 'display:grid;gap:14px;justify-items:center' }, qrLoadingNode());
-        openModal(h('div', {},
+        openModal(h('div', { class: 'modal-shell' },
           h('div', { class: 'modal-head' }, h('div', {}, h('h3', {}, `扫码创建${label}`), h('div', { class: 'muted small' }, '扫码确认后自动写入凭据并接入'))),
           bodyBox,
           h('div', { class: 'modal-foot' }, h('button', { class: 'ghost', onclick: closeModal }, '取消')),
@@ -8179,7 +8193,7 @@ async function openTask(id, deviceId, remote) {
                       onclick: async () => {
                         try {
                           const text = await fetch(src).then((response) => response.text());
-                          openModal(h('div', {},
+                          openModal(h('div', { class: 'modal-shell' },
                             h('div', { class: 'modal-head' }, h('h3', {}, safeName)),
                             h('div', { class: 'modal-body' }, h('pre', { class: 'log', style: 'max-height:65vh' }, text.slice(0, 200_000))),
                             h('div', { class: 'modal-foot' }, h('button', { class: 'ghost', onclick: closeModal }, '关闭')),
@@ -8202,7 +8216,7 @@ async function openTask(id, deviceId, remote) {
       }).join('\n'))),
   );
 
-  openModal(h('div', {},
+  openModal(h('div', { class: 'modal-shell' },
     h('div', { class: 'modal-head' }, h('div', { style: 'flex:1' }, h('h3', {}, task.title), h('div', { class: 'muted small mono' }, `${task.id} · 耗时 ${duration}`)), headBadge),
     body,
     actions,
@@ -8959,7 +8973,7 @@ async function openEmployeeDialog(id, initialTab = 'basic') {
     }
   } }, '保存');
 
-  openModal(h('div', {},
+  openModal(h('div', { class: 'modal-shell' },
     h('div', { class: 'modal-head' },
       h('div', { style: 'flex:1;min-width:0' },
         h('h3', {}, `编辑员工 · ${employee.name}`),
@@ -9031,7 +9045,7 @@ async function openHireEmployee() {
       h('strong', {}, `${item.avatar || ''} ${item.label || item.role}`),
       h('span', {}, item.whenToUse || ''),
       )));
-    openModal(h('div', {},
+    openModal(h('div', { class: 'modal-shell' },
       h('div', { class: 'modal-head' },
         h('div', { style: 'flex:1' }, h('h3', {}, '招聘员工'), h('div', { class: 'muted small' }, '先选岗位模板，创建后还能改提示词、工具和模型。')),
         h('button', { class: 'ghost sm', onclick: closeModal }, '关闭'),
@@ -9292,7 +9306,7 @@ function openCustomProvider() {
     }
   };
 
-  openModal(h('div', {},
+  openModal(h('div', { class: 'modal-shell' },
     h('div', { class: 'modal-head' }, h('h3', {}, '自定义供应商')),
     h('div', { class: 'modal-body' },
       h('div', { class: 'field' }, h('span', {}, '名称'), name),
@@ -9329,7 +9343,7 @@ function openJoinPassword() {
   input.addEventListener('keydown', (event) => {
     if (event.key === 'Enter') submit();
   });
-  openModal(h('div', {},
+  openModal(h('div', { class: 'modal-shell' },
     h('div', { class: 'modal-head' }, h('h3', {}, enabled ? '修改密码' : '设置密码')),
     h('div', { class: 'modal-body' },
       h('p', { class: 'muted', style: 'margin:0' },
@@ -9389,7 +9403,7 @@ function editDevice(device) {
       toast(err.message, true);
     }
   };
-  openModal(h('div', {},
+  openModal(h('div', { class: 'modal-shell' },
     h('div', { class: 'modal-head' }, h('h3', {}, '重命名设备')),
     h('div', { class: 'modal-body' },
       h('div', { class: 'field' }, h('span', {}, '名称'), name),
@@ -9416,7 +9430,7 @@ function openNameForm(current = '') {
       toast(err.message, true);
     }
   };
-  openModal(h('div', {},
+  openModal(h('div', { class: 'modal-shell' },
     h('div', { class: 'modal-head' }, h('h3', {}, '我该怎么称呼你？')),
     h('div', { class: 'modal-body' }, h('div', { class: 'field' }, h('span', {}, '你的回答'), input)),
     h('div', { class: 'modal-foot' }, h('button', { class: 'ghost', onclick: closeModal }, '取消'), h('button', { class: 'primary', onclick: submit }, '保存')),
@@ -9452,7 +9466,7 @@ function openMemoryForm(prefillKey = '', current = '') {
       toast(err.message, true);
     }
   };
-  openModal(h('div', {},
+  openModal(h('div', { class: 'modal-shell' },
     h('div', { class: 'modal-head' }, h('h3', {}, question)),
     h('div', { class: 'modal-body' },
       h('div', { class: 'field' }, h('span', {}, '你的回答'), value),
@@ -9575,7 +9589,7 @@ function openScheduleForm() {
   };
 
   renderFields();
-  openModal(h('div', {},
+  openModal(h('div', { class: 'modal-shell' },
     h('div', { class: 'modal-head' }, h('h3', {}, '新建定时任务')),
     h('div', { class: 'modal-body' },
       h('div', { class: 'field' }, h('span', {}, '名称'), name),
@@ -9628,7 +9642,7 @@ function openEventRuleForm(rule = null, rules = []) {
   const cooldown = h('input', { type: 'number', min: '0', max: '1440', value: String(current.cooldownMin ?? 30), style: 'width:110px' });
   const fields = h('div', { style: 'display:grid;gap:12px' });
   const renderFields = () => {
-    fields.replaceChildren(
+    fields.replaceChildren(...[
       h('div', { class: 'field' }, h('span', {}, '触发事件'), event.el),
       h('div', { class: 'field' }, h('span', {}, '动作'), action.el),
       h('div', { class: 'field' }, h('span', {}, action.value === 'notify' ? '附加说明（可选）' : '任务提示'), prompt),
@@ -9644,7 +9658,7 @@ function openEventRuleForm(rule = null, rules = []) {
           : null,
       action.value === 'notify' ? null : h('div', { class: 'field' }, h('span', {}, '在哪台设备执行'), device.el),
       h('div', { class: 'field' }, h('span', {}, `最短触发间隔（分钟）`), cooldown),
-    );
+    ].filter(Boolean));
   };
   event.onChange = renderFields;
   action.onChange = renderFields;
@@ -9680,7 +9694,7 @@ function openEventRuleForm(rule = null, rules = []) {
       toast(err.message, true);
     }
   };
-  openModal(h('div', {},
+  openModal(h('div', { class: 'modal-shell' },
     h('div', { class: 'modal-head' }, h('h3', {}, rule ? '编辑事件规则' : '新建事件规则')),
     h('div', { class: 'modal-body', style: 'display:grid;gap:12px' },
       h('div', { class: 'field' }, h('span', {}, '名称'), name),
@@ -9715,7 +9729,7 @@ function openSkillImport() {
       button.disabled = false;
     }
   };
-  openModal(h('div', {},
+  openModal(h('div', { class: 'modal-shell' },
     h('div', { class: 'modal-head' },
       h('div', { style: 'flex:1' },
         h('h3', {}, '导入 SKILL.md'),
@@ -9771,7 +9785,7 @@ function openSkillForm(skill = null) {
       toast(err.message, true);
     }
   };
-  openModal(h('div', {},
+  openModal(h('div', { class: 'modal-shell' },
     h('div', { class: 'modal-head' }, h('h3', {}, skill ? '编辑技能' : '新建技能')),
     h('div', { class: 'modal-body' },
       h('div', { class: 'field' }, h('span', {}, '名称'), name),
@@ -9808,7 +9822,7 @@ function openMcpForm() {
       toast(err.message, true);
     }
   };
-  openModal(h('div', {},
+  openModal(h('div', { class: 'modal-shell' },
     h('div', { class: 'modal-head' }, h('h3', {}, '添加 MCP 服务')),
     h('div', { class: 'modal-body' },
       h('div', { class: 'field' }, h('span', {}, '名称'), name),
@@ -10545,6 +10559,8 @@ function setupBuiltinBrowser() {
   const address = $('#bb-address');
   const bridge = window.n0tsDesktop?.builtinBrowser;
   const toggle = $('#builtin-browser-toggle');
+  // 手机 App / 普通浏览器里没有桌面内置浏览器，别把不可用的入口摆出来。
+  if (!bridge) toggle?.classList.add('hidden');
   const pickButton = $('#bb-pick');
   let picking = false;
   const setPicking = (value) => {

@@ -29,7 +29,6 @@ import { MAIN_SESSION, archiveSession, deleteSession, readSession, unarchiveSess
 import { getFeishuRegister, publicFeishuSession, startFeishuRegister, waitFeishuReady } from './feishu-register.js';
 import { getQqRegister, publicQqSession, startQqRegister, waitQqReady } from './qq-register.js';
 import { testRecognitionCommand } from './voice/engines.js';
-import { MsEdgeTTS, OUTPUT_FORMAT } from 'msedge-tts';
 import { chatCompletion, loadCatalog, maskProvider, mergeProviders, providerKind, providerMeta, testProvider } from './models.js';
 import { TEAM_PRESETS, TEAM_TOOL_CATALOG } from './team.js';
 import { collectBalances } from './balance.js';
@@ -2406,6 +2405,15 @@ async function voiceTts({ core, body, res }) {
   const key = `${voice}|${rate}|${text}`;
   let buffer = voiceTtsCache.get(key);
   if (!buffer) {
+    // 桌面端装了 msedge-tts 才能合成；Android 内置 Node 没有 node_modules，
+    // 这里用动态 import，缺依赖时回一个可读错误，而不是让整个内核启动失败。
+    let ttsModule;
+    try {
+      ttsModule = await import('msedge-tts');
+    } catch {
+      throw new N0tsError('当前设备不支持 Edge 语音合成', { code: 'tts_unavailable', status: 501 });
+    }
+    const { MsEdgeTTS, OUTPUT_FORMAT } = ttsModule;
     const tts = new MsEdgeTTS();
     try {
       await tts.setMetadata(voice, OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3);

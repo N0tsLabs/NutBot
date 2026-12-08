@@ -1556,8 +1556,12 @@ async function refreshLinkState() {
 }
 function openMobileSidebar() {
   var _a2, _b2;
+  if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
   (_a2 = $("#sidebar")) == null ? void 0 : _a2.classList.add("open");
   (_b2 = $("#sidebar-backdrop")) == null ? void 0 : _b2.classList.remove("hidden");
+}
+function shouldAutoFocusInput() {
+  return !window.matchMedia("(hover: none) and (pointer: coarse)").matches && window.innerWidth > 860;
 }
 function closeMobileSidebar() {
   var _a2, _b2;
@@ -1602,7 +1606,7 @@ function focusAssistantComposer() {
   state.chat.replyTo = null;
   state.chat.loaded = false;
   navigate("assistant");
-  setTimeout(() => {
+  if (shouldAutoFocusInput()) setTimeout(() => {
     var _a2;
     return (_a2 = $("#chat-input")) == null ? void 0 : _a2.focus();
   }, 120);
@@ -1634,7 +1638,7 @@ async function openSessionFromOffice(sid) {
   }
   await refreshSessions().catch(() => {
   });
-  setTimeout(() => {
+  if (shouldAutoFocusInput()) setTimeout(() => {
     var _a2;
     return (_a2 = $("#chat-input")) == null ? void 0 : _a2.focus();
   }, 160);
@@ -2787,7 +2791,7 @@ function openGoalDetail() {
   };
   openModal(h(
     "div",
-    {},
+    { class: "modal-shell" },
     h("div", { class: "modal-head" }, h("h3", {}, "目标详情")),
     h(
       "div",
@@ -2831,7 +2835,7 @@ function openGoalDialog() {
   };
   openModal(h(
     "div",
-    {},
+    { class: "modal-shell" },
     h("div", { class: "modal-head" }, h("h3", {}, "设一个长期目标")),
     h(
       "div",
@@ -3752,7 +3756,7 @@ async function openSessionPickerAsync() {
     list
   ), { className: "session-picker-modal" });
   renderList();
-  setTimeout(() => search.focus(), 30);
+  if (shouldAutoFocusInput()) setTimeout(() => search.focus(), 30);
 }
 function openGlobalSearch() {
   let query = "";
@@ -4164,7 +4168,7 @@ async function openReassignSession(session) {
   }
   openModal(h(
     "div",
-    {},
+    { class: "modal-shell" },
     h(
       "div",
       { class: "modal-head" },
@@ -4366,7 +4370,7 @@ function openTaskDialog(prefill = {}) {
   };
   openModal(h(
     "div",
-    {},
+    { class: "modal-shell" },
     h("div", { class: "modal-head" }, h("h3", {}, "开一个任务")),
     h(
       "div",
@@ -4969,7 +4973,7 @@ async function openHistoryDiff(id) {
     const data = await api(`/api/history/${encodeURIComponent(id)}`);
     openModal(h(
       "div",
-      {},
+      { class: "modal-shell" },
       h(
         "div",
         { class: "modal-head" },
@@ -5723,7 +5727,7 @@ function openModeHelp() {
   ];
   openModal(h(
     "div",
-    {},
+    { class: "modal-shell" },
     h("div", { class: "modal-head" }, h("h3", {}, "三种模式")),
     h(
       "div",
@@ -5751,7 +5755,7 @@ function openDetachDialog() {
   };
   openModal(h(
     "div",
-    {},
+    { class: "modal-shell" },
     h("div", { class: "modal-head" }, h("h3", {}, "切换为单机")),
     h(
       "div",
@@ -5998,7 +6002,7 @@ const views = {
       }
     });
     setTimeout(() => {
-      input.focus();
+      if (shouldAutoFocusInput()) input.focus();
       renderPendingImages();
       renderReplyBar();
       updatePttButton();
@@ -6016,6 +6020,13 @@ const views = {
       h(
         "div",
         { class: "chat-topline" },
+        h("button", {
+          class: "chat-nav-btn",
+          type: "button",
+          title: "打开菜单",
+          "aria-label": "打开菜单",
+          onclick: openMobileSidebar
+        }, "☰"),
         h(
           "button",
           {
@@ -6697,7 +6708,7 @@ const views = {
       };
       openModal(h(
         "div",
-        {},
+        { class: "modal-shell" },
         h("div", { class: "modal-head" }, h("h3", {}, "编辑记忆"), h("span", { class: "muted small mono" }, item.key)),
         h("div", { class: "modal-body" }, h("div", { class: "field" }, h("span", {}, "内容"), text)),
         h(
@@ -6882,7 +6893,7 @@ const views = {
                   (item) => h(
                     "tr",
                     {},
-                    h("td", { title: item.key }, memoryLabel(item.key)),
+                    h("td", { class: "nowrap", title: item.key }, memoryLabel(item.key)),
                     h("td", {}, truncate(item.type === "list" ? (item.items || []).map((entry) => entry.text).join(" | ") : memoryEntryText(item.value), 90)),
                     h("td", { class: "muted small" }, sourceLabel(item)),
                     h("td", { class: "muted small" }, fmtTime(item.updatedAt)),
@@ -7208,7 +7219,7 @@ const views = {
                 server.builtin ? "给 OpenCode 插件 / 真实浏览器操作用；不能删除，只能停用。" : server.description || ""
               )
             ),
-            h("td", {}, server.transport),
+            h("td", { class: "nowrap" }, server.transport),
             h("td", { class: "mono small" }, truncate(server.transport === "stdio" ? `${server.command} ${(server.args || []).join(" ")}` : server.url, 70)),
             h(
               "td",
@@ -7346,7 +7357,7 @@ const views = {
         const bodyBox = h("div", { class: "modal-body", style: "display:grid;gap:14px;justify-items:center" }, qrLoadingNode());
         openModal(h(
           "div",
-          {},
+          { class: "modal-shell" },
           h("div", { class: "modal-head" }, h("div", {}, h("h3", {}, `扫码创建${label}`), h("div", { class: "muted small" }, "扫码确认后自动写入凭据并接入"))),
           bodyBox,
           h("div", { class: "modal-foot" }, h("button", { class: "ghost", onclick: closeModal }, "取消"))
@@ -8409,7 +8420,7 @@ async function openTask(id, deviceId, remote) {
                   const text = await fetch(src).then((response) => response.text());
                   openModal(h(
                     "div",
-                    {},
+                    { class: "modal-shell" },
                     h("div", { class: "modal-head" }, h("h3", {}, safeName)),
                     h("div", { class: "modal-body" }, h("pre", { class: "log", style: "max-height:65vh" }, text.slice(0, 2e5))),
                     h("div", { class: "modal-foot" }, h("button", { class: "ghost", onclick: closeModal }, "关闭"))
@@ -8434,7 +8445,7 @@ async function openTask(id, deviceId, remote) {
   );
   openModal(h(
     "div",
-    {},
+    { class: "modal-shell" },
     h("div", { class: "modal-head" }, h("div", { style: "flex:1" }, h("h3", {}, task.title), h("div", { class: "muted small mono" }, `${task.id} · 耗时 ${duration}`)), headBadge),
     body,
     actions
@@ -9319,7 +9330,7 @@ async function openEmployeeDialog(id, initialTab = "basic") {
   } }, "保存");
   openModal(h(
     "div",
-    {},
+    { class: "modal-shell" },
     h(
       "div",
       { class: "modal-head" },
@@ -9408,7 +9419,7 @@ async function openHireEmployee() {
     );
     openModal(h(
       "div",
-      {},
+      { class: "modal-shell" },
       h(
         "div",
         { class: "modal-head" },
@@ -9681,7 +9692,7 @@ function openCustomProvider() {
   };
   openModal(h(
     "div",
-    {},
+    { class: "modal-shell" },
     h("div", { class: "modal-head" }, h("h3", {}, "自定义供应商")),
     h(
       "div",
@@ -9725,7 +9736,7 @@ function openJoinPassword() {
   });
   openModal(h(
     "div",
-    {},
+    { class: "modal-shell" },
     h("div", { class: "modal-head" }, h("h3", {}, enabled ? "修改密码" : "设置密码")),
     h(
       "div",
@@ -9791,7 +9802,7 @@ function editDevice(device) {
   };
   openModal(h(
     "div",
-    {},
+    { class: "modal-shell" },
     h("div", { class: "modal-head" }, h("h3", {}, "重命名设备")),
     h(
       "div",
@@ -9821,7 +9832,7 @@ function openNameForm(current = "") {
   };
   openModal(h(
     "div",
-    {},
+    { class: "modal-shell" },
     h("div", { class: "modal-head" }, h("h3", {}, "我该怎么称呼你？")),
     h("div", { class: "modal-body" }, h("div", { class: "field" }, h("span", {}, "你的回答"), input)),
     h("div", { class: "modal-foot" }, h("button", { class: "ghost", onclick: closeModal }, "取消"), h("button", { class: "primary", onclick: submit }, "保存"))
@@ -9858,7 +9869,7 @@ function openMemoryForm(prefillKey = "", current = "") {
   };
   openModal(h(
     "div",
-    {},
+    { class: "modal-shell" },
     h("div", { class: "modal-head" }, h("h3", {}, question)),
     h(
       "div",
@@ -9985,7 +9996,7 @@ function openScheduleForm() {
   renderFields();
   openModal(h(
     "div",
-    {},
+    { class: "modal-shell" },
     h("div", { class: "modal-head" }, h("h3", {}, "新建定时任务")),
     h(
       "div",
@@ -10042,7 +10053,7 @@ function openEventRuleForm(rule = null, rules = []) {
   const cooldown = h("input", { type: "number", min: "0", max: "1440", value: String((_a2 = current.cooldownMin) != null ? _a2 : 30), style: "width:110px" });
   const fields = h("div", { style: "display:grid;gap:12px" });
   const renderFields = () => {
-    fields.replaceChildren(
+    fields.replaceChildren(...[
       h("div", { class: "field" }, h("span", {}, "触发事件"), event.el),
       h("div", { class: "field" }, h("span", {}, "动作"), action.el),
       h("div", { class: "field" }, h("span", {}, action.value === "notify" ? "附加说明（可选）" : "任务提示"), prompt),
@@ -10054,7 +10065,7 @@ function openEventRuleForm(rule = null, rules = []) {
       ) : null,
       action.value === "notify" ? null : h("div", { class: "field" }, h("span", {}, "在哪台设备执行"), device.el),
       h("div", { class: "field" }, h("span", {}, `最短触发间隔（分钟）`), cooldown)
-    );
+    ].filter(Boolean));
   };
   event.onChange = renderFields;
   action.onChange = renderFields;
@@ -10089,7 +10100,7 @@ function openEventRuleForm(rule = null, rules = []) {
   };
   openModal(h(
     "div",
-    {},
+    { class: "modal-shell" },
     h("div", { class: "modal-head" }, h("h3", {}, rule ? "编辑事件规则" : "新建事件规则")),
     h(
       "div",
@@ -10130,7 +10141,7 @@ function openSkillImport() {
   };
   openModal(h(
     "div",
-    {},
+    { class: "modal-shell" },
     h(
       "div",
       { class: "modal-head" },
@@ -10196,7 +10207,7 @@ function openSkillForm(skill = null) {
   };
   openModal(h(
     "div",
-    {},
+    { class: "modal-shell" },
     h("div", { class: "modal-head" }, h("h3", {}, skill ? "编辑技能" : "新建技能")),
     h(
       "div",
@@ -10236,7 +10247,7 @@ function openMcpForm() {
   };
   openModal(h(
     "div",
-    {},
+    { class: "modal-shell" },
     h("div", { class: "modal-head" }, h("h3", {}, "添加 MCP 服务")),
     h(
       "div",
@@ -10980,6 +10991,7 @@ function setupBuiltinBrowser() {
   const address = $("#bb-address");
   const bridge = (_a2 = window.n0tsDesktop) == null ? void 0 : _a2.builtinBrowser;
   const toggle = $("#builtin-browser-toggle");
+  if (!bridge) toggle == null ? void 0 : toggle.classList.add("hidden");
   const pickButton = $("#bb-pick");
   let picking = false;
   const setPicking = (value) => {

@@ -14,7 +14,7 @@
     <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-title" content="坚果助手" />
-    <link rel="stylesheet" href="/style.css?v=33" />
+    <link rel="stylesheet" href="/style.css?v=34" />
     <link rel="stylesheet" href="/ui-components.css?v=7" />
   </head>
   <body>
@@ -31,11 +31,18 @@
       <form id="login-form" class="login-card" autocomplete="off">
         <img class="login-logo" src="/icon.png" alt="" />
         <h1>坚果助手</h1>
-        <p class="muted">浏览器访问需要本机访问令牌</p>
+        <p class="muted">这里要填的是浏览器访问令牌（uiToken），不是设备加入密码。</p>
         <label>
-          <span>访问令牌</span>
-          <input id="token-input" type="password" placeholder="在软件目录/harness.json 的 uiToken" required />
+          <span>访问令牌 · uiToken</span>
+          <input id="token-input" type="password" placeholder="例如 mKf_xxxxxxxxxxxxxxxx" required />
         </label>
+        <details class="login-help">
+          <summary>在哪里找到这个令牌？</summary>
+          <p>打开软件数据目录里的 <code>harness.json</code>，复制 <code>uiToken</code> 字段。</p>
+          <p>Windows 服务版：<code>%APPDATA%\NutBotServer\harness.json</code></p>
+          <p>便携版 / 源码运行：软件目录下的 <code>harness.json</code></p>
+          <p>「加入密码」是另一台设备连接主机时用的，不填在这里。</p>
+        </details>
         <button type="submit" class="primary">进入</button>
         <p id="login-error" class="error"></p>
       </form>

@@ -333,7 +333,8 @@ input:focus, select:focus, textarea:focus {
 }
 textarea { resize: vertical; min-height: 84px; line-height: 1.55; }
 select { appearance: none; padding-right: 30px; }
-.field { display: grid; gap: 7px; }
+.field { display: grid; grid-template-columns: minmax(0, 1fr); gap: 7px; }
+.field > * { min-width: 0; }
 .field > span { font-size: 12px; font-weight: 500; color: var(--text-dim); }
 .field-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
 .field-head > span { font-size: 12px; font-weight: 500; color: var(--text-dim); }
@@ -355,6 +356,7 @@ tr:last-child td { border-bottom: 0; }
 tr.clickable { cursor: pointer; }
 tr.clickable:hover td { background: var(--surface-2); }
 td.mono { font-family: var(--mono); font-size: 12px; }
+td.nowrap { white-space: nowrap; }
 .table-wrap { overflow-x: auto; }
 
 .badge {
@@ -755,6 +757,11 @@ td.mono { font-family: var(--mono); font-size: 12px; }
 .login-logo { width: 52px; height: 52px; border-radius: 14px; }
 .login-card h1 { margin: 0; font-size: 22px; font-weight: 650; letter-spacing: -0.02em; }
 .login-card label { display: grid; gap: 6px; font-size: 12px; color: var(--text-dim); margin-top: 6px; }
+.login-card .muted { margin: 0; line-height: 1.6; }
+.login-help { font-size: 11.5px; color: var(--text-faint); line-height: 1.6; }
+.login-help summary { cursor: pointer; color: var(--text-dim); }
+.login-help p { margin: 6px 0 0; }
+.login-help code { font-family: var(--mono); font-size: 10.5px; color: var(--text-dim); background: var(--surface-2); padding: 1px 4px; border-radius: 4px; }
 
 /* ------------------------------- pieces ------------------------------- */
 
@@ -832,7 +839,8 @@ td.mono { font-family: var(--mono); font-size: 12px; }
 .modal-head { display: flex; align-items: flex-start; gap: 12px; padding: 22px 24px 16px; border-bottom: 1px solid var(--line-soft); flex: none; }
 .modal-shell { display: flex; flex-direction: column; min-height: 0; flex: 1 1 auto; }
 .modal-head h3 { margin: 0; font-size: 16px; font-weight: 650; word-break: break-all; }
-.modal-body { padding: 20px 24px; overflow: auto; display: grid; gap: 16px; min-height: 0; overscroll-behavior: contain; }
+.modal-body { padding: 20px 24px; overflow: auto; display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; min-height: 0; flex: 1 1 auto; overscroll-behavior: contain; }
+.modal-body > * { min-width: 0; }
 .modal-foot { padding: 14px 24px; border-top: 1px solid var(--line-soft); display: flex; gap: 8px; justify-content: flex-end; flex-wrap: wrap; flex: none; }
 
 .toast {
@@ -1050,9 +1058,9 @@ td.mono { font-family: var(--mono); font-size: 12px; }
 /* 模型列表：自绘，不用原生多行 select */
 .model-picker { min-height: 0; }
 .model-search { width: 100%; }
-.model-options { display: grid; gap: 2px; max-height: min(280px, 38vh); overflow: auto; overscroll-behavior: contain; }
+.model-options { display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; max-height: min(280px, 38vh); overflow: auto; overscroll-behavior: contain; }
 .model-option {
-  display: flex; align-items: center; gap: 10px;
+  display: flex; align-items: center; gap: 10px; min-width: 0;
   width: 100%; text-align: left; border: 0; background: transparent;
   color: var(--text-dim); padding: 9px 10px; border-radius: 9px; cursor: pointer;
 }
@@ -2162,3 +2170,59 @@ body.embed-chat .chat-list { padding-top: 12px; }
 }
 .page-error-banner .icon { color: var(--red); }
 .page-error-banner .text { flex: 1; min-width: 180px; }
+
+/* ------------------------- 手机端细节修正 ------------------------- */
+
+/* 对话页左上角的导航键：桌面端由常驻侧栏承担，手机端补一个入口。 */
+.chat-nav-btn {
+  display: none; align-items: center; justify-content: center;
+  width: 30px; height: 30px; flex: none; padding: 0; margin-left: -4px;
+  border: 0; border-radius: 8px; background: transparent;
+  color: var(--text-dim); font-size: 19px; line-height: 1;
+}
+.chat-nav-btn:hover { background: var(--surface-2); color: var(--text); }
+
+@media (max-width: 860px) {
+  .chat-nav-btn { display: inline-flex; }
+  /* 会话选择只保留名字，菜单图标交给左侧导航键，避免两个「☰」混淆。 */
+  .session-picker-btn .glyph { display: none; }
+  .chat-topline .session-picker-btn { max-width: 52%; }
+  /* 抽屉里没有「折叠成图标栏」这回事，别给出无效按钮。 */
+  .sidebar-collapse { display: none; }
+}
+
+@media (max-width: 720px) {
+  /* 表格：窄屏保留可读列宽，横向滑动，而不是把每个字竖起来。 */
+  .table-wrap { overflow-x: auto; -webkit-overflow-scrolling: touch; overscroll-behavior-x: contain; }
+  .table-wrap > table { min-width: 720px; }
+  .table-wrap thead th { white-space: nowrap; }
+
+  /* 输入框工具条：固定一行，模型名过长时省略，不再把发送键挤到下一行。 */
+  .composer-row { flex-wrap: nowrap; min-width: 0; }
+  .composer-row .spacer { display: none; }
+  .composer-row > .action-menu-root,
+  .composer-row > .menu-select:not(.align-right),
+  .composer-row > #chat-mic,
+  .composer-row > #chat-send { flex: none; }
+  .composer-row #chat-mic {
+    width: 34px; height: 34px; flex: none; padding: 0;
+    border: 0; background: transparent; font-size: 0;
+  }
+  .composer-row #chat-mic::before { content: '🎤'; font-size: 16px; line-height: 1; }
+  .composer-row .menu-select.align-right { flex: 1 1 auto; min-width: 0; }
+  .composer-row .menu-select.align-right .menu-select-button {
+    width: 100%; max-width: none; min-width: 0; overflow: hidden; justify-content: flex-end;
+  }
+
+  /* 小节标题：标题和操作同一行，说明文字单独占一行。 */
+  .section-title {
+    display: grid; grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center; gap: 6px 10px;
+  }
+  .section-title h2 { grid-column: 1; grid-row: 1; }
+  .section-title .spacer { display: none; }
+  .section-title .muted.small { grid-column: 1 / -1; grid-row: 2; }
+  .section-title > button, .section-title > .btn {
+    grid-column: 2; grid-row: 1; justify-self: end;
+  }
+}
