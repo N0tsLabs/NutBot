@@ -457,7 +457,8 @@ export class RoundtableService {
       '请只输出 JSON，不要 Markdown：',
       '{"recommendation":"一句话推荐","reasons":["理由1","理由2"],"consensus":"各席位共识","dissent":"反方最强意见","confidence":"high|medium|low","needsUser":true,"nextSteps":["下一步1"]}',
       'recommendation 不超过 60 字，每条理由不超过 40 字，consensus 和 dissent 各不超过 80 字。',
-      '判断标准：信息不足、方案冲突无法收敛、或风险等级高且没有明确依据时，needsUser 设为 true。',
+      '判断标准：优先给出一个可逆、低风险的默认动作，不要因为信息不完整就只写“信息不足”。只有涉及用户偏好或授权、会造成不可逆后果、或两个方案都合理且无法从已知信息判断时，才把 needsUser 设为 true。',
+      'needsUser=true 时，recommendation 也必须是用户可以直接批准的下一步，不要写成“请确认信息”这类反问。',
     ].filter(Boolean).join('\n\n');
 
     let memo = null;

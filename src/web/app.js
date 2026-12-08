@@ -385,6 +385,7 @@ const state = {
     pendingPick: {},
     pendingDraft: {},
     pendingCollapsed: false,
+    roundtableHandled: {},
     approvalMode: localStorage.getItem('n0ts.approvalMode') || 'ask',
     planMode: false,
     goal: null,
@@ -2165,7 +2166,7 @@ function renderReplyBar() {
   );
 }
 
-function roundtableCardNode(data = {}) {
+function roundtableCardNode(data = {}, message = null, handled = false) {
   const memo = data.memo || {};
   const participants = Array.isArray(data.participants) ? data.participants : [];
   const rounds = Array.isArray(data.rounds) ? data.rounds : [];
@@ -2195,6 +2196,19 @@ function roundtableCardNode(data = {}) {
     ].filter(Boolean).join('\n');
   };
   const noteText = (value) => h('span', { class: 'summary-note-text', title: value }, value);
+  const whyDecision = String(memo.dissent || memo.consensus || '两席没有完全收敛，助理不替你拍板。').slice(0, 300);
+  const acceptDecision = async (event) => {
+    const button = event.currentTarget;
+    button.disabled = true;
+    if (message?.id) state.chat.roundtableHandled[message.id] = 'accepted';
+    await sendSuggestedText(`按决策圆桌的推荐继续：${memo.recommendation || '按推荐方案执行'}`);
+  };
+  const changeDecision = () => {
+    const input = $('#chat-input');
+    if (!input) return toast('先回到对话页再试', true);
+    input.value = `关于「${data.question || '刚才的决策'}」，我不按圆桌推荐执行，我的想法是：`;
+    input.focus();
+  };
 
   return h('div', { class: 'roundtable-card' },
     h('div', { class: 'roundtable-head' },
@@ -2204,6 +2218,23 @@ function roundtableCardNode(data = {}) {
       h('span', { class: 'roundtable-meta' }, `${participants.length} 个模型 · ${rounds.length} 轮 · ${tokenText} tokens`),
     ),
     h('div', { class: 'roundtable-question' }, data.question || ''),
+    memo.needsUser && !handled
+      ? h('div', { class: 'roundtable-decision' },
+        h('div', { class: 'roundtable-decision-head' },
+          h('span', { class: 'roundtable-decision-dot' }),
+          '需要你决定',
+        ),
+        h('div', { class: 'roundtable-decision-why' }, memo.dissent ? `主要分歧：${whyDecision}` : '两席没有完全收敛，助理不替你拍板。'),
+        h('div', { class: 'roundtable-decision-reco' },
+          h('span', {}, '建议'),
+          memo.recommendation || '没有形成明确推荐',
+        ),
+        h('div', { class: 'roundtable-decision-actions' },
+          h('button', { class: 'primary sm', onclick: acceptDecision }, '按推荐执行'),
+          h('button', { class: 'ghost sm', onclick: changeDecision }, '换个方案'),
+        ),
+      )
+      : null,
     h('table', { class: 'roundtable-table' },
       h('thead', {}, h('tr', {},
         h('th', {}, '席位'),
@@ -2239,7 +2270,6 @@ function roundtableCardNode(data = {}) {
           memo.dissent ? h('div', { class: 'summary-note warn' }, h('span', {}, '分歧'), noteText(memo.dissent)) : null,
         )
         : null,
-      memo.needsUser ? h('div', { class: 'summary-needs' }, '需要你拍板') : null,
     ),
     h('details', { class: 'roundtable-details' },
       h('summary', {}, '展开完整过程'),
@@ -2304,7 +2334,7 @@ function chatMessageNode(message, options = {}) {
 
   if (message.roundtable) {
     return h('div', { class: 'chat-msg assistant' },
-      h('div', { class: 'chat-bubble roundtable-bubble' }, roundtableCardNode(message.roundtable), metaNode),
+      h('div', { class: 'chat-bubble roundtable-bubble' }, roundtableCardNode(message.roundtable, message, Boolean(state.chat.roundtableHandled?.[message.id])), metaNode),
     );
   }
 
@@ -2616,6 +2646,7 @@ function messageSignature(message) {
     (message.images || []).map((item) => (typeof item === 'string' ? item : item?.sha)).join(','),
     (message.files || []).map((file) => file.name).join(','),
     message.taskCard?.status || '',
+    state.chat.roundtableHandled?.[message.id] || '',
   ]);
 }
 
@@ -2710,6 +2741,7 @@ function renderChatList(options = {}) {
     list.scrollTop = list.scrollHeight;
   }
   state.chat.nodeCache = nextCache;
+  renderPendingActions();
 }
 
 /**
@@ -3433,25 +3465,45 @@ function pendingTasks() {
     });
 }
 
+/** 主对话里已经给出结论、但还需要用户拍板的圆桌。只取最新一条未回复的。 */
+function pendingRoundtableMessages() {
+  const messages = state.chat.messages || [];
+  const handled = state.chat.roundtableHandled || {};
+  let lastUser = -1;
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    if (messages[index].role === 'user') { lastUser = index; break; }
+  }
+  return messages
+    .map((message, index) => ({ message, index }))
+    .filter(({ message, index }) => index > lastUser
+      && message.roundtable?.memo?.needsUser
+      && !handled[message.id])
+    .slice(-1);
+}
+
 function renderPendingActions(force = false) {
   const box = $('#pending-actions');
   if (!box) return;
   const tasks = pendingTasks();
-  if (!tasks.length) {
+  const roundtables = pendingRoundtableMessages();
+  if (!tasks.length && !roundtables.length) {
     box.classList.add('hidden');
     box.replaceChildren();
     box.dataset.sig = '';
     if (state.chat.pendingOpenId) state.chat.pendingOpenId = '';
     return;
   }
-  if (!tasks.some((task) => task.id === state.chat.pendingOpenId)) {
+  const ids = [...tasks.map((task) => task.id), ...roundtables.map(({ message }) => `rt:${message.id}`)];
+  if (!ids.includes(state.chat.pendingOpenId)) {
     state.chat.pendingOpenId = '';
   }
   const signature = [
     ...tasks.map((task) => `${task.id}:${task.status}:${JSON.stringify(task.decision || {})}:${task.lastLine || ''}`),
+    ...roundtables.map(({ message }) => `rt:${message.id}:${message.roundtable?.memo?.recommendation || ''}`),
     state.chat.pendingOpenId,
     state.chat.pendingCollapsed,
     JSON.stringify(state.chat.pendingPick),
+    JSON.stringify(state.chat.roundtableHandled),
   ].join('~');
   if (!force && box.dataset.sig === signature) return;
   box.dataset.sig = signature;
@@ -3460,7 +3512,7 @@ function renderPendingActions(force = false) {
   box.replaceChildren(
     h('div', { class: 'pending-actions-head' },
       h('span', { class: 'pending-actions-title' }, '需要你处理'),
-      h('span', { class: 'pending-actions-count' }, String(tasks.length)),
+      h('span', { class: 'pending-actions-count' }, String(tasks.length + roundtables.length)),
       h('span', { class: 'pending-actions-hint' }, '只显示需要你现在决定的事'),
       h('button', {
         class: 'pending-actions-toggle',
@@ -3470,7 +3522,10 @@ function renderPendingActions(force = false) {
         },
       }, state.chat.pendingCollapsed ? '展开' : '收起'),
     ),
-    h('div', { class: 'pending-actions-list' }, ...tasks.map((task) => pendingActionNode(task))),
+    h('div', { class: 'pending-actions-list' },
+      ...tasks.map((task) => pendingActionNode(task)),
+      ...roundtables.map(({ message }) => roundtablePendingNode(message)),
+    ),
   );
 }
 
@@ -3585,6 +3640,67 @@ function pendingActionNode(task) {
           },
         }, '先放着'),
         confirm,
+      ),
+    ));
+  }
+  return h('div', { class: `pending-action${open ? ' open' : ''}` }, ...children);
+}
+
+function roundtablePendingNode(message) {
+  const id = `rt:${message.id}`;
+  const open = state.chat.pendingOpenId === id;
+  const data = message.roundtable || {};
+  const memo = data.memo || {};
+  const question = String(data.question || '需要你选一个方向').slice(0, 300);
+  const why = String(memo.dissent || memo.consensus || '两席没有完全收敛，助理无法自行拍板。').slice(0, 300);
+  const row = h('button', {
+    class: 'pending-action-row',
+    onclick: () => {
+      state.chat.pendingOpenId = open ? '' : id;
+      renderPendingActions(true);
+    },
+  },
+  h('span', { class: 'task-tag wait' }, '待决策'),
+  h('span', { class: 'pending-action-title' }, '决策圆桌'),
+  h('span', { class: 'pending-action-question' }, question),
+  h('span', { class: 'pending-action-chev' }, '⌄'),
+  );
+  const children = [row];
+  if (open) {
+    const accept = async (event) => {
+      const button = event.currentTarget;
+      button.disabled = true;
+      state.chat.roundtableHandled[message.id] = 'accepted';
+      state.chat.pendingOpenId = '';
+      renderPendingActions(true);
+      await sendSuggestedText(`按决策圆桌的推荐继续：${memo.recommendation || '按推荐方案执行'}`);
+    };
+    children.push(h('div', { class: 'pending-action-detail' },
+      h('p', { class: 'pending-action-text' }, memo.dissent ? `主要分歧：${why}` : '两席没有完全收敛，助理不替你拍板。'),
+      h('div', { class: 'pending-rt-reco' },
+        h('span', { class: 'muted small' }, '建议'),
+        h('b', {}, memo.recommendation || '没有形成明确推荐'),
+      ),
+      h('div', { class: 'pending-action-foot' },
+        h('button', {
+          class: 'ghost sm',
+          onclick: () => {
+            const input = $('#chat-input');
+            if (!input) return;
+            input.value = `关于「${question}」，我不按圆桌推荐执行，我的想法是：`;
+            input.focus();
+            state.chat.pendingOpenId = '';
+            renderPendingActions(true);
+          },
+        }, '换个方案'),
+        h('button', {
+          class: 'ghost sm',
+          onclick: () => {
+            state.chat.pendingOpenId = '';
+            renderPendingActions(true);
+          },
+        }, '先放着'),
+        h('button', { class: 'primary sm', onclick: accept }, '按推荐执行'),
       ),
     ));
   }
@@ -4475,6 +4591,18 @@ function stopPushToTalk() {
   setTimeout(() => {
     api('/api/voice/ptt', { method: 'POST', body: { action: 'stop' } }).catch(() => {});
   }, 900);
+}
+
+/** 从卡片/待决策栏替用户发一句话，不用真的去点输入框。 */
+async function sendSuggestedText(text) {
+  const input = $('#chat-input');
+  if (!input) {
+    toast('先回到对话页再试', true);
+    return;
+  }
+  input.value = String(text || '').trim();
+  if (!input.value) return;
+  await sendChat();
 }
 
 async function sendChat() {
