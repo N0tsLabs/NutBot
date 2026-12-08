@@ -6631,11 +6631,12 @@ const views = {
     state.modelRequests = requests;
     await refreshRoundtable().catch(() => {});
     startModelRequestsPolling();
-    if (!['providers', 'employees'].includes(state.modelTab)) state.modelTab = 'providers';
+    if (!['providers', 'employees', 'roundtable'].includes(state.modelTab)) state.modelTab = 'providers';
 
     const tabs = UI.tabs([
       { id: 'providers', label: '模型' },
       { id: 'employees', label: '员工', badge: state.team.employees.length },
+      { id: 'roundtable', label: '决策圆桌' },
     ], state.modelTab, (id) => {
       state.modelTab = id;
       render({ silent: true });
@@ -6645,7 +6646,9 @@ const views = {
       tabs,
       state.modelTab === 'employees'
         ? teamView()
-        : modelsProvidersView(data, catalog));
+        : state.modelTab === 'roundtable'
+          ? h('div', {}, roundtableView(), decisionHistoryView())
+          : modelsProvidersView(data, catalog));
   },
 
   async automation() {
@@ -8409,8 +8412,6 @@ function startModelRequestsPolling() {
 function teamView() {
   const employees = state.team?.employees || [];
   return h('div', {},
-    roundtableView(),
-    decisionHistoryView(),
     UI.sectionTitle('员工模型分配', {
       sub: `${employees.length} 个员工 · 配置会同步到所有设备`,
       actions: [h('button', { class: 'ghost sm', onclick: openHireEmployee }, '＋ 招聘员工')],
