@@ -1950,6 +1950,22 @@
     document.body.classList.remove("rail-open");
     $("#railToggle").setAttribute("aria-expanded", "false");
   }
+  window.NutBotOfficeBack = () => {
+    const sharePop = $("#sharePop");
+    if (sharePop && !sharePop.hidden) {
+      sharePop.hidden = true;
+      return true;
+    }
+    if (state.sessionOpen) {
+      closeSession();
+      return true;
+    }
+    if (document.body.classList.contains("rail-open")) {
+      closeDrawer();
+      return true;
+    }
+    return false;
+  };
   $("#mainCard").addEventListener("click", () => openSession("main"));
   $("#assistantHit").addEventListener("click", () => openSession("main"));
   $("#backBtn").addEventListener("click", closeSession);

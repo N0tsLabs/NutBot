@@ -2125,6 +2125,24 @@
     $('#railToggle').setAttribute('aria-expanded', 'false');
   }
 
+  /** 手机返回键先进来问一句：弹层 / 会话 / 侧栏能关就先关。 */
+  window.NutBotOfficeBack = () => {
+    const sharePop = $('#sharePop');
+    if (sharePop && !sharePop.hidden) {
+      sharePop.hidden = true;
+      return true;
+    }
+    if (state.sessionOpen) {
+      closeSession();
+      return true;
+    }
+    if (document.body.classList.contains('rail-open')) {
+      closeDrawer();
+      return true;
+    }
+    return false;
+  };
+
   /* ------------------------------------------------------------------ *
    * 事件绑定
    * ------------------------------------------------------------------ */

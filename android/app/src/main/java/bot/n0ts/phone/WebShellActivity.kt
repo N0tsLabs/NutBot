@@ -369,10 +369,15 @@ class WebShellActivity : AppCompatActivity() {
     }
 
     override fun onBackPressed() {
-        if (::webView.isInitialized && webView.canGoBack()) {
-            webView.goBack()
-        } else {
+        if (!::webView.isInitialized) {
             super.onBackPressed()
+            return
+        }
+        // 先让网页关掉弹窗 / 侧栏，再走 WebView 路由历史；否则按返回键会把
+        // 打开着的抽屉和弹窗直接带走，看起来像“点返回就退出页面”。
+        webView.evaluateJavascript("window.NutBotHandleBack ? window.NutBotHandleBack() : false") { result ->
+            if (result == "true") return@evaluateJavascript
+            if (webView.canGoBack()) webView.goBack() else super.onBackPressed()
         }
     }
 

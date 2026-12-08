@@ -548,7 +548,11 @@ function menuSelect({
     root.classList.remove("open");
     query = "";
     activeIndex = -1;
-    if (search) search.querySelector("input").value = "";
+    if (search) {
+      const input = search.querySelector("input");
+      input.value = "";
+      if (document.activeElement === input) input.blur();
+    }
     if (onDoc) {
       document.removeEventListener("pointerdown", onDoc, true);
       onDoc = null;
@@ -590,6 +594,7 @@ function menuSelect({
     }, item.label)) : [h("div", { class: "menu-empty" }, searchable ? "没有匹配的模型" : "没有选项")]);
   };
   const open = () => {
+    var _a2, _b2;
     root.classList.add("open");
     popup.classList.remove("hidden");
     query = "";
@@ -601,10 +606,14 @@ function menuSelect({
       if (!root.contains(pointer.target)) close();
     };
     document.addEventListener("pointerdown", onDoc, true);
-    if (search) setTimeout(() => {
-      var _a2;
-      return (_a2 = search.querySelector("input")) == null ? void 0 : _a2.focus();
+    if (search && shouldAutoFocusInput()) setTimeout(() => {
+      var _a3;
+      return (_a3 = search.querySelector("input")) == null ? void 0 : _a3.focus();
     }, 0);
+    if (!shouldAutoFocusInput()) {
+      (_b2 = (_a2 = root.closest(".chat-composer")) == null ? void 0 : _a2.querySelector("textarea")) == null ? void 0 : _b2.blur();
+      button.blur();
+    }
   };
   button.addEventListener("click", (event) => {
     event.stopPropagation();
@@ -665,12 +674,17 @@ function actionMenu({ id = "", icon = "＋", title = "" } = {}, items = []) {
     }
   };
   const open = () => {
+    var _a2, _b2;
     root.classList.add("open");
     popup.classList.remove("hidden");
     onDoc = (pointer) => {
       if (!root.contains(pointer.target)) close();
     };
     document.addEventListener("pointerdown", onDoc, true);
+    if (!shouldAutoFocusInput()) {
+      (_b2 = (_a2 = root.closest(".chat-composer")) == null ? void 0 : _a2.querySelector("textarea")) == null ? void 0 : _b2.blur();
+      button.blur();
+    }
   };
   const build = (list) => {
     popup.replaceChildren(...list.map((item) => h(
@@ -974,6 +988,12 @@ async function boot() {
   api("/api/voice/status").then((voice) => {
     if (voice == null ? void 0 : voice.hotkey) state.voice.hotkey = voice.hotkey;
     applyVoiceState(voice);
+  }).catch(() => {
+  });
+  api("/api/models/quick").then((quick) => {
+    if (!quick) return;
+    state.chat.quickModels = quick;
+    updateChatMeta();
   }).catch(() => {
   });
   connectEvents();
@@ -2886,7 +2906,8 @@ function updateChatMeta() {
   const run = state.chat.lastRun;
   const workspace = ((_d2 = currentSession()) == null ? void 0 : _d2.workdir) || state.workspace || "";
   const providerBalance = currentProviderBalanceText();
-  const parts = [device, model, providerBalance, workspace ? `工作区 ${truncate(workspace, 52)}` : ""];
+  const showWorkspace = !window.matchMedia("(max-width: 720px)").matches;
+  const parts = [device, model, providerBalance, showWorkspace && workspace ? `工作区 ${truncate(workspace, 52)}` : ""];
   if (run) {
     if (run.steps) parts.push(`${run.steps} 步`);
     if (run.tools) parts.push(`${run.tools} 次工具`);
@@ -4060,7 +4081,13 @@ function openSessionManager() {
     )
   ), { className: "session-manager-modal" });
   renderList();
-  search.focus();
+  if (shouldAutoFocusInput()) search.focus();
+  else {
+    setTimeout(() => {
+      var _a2, _b2;
+      if ((_b2 = (_a2 = document.activeElement) == null ? void 0 : _a2.classList) == null ? void 0 : _b2.contains("session-manager-search")) document.activeElement.blur();
+    }, 50);
+  }
 }
 async function switchSession(sid) {
   if (state.chat.sessionId === sid) return;
@@ -4806,6 +4833,7 @@ async function sendChat() {
   state.chat.pending = true;
   state.chat.lastRun = null;
   input.value = "";
+  input.dispatchEvent(new Event("input", { bubbles: true }));
   updateChatChrome();
   scheduleChatRender({ scroll: true });
   try {
@@ -4869,6 +4897,23 @@ window.NutBotOpenSession = (sid) => {
   if (!state.bootstrap) return;
   navigate("assistant");
   void openSessionFromOffice(sid || "main");
+};
+window.NutBotHandleBack = () => {
+  var _a2, _b2;
+  const root = $("#modal-root");
+  if (root && !root.classList.contains("hidden")) {
+    closeModal();
+    return true;
+  }
+  if ((_a2 = $("#sidebar")) == null ? void 0 : _a2.classList.contains("open")) {
+    closeMobileSidebar();
+    return true;
+  }
+  if (state.route === "console") {
+    const office = (_b2 = document.querySelector(".office-frame")) == null ? void 0 : _b2.contentWindow;
+    if (office && typeof office.NutBotOfficeBack === "function" && office.NutBotOfficeBack()) return true;
+  }
+  return false;
 };
 async function compactChat() {
   try {
@@ -5777,7 +5822,7 @@ const views = {
     const theme = document.documentElement.dataset.theme || "dark";
     const frame = h("iframe", {
       class: "office-frame",
-      src: `/office.html?embed=1&console=1&theme=${encodeURIComponent(theme)}&v=5`,
+      src: `/office.html?embed=1&console=1&theme=${encodeURIComponent(theme)}&v=6`,
       title: "办公室"
     });
     frame.addEventListener("load", () => sendOfficeAuth(frame));
@@ -5854,7 +5899,7 @@ const views = {
     var _a2, _b2;
     await refreshChat().catch(() => {
     });
-    const input = h("textarea", { id: "chat-input", rows: "2", placeholder: "和坚果说点什么…" });
+    const input = h("textarea", { id: "chat-input", rows: "1", placeholder: "和坚果说点什么…" });
     const send = h("button", { id: "chat-send", class: "primary", title: "发送（Enter）", onclick: () => sendChat() }, "↑");
     const stop = h("button", { id: "chat-stop", class: "ghost sm hidden", onclick: () => stopChat() }, "停止");
     const mic = h("button", {
@@ -6001,8 +6046,14 @@ const views = {
         for (const file of files) addChatFile(file);
       }
     });
+    const autosizeInput = () => {
+      input.style.height = "auto";
+      input.style.height = `${Math.min(input.scrollHeight, 132)}px`;
+    };
+    input.addEventListener("input", autosizeInput);
     setTimeout(() => {
       if (shouldAutoFocusInput()) input.focus();
+      autosizeInput();
       renderPendingImages();
       renderReplyBar();
       updatePttButton();
@@ -8287,6 +8338,7 @@ function confirmDialog({ title = "确认", message = "", detail = "", confirmTex
   });
 }
 function openModal(content, options = {}) {
+  closeMobileSidebar();
   closeModal();
   const root = $("#modal-root");
   root.classList.remove("hidden");

@@ -186,12 +186,13 @@
     border-radius: 7px;
     background: var(--surface-2);
     display: flex;
-    align-items: baseline;
+    align-items: center;
+    justify-content: center;
     gap: 6px;
     white-space: nowrap;
   }
   .clock-btn:hover { border-color: var(--line-strong); }
-  .clock-btn b { font-size: 12.5px; font-weight: 650; font-variant-numeric: tabular-nums; }
+  .clock-btn b { font-size: 12.5px; font-weight: 650; line-height: 1; font-variant-numeric: tabular-nums; }
   .clock-btn span { font-size: 10.5px; color: var(--muted); }
   .clock-btn .preview-tag {
     display: none;
@@ -1215,6 +1216,8 @@
     .stats { overflow-x: auto; scrollbar-width: none; }
     .stats::-webkit-scrollbar { display: none; }
     .clock-btn .period { display: none; }
+    /* 手机顶栏空间紧，演示标签会把时钟按钮撑出屏幕；时间本身已经会变化。 */
+    .clock-btn.preview .preview-tag { display: none; }
     .workspace { grid-template-columns: minmax(0, 1fr); }
     .rail {
       position: fixed;
@@ -1885,6 +1888,6 @@
 
 <script src="/ui-components.js?v=6"></script>
 <script src="/polyfills.js?v=1"></script>
-<script src="/office.js?v=13"></script>
+<script src="/office.js?v=14"></script>
 </body>
 </html>

@@ -609,7 +609,12 @@ function menuSelect({
     root.classList.remove('open');
     query = '';
     activeIndex = -1;
-    if (search) search.querySelector('input').value = '';
+    if (search) {
+      const input = search.querySelector('input');
+      input.value = '';
+      // 手机上从搜索框选完模型后，键盘应该跟着菜单一起收起。
+      if (document.activeElement === input) input.blur();
+    }
     if (onDoc) {
       document.removeEventListener('pointerdown', onDoc, true);
       onDoc = null;
@@ -662,7 +667,15 @@ function menuSelect({
       if (!root.contains(pointer.target)) close();
     };
     document.addEventListener('pointerdown', onDoc, true);
-    if (search) setTimeout(() => search.querySelector('input')?.focus(), 0);
+    // 手机上下拉框一打开就聚焦搜索会立刻弹键盘，把模型列表挡掉一半；
+    // 需要搜索时用户会自己点输入框。桌面端保持原来的自动聚焦。
+    if (search && shouldAutoFocusInput()) setTimeout(() => search.querySelector('input')?.focus(), 0);
+    // 触屏上按钮获得焦点会让整个输入框出现聚焦边框，看起来像“点中了输入框”；
+    // 菜单已经展开，收起按钮焦点更符合触屏操作。
+    if (!shouldAutoFocusInput()) {
+      root.closest('.chat-composer')?.querySelector('textarea')?.blur();
+      button.blur();
+    }
   };
 
   button.addEventListener('click', (event) => {
@@ -735,6 +748,12 @@ function actionMenu({ id = '', icon = '＋', title = '' } = {}, items = []) {
       if (!root.contains(pointer.target)) close();
     };
     document.addEventListener('pointerdown', onDoc, true);
+    // 触屏上按钮获得焦点会把整个输入区点亮，看起来像输入框被选中；
+    // 菜单已经展开，收起按钮焦点即可。
+    if (!shouldAutoFocusInput()) {
+      root.closest('.chat-composer')?.querySelector('textarea')?.blur();
+      button.blur();
+    }
   };
   const build = (list) => {
     popup.replaceChildren(...list.map((item) => h('button', {
@@ -1055,6 +1074,14 @@ async function boot() {
     .then((voice) => {
       if (voice?.hotkey) state.voice.hotkey = voice.hotkey;
       applyVoiceState(voice);
+    })
+    .catch(() => {});
+  // 非对话页也要能显示当前默认模型（底部状态栏）；否则刚启动时只显示“未配置模型”。
+  api('/api/models/quick')
+    .then((quick) => {
+      if (!quick) return;
+      state.chat.quickModels = quick;
+      updateChatMeta();
     })
     .catch(() => {});
   connectEvents();
@@ -3020,7 +3047,9 @@ function updateChatMeta() {
   const run = state.chat.lastRun;
   const workspace = currentSession()?.workdir || state.workspace || '';
   const providerBalance = currentProviderBalanceText();
-  const parts = [device, model, providerBalance, workspace ? `工作区 ${truncate(workspace, 52)}` : ''];
+  // 手机底栏只有一行，工作区路径太长会把它挤到只剩省略号；路径去设置里看。
+  const showWorkspace = !window.matchMedia('(max-width: 720px)').matches;
+  const parts = [device, model, providerBalance, showWorkspace && workspace ? `工作区 ${truncate(workspace, 52)}` : ''];
   if (run) {
     if (run.steps) parts.push(`${run.steps} 步`);
     if (run.tools) parts.push(`${run.tools} 次工具`);
@@ -4145,7 +4174,14 @@ function openSessionManager() {
     ),
   ), { className: 'session-manager-modal' });
   renderList();
-  search.focus();
+  if (shouldAutoFocusInput()) search.focus();
+  else {
+    // 从会话选择器替换成管理弹窗时，浏览器仍会把焦点落到第一个输入框；
+    // 手机上看列表不需要键盘，等焦点落定后收起来。
+    setTimeout(() => {
+      if (document.activeElement?.classList?.contains('session-manager-search')) document.activeElement.blur();
+    }, 50);
+  }
 }
 
 /** 向上翻页：把更早的 60 条接在前面，并保持滚动位置。 */
@@ -4889,6 +4925,7 @@ async function sendChat() {
   state.chat.pending = true;
   state.chat.lastRun = null;
   input.value = '';
+  input.dispatchEvent(new Event('input', { bubbles: true }));
   updateChatChrome();
   scheduleChatRender({ scroll: true });
   try {
@@ -4958,6 +4995,24 @@ window.NutBotOpenSession = (sid) => {
   if (!state.bootstrap) return;
   navigate('assistant');
   void openSessionFromOffice(sid || 'main');
+};
+
+/** Android 返回键：先关弹窗 / 抽屉，再交给 WebView 历史。 */
+window.NutBotHandleBack = () => {
+  const root = $('#modal-root');
+  if (root && !root.classList.contains('hidden')) {
+    closeModal();
+    return true;
+  }
+  if ($('#sidebar')?.classList.contains('open')) {
+    closeMobileSidebar();
+    return true;
+  }
+  if (state.route === 'console') {
+    const office = document.querySelector('.office-frame')?.contentWindow;
+    if (office && typeof office.NutBotOfficeBack === 'function' && office.NutBotOfficeBack()) return true;
+  }
+  return false;
 };
 
 /** /compact：手动把较早的对话压成摘要。 */
@@ -5825,7 +5880,7 @@ const views = {
     const theme = document.documentElement.dataset.theme || 'dark';
     const frame = h('iframe', {
       class: 'office-frame',
-      src: `/office.html?embed=1&console=1&theme=${encodeURIComponent(theme)}&v=5`,
+      src: `/office.html?embed=1&console=1&theme=${encodeURIComponent(theme)}&v=6`,
       title: '办公室',
     });
     frame.addEventListener('load', () => sendOfficeAuth(frame));
@@ -5884,7 +5939,7 @@ const views = {
 
   async assistant() {
     await refreshChat().catch(() => {});
-    const input = h('textarea', { id: 'chat-input', rows: '2', placeholder: '和坚果说点什么…' });
+    const input = h('textarea', { id: 'chat-input', rows: '1', placeholder: '和坚果说点什么…' });
     const send = h('button', { id: 'chat-send', class: 'primary', title: '发送（Enter）', onclick: () => sendChat() }, '↑');
     const stop = h('button', { id: 'chat-stop', class: 'ghost sm hidden', onclick: () => stopChat() }, '停止');
     const mic = h('button', {
@@ -6044,8 +6099,15 @@ const views = {
         for (const file of files) addChatFile(file);
       }
     });
+    // 默认只占一行，输入多行时再长高；手机上不会一进来就占半个屏幕。
+    const autosizeInput = () => {
+      input.style.height = 'auto';
+      input.style.height = `${Math.min(input.scrollHeight, 132)}px`;
+    };
+    input.addEventListener('input', autosizeInput);
     setTimeout(() => {
       if (shouldAutoFocusInput()) input.focus();
+      autosizeInput();
       renderPendingImages();
       renderReplyBar();
       updatePttButton();
@@ -8080,6 +8142,8 @@ function confirmDialog({ title = '确认', message = '', detail = '', confirmTex
 }
 
 function openModal(content, options = {}) {
+  // 从手机抽屉里打开弹窗时，先把抽屉收起来，否则弹窗会被侧栏和遮罩挡在后面。
+  closeMobileSidebar();
   closeModal();
   const root = $('#modal-root');
   root.classList.remove('hidden');

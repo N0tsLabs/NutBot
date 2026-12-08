@@ -2186,12 +2186,38 @@ body.embed-chat .chat-list { padding-top: 12px; }
   .chat-nav-btn { display: inline-flex; }
   /* 会话选择只保留名字，菜单图标交给左侧导航键，避免两个「☰」混淆。 */
   .session-picker-btn .glyph { display: none; }
+  .session-picker-btn::after {
+    content: '⌄'; flex: none; margin-left: 2px;
+    color: var(--text-faint); font-size: 11px; line-height: 1;
+  }
   .chat-topline .session-picker-btn { max-width: 52%; }
   /* 抽屉里没有「折叠成图标栏」这回事，别给出无效按钮。 */
   .sidebar-collapse { display: none; }
 }
 
 @media (max-width: 720px) {
+  /* 手机输入区尽量紧凑：单行输入 + 一行按钮，别占掉半个屏幕。 */
+  .chat-composer { padding: 8px 12px; gap: 4px; border-radius: 18px; }
+  .chat-composer textarea {
+    min-height: 36px; max-height: 132px; overflow-y: auto;
+    font-size: 14.5px; line-height: 1.5; padding: 2px;
+  }
+
+  /* 底部状态栏收成一行，放不下的工作区路径省略，不再占两行。 */
+  .app-status {
+    flex-wrap: nowrap; gap: 8px;
+    padding: 4px 12px calc(6px + env(safe-area-inset-bottom));
+  }
+  .app-status-left { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+  /* 设置页标签较多，手机上压成一行；真放不下再横向滑动。 */
+  .settings-tabs {
+    flex-wrap: nowrap; gap: 0; overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .settings-tabs::-webkit-scrollbar { display: none; }
+  .settings-tabs button { padding: 8px 6px; }
+
   /* 表格：窄屏保留可读列宽，横向滑动，而不是把每个字竖起来。 */
   .table-wrap { overflow-x: auto; -webkit-overflow-scrolling: touch; overscroll-behavior-x: contain; }
   .table-wrap > table { min-width: 720px; }
