@@ -603,10 +603,12 @@ function menuSelect({
   let query = '';
   let activeIndex = -1;
   let onDoc = null;
+  let onPlace = null;
 
   const close = () => {
     popup.classList.add('hidden');
     root.classList.remove('open');
+    root.classList.remove('drop-up');
     query = '';
     activeIndex = -1;
     if (search) {
@@ -618,6 +620,11 @@ function menuSelect({
     if (onDoc) {
       document.removeEventListener('pointerdown', onDoc, true);
       onDoc = null;
+    }
+    if (onPlace) {
+      window.removeEventListener('resize', onPlace);
+      window.removeEventListener('scroll', onPlace, true);
+      onPlace = null;
     }
   };
   const filtered = () => {
@@ -655,6 +662,16 @@ function menuSelect({
       : [h('div', { class: 'menu-empty' }, searchable ? '没有匹配的模型' : '没有选项')]));
   };
 
+  const placePopup = () => {
+    if (!root.classList.contains('open')) return;
+    const rect = button.getBoundingClientRect();
+    const height = Math.min(popup.scrollHeight || 240, 300);
+    const below = window.innerHeight - rect.bottom - 12;
+    const above = rect.top - 12;
+    // 默认向下；只有下面放不下、上面更宽裕时才翻上去。
+    root.classList.toggle('drop-up', below < Math.min(height, 220) && above > below);
+  };
+
   const open = () => {
     root.classList.add('open');
     popup.classList.remove('hidden');
@@ -663,6 +680,12 @@ function menuSelect({
     const visible = filtered();
     activeIndex = Math.max(0, visible.findIndex((item) => item.value === current));
     render();
+    requestAnimationFrame(placePopup);
+    if (!onPlace) {
+      onPlace = () => placePopup();
+      window.addEventListener('resize', onPlace);
+      window.addEventListener('scroll', onPlace, true);
+    }
     onDoc = (pointer) => {
       if (!root.contains(pointer.target)) close();
     };
@@ -9683,6 +9706,7 @@ function openEventRuleForm(rule = null, rules = []) {
   const event = menuSelect({
     value: current.event || 'task.failed',
     options: Object.entries(EVENT_LABELS_UI).map(([value, label]) => ({ value, label })),
+    onChange: () => renderFields(),
   });
   const action = menuSelect({
     value: current.action || 'notify',
@@ -9691,11 +9715,13 @@ function openEventRuleForm(rule = null, rules = []) {
       { value: 'task', label: '开一个任务' },
       { value: 'skill', label: '运行技能' },
     ],
+    onChange: () => renderFields(),
   });
   const prompt = h('textarea', { rows: '4', placeholder: '可选：附加说明，或让任务做什么' }, current.prompt || '');
   const executor = menuSelect({
     value: current.executor || 'agent',
     options: [{ value: 'agent', label: 'Agent 任务' }, { value: 'shell', label: 'Shell 命令' }],
+    onChange: () => renderFields(),
   });
   const command = h('input', { value: current.command || '', placeholder: 'shell 命令，例如 npm test' });
   const skill = h('input', { value: current.skill || '', placeholder: '技能名，例如 release-check' });
@@ -9727,11 +9753,7 @@ function openEventRuleForm(rule = null, rules = []) {
   event.onChange = renderFields;
   action.onChange = renderFields;
   executor.onChange = renderFields;
-  // menuSelect 没有暴露 onChange 的 setter，这里用按钮点击后的重绘兜底。
-  const refresh = () => setTimeout(renderFields, 0);
-  event.el.addEventListener('click', refresh);
-  action.el.addEventListener('click', refresh);
-  executor.el.addEventListener('click', refresh);
+  // menuSelect 的 onChange 在构造时绑定；这里的赋值只是兼容旧调用，不参与重绘。
   renderFields();
   const submit = async () => {
     try {

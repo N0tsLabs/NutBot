@@ -1025,10 +1025,12 @@ td.nowrap { white-space: nowrap; }
 .menu-select { position: relative; display: inline-flex; min-width: 0; max-width: 100%; justify-self: start; align-self: center; }
 .menu-select-button {
   display: inline-flex; align-items: center; gap: 6px; max-width: 240px;
-  border: 0; background: transparent; color: var(--text-dim);
-  font-size: 12px; padding: 6px 8px; border-radius: 9px; cursor: pointer;
+  border: 1px solid var(--line-soft); background: var(--surface-2); color: var(--text-dim);
+  font-size: 12px; padding: 7px 10px; border-radius: 9px; cursor: pointer;
 }
-.menu-select-button:hover, .menu-select.open .menu-select-button { background: var(--surface-2); color: var(--text); }
+.menu-select-button:hover, .menu-select.open .menu-select-button {
+  background: var(--surface-3); border-color: var(--line); color: var(--text);
+}
 .menu-select-button:disabled { opacity: 0.6; cursor: default; }
 .menu-select-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .menu-select-caret {
@@ -1038,12 +1040,13 @@ td.nowrap { white-space: nowrap; }
 }
 .menu-select.open .menu-select-caret { transform: rotate(-135deg) translate(-1px, -1px); margin-top: 2px; }
 .menu-select-popup {
-  position: absolute; bottom: calc(100% + 6px); left: 0; right: auto; z-index: 60;
+  position: absolute; top: calc(100% + 6px); bottom: auto; left: 0; right: auto; z-index: 60;
   min-width: 180px; max-width: 280px; max-height: 300px; overflow: auto;
   padding: 6px; border-radius: 12px;
   background: var(--surface-2); border: 1px solid var(--line);
   box-shadow: 0 18px 50px rgba(0, 0, 0, 0.5);
 }
+.menu-select.drop-up .menu-select-popup { top: auto; bottom: calc(100% + 6px); }
 .menu-select-popup.hidden { display: none; }
 .menu-select.align-right .menu-select-popup { left: auto; right: 0; }
 .menu-item {

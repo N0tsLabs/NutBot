@@ -543,9 +543,11 @@ function menuSelect({
   let query = "";
   let activeIndex = -1;
   let onDoc = null;
+  let onPlace = null;
   const close = () => {
     popup.classList.add("hidden");
     root.classList.remove("open");
+    root.classList.remove("drop-up");
     query = "";
     activeIndex = -1;
     if (search) {
@@ -556,6 +558,11 @@ function menuSelect({
     if (onDoc) {
       document.removeEventListener("pointerdown", onDoc, true);
       onDoc = null;
+    }
+    if (onPlace) {
+      window.removeEventListener("resize", onPlace);
+      window.removeEventListener("scroll", onPlace, true);
+      onPlace = null;
     }
   };
   const filtered = () => {
@@ -593,6 +600,14 @@ function menuSelect({
       }
     }, item.label)) : [h("div", { class: "menu-empty" }, searchable ? "没有匹配的模型" : "没有选项")]);
   };
+  const placePopup = () => {
+    if (!root.classList.contains("open")) return;
+    const rect = button.getBoundingClientRect();
+    const height = Math.min(popup.scrollHeight || 240, 300);
+    const below = window.innerHeight - rect.bottom - 12;
+    const above = rect.top - 12;
+    root.classList.toggle("drop-up", below < Math.min(height, 220) && above > below);
+  };
   const open = () => {
     var _a2, _b2;
     root.classList.add("open");
@@ -602,6 +617,12 @@ function menuSelect({
     const visible = filtered();
     activeIndex = Math.max(0, visible.findIndex((item) => item.value === current));
     render2();
+    requestAnimationFrame(placePopup);
+    if (!onPlace) {
+      onPlace = () => placePopup();
+      window.addEventListener("resize", onPlace);
+      window.addEventListener("scroll", onPlace, true);
+    }
     onDoc = (pointer) => {
       if (!root.contains(pointer.target)) close();
     };
@@ -10081,7 +10102,8 @@ function openEventRuleForm(rule = null, rules = []) {
   const name = h("input", { value: current.name || "", placeholder: "例如：任务失败时通知我" });
   const event = menuSelect({
     value: current.event || "task.failed",
-    options: Object.entries(EVENT_LABELS_UI).map(([value, label]) => ({ value, label }))
+    options: Object.entries(EVENT_LABELS_UI).map(([value, label]) => ({ value, label })),
+    onChange: () => renderFields()
   });
   const action = menuSelect({
     value: current.action || "notify",
@@ -10089,12 +10111,14 @@ function openEventRuleForm(rule = null, rules = []) {
       { value: "notify", label: "通知我" },
       { value: "task", label: "开一个任务" },
       { value: "skill", label: "运行技能" }
-    ]
+    ],
+    onChange: () => renderFields()
   });
   const prompt = h("textarea", { rows: "4", placeholder: "可选：附加说明，或让任务做什么" }, current.prompt || "");
   const executor = menuSelect({
     value: current.executor || "agent",
-    options: [{ value: "agent", label: "Agent 任务" }, { value: "shell", label: "Shell 命令" }]
+    options: [{ value: "agent", label: "Agent 任务" }, { value: "shell", label: "Shell 命令" }],
+    onChange: () => renderFields()
   });
   const command = h("input", { value: current.command || "", placeholder: "shell 命令，例如 npm test" });
   const skill = h("input", { value: current.skill || "", placeholder: "技能名，例如 release-check" });
@@ -10122,10 +10146,6 @@ function openEventRuleForm(rule = null, rules = []) {
   event.onChange = renderFields;
   action.onChange = renderFields;
   executor.onChange = renderFields;
-  const refresh = () => setTimeout(renderFields, 0);
-  event.el.addEventListener("click", refresh);
-  action.el.addEventListener("click", refresh);
-  executor.el.addEventListener("click", refresh);
   renderFields();
   const submit = async () => {
     try {
