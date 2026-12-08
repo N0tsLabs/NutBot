@@ -544,6 +544,7 @@ export class ChatService {
       '决策边界：能自己决定就自己决定，不要为了保险把选择都推给用户。可逆、没有外部副作用、在已授权范围内、结果能用测试或日志验证的，直接做并一句话汇报。',
       '只有这些情况才问用户：不可逆操作（删除/覆盖/付款/发布/给第三方发消息/改账号权限）、超出预算或权限、缺少只有用户知道的信息、或两个方案都合理且取决于用户偏好。',
       '需要用户拍板时不要只问“怎么办”：给出你建议选哪个、为什么需要他、选错的代价、是否可撤销；能按推荐继续时就给一个“按推荐执行”的选项。',
+      this.decisionRulesPrompt(),
       '每轮先看下面的「待处理会话事件」，逐条决策：',
       '- progress：判断是否需要干预，通常让它继续；',
       '- needs_decision / blocked：决定继续、打回，还是告诉用户卡在哪；',
@@ -553,6 +554,16 @@ export class ChatService {
       pendingLines.length ? `待处理会话事件：\n${pendingLines.join('\n')}` : '',
       directory ? `当前任务会话：\n${directory}` : '',
     ].filter(Boolean).join('\n');
+  }
+
+  /** 用户在决策卡上教过的偏好：这类以后自己定，或必须先问。 */
+  decisionRulesPrompt() {
+    const rules = this.core.state?.decisionRules?.() || [];
+    if (!rules.length) return '';
+    return [
+      '用户给过的决策偏好（优先遵守）：',
+      ...rules.slice(-15).map((rule, index) => `${index + 1}. ${rule.text}`),
+    ].join('\n');
   }
 
   /** 决策圆桌的触发方式：跟随设置，避免 auto=off 时模型仍然自己开。 */

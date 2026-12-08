@@ -284,9 +284,22 @@ class PhoneConnectionService : Service() {
         val messages = data.optJSONArray("messages") ?: return
         if (messages.length() == 0) return
         val last = messages.optJSONObject(messages.length() - 1) ?: return
-        if (last.optString("role") != "assistant") return
-        val id = last.optString("id")
-        val text = last.optString("text").ifEmpty { if (last.optJSONArray("images")?.length() ?: 0 > 0) "发来一张图片" else "" }
+        var message = last
+        var title = "小豆"
+        var text = last.optString("text").ifEmpty { if (last.optJSONArray("images")?.length() ?: 0 > 0) "发来一张图片" else "" }
+        var isDecision = false
+        for (index in messages.length() - 1 downTo maxOf(0, messages.length() - 3)) {
+            val item = messages.optJSONObject(index) ?: continue
+            val roundtable = item.optJSONObject("roundtable") ?: continue
+            if (!roundtable.optBoolean("needsUser")) continue
+            message = item
+            title = "需要你拍板"
+            text = "建议：" + roundtable.optString("recommendation").ifEmpty { roundtable.optString("question") }
+            isDecision = true
+            break
+        }
+        if (!isDecision && last.optString("role") != "assistant") return
+        val id = message.optString("id")
         if (id.isEmpty() || text.isEmpty()) return
         val prefs = getSharedPreferences("nutbot", MODE_PRIVATE)
         if (prefs.getString("lastNotified", "") == id) return
@@ -311,7 +324,7 @@ class PhoneConnectionService : Service() {
         manager.notify(
             77,
             builder
-                .setContentTitle("小豆")
+                .setContentTitle(title)
                 .setContentText(text.take(60))
                 .setSmallIcon(android.R.drawable.stat_notify_chat)
                 .setContentIntent(pending)

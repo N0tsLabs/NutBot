@@ -140,6 +140,9 @@ export function createApi(core) {
     ['GET', '/api/roundtable', 'admin', getRoundtable],
     ['PUT', '/api/roundtable', 'admin', updateRoundtable],
     ['POST', '/api/roundtable/run', 'admin', runRoundtable],
+    ['GET', '/api/decisions', 'admin', getDecisions],
+    ['POST', '/api/decisions/rules', 'admin', addDecisionRuleApi],
+    ['DELETE', '/api/decisions/rules', 'admin', removeDecisionRuleApi],
     ['GET', '/api/permissions', 'admin', permissionsSummary],
     ['GET', '/api/history', 'admin', listFileHistory],
     ['GET', '/api/history/:id', 'admin', getFileHistory],
@@ -1689,6 +1692,13 @@ async function phonePanel({ core, body }) {
         tool: message.tool || '',
         runId: message.runId || '',
         runMs: message.runMs ?? null,
+        ...(message.roundtable ? {
+          roundtable: {
+            needsUser: message.roundtable.memo?.needsUser === true,
+            question: String(message.roundtable.question || '').slice(0, 300),
+            recommendation: String(message.roundtable.memo?.recommendation || '').slice(0, 500),
+          },
+        } : {}),
       })),
     };
   }
@@ -3103,6 +3113,8 @@ async function getRoundtable({ core }) {
     config: core.state.roundtable(),
     models: (await core.roundtable?.models?.()) || [],
     usage: core.roundtable?.usageToday?.() || { date: '', tokens: 0, runs: 0 },
+    rules: core.state.decisionRules(),
+    recent: core.state.decisionLog(),
   };
 }
 
@@ -3114,6 +3126,8 @@ async function updateRoundtable({ core, body }) {
     config,
     models: (await core.roundtable?.models?.()) || [],
     usage: core.roundtable?.usageToday?.() || { date: '', tokens: 0, runs: 0 },
+    rules: core.state.decisionRules(),
+    recent: core.state.decisionLog(),
   };
 }
 
@@ -3145,6 +3159,37 @@ async function runRoundtable({ core, body }) {
     /* 结果已经返回 */
   }
   return { ok: true, result };
+}
+
+function getDecisions({ core }) {
+  assertInitialized(core);
+  return {
+    ok: true,
+    rules: core.state.decisionRules(),
+    recent: core.state.decisionLog(),
+  };
+}
+
+function addDecisionRuleApi({ core, body }) {
+  assertInitialized(core);
+  const question = String(body?.question || '').trim();
+  if (!question) throw badRequest('缺少决策问题');
+  const rule = core.state.addDecisionRule({
+    mode: body?.mode,
+    question,
+    recommendation: body?.recommendation,
+  });
+  core.kick();
+  return { ok: true, rule, rules: core.state.decisionRules() };
+}
+
+function removeDecisionRuleApi({ core, url }) {
+  assertInitialized(core);
+  const id = url.searchParams.get('id');
+  if (!id) throw badRequest('缺少规则 id');
+  const rules = core.state.removeDecisionRule(id);
+  core.kick();
+  return { ok: true, rules };
 }
 
 function permissionsSummary({ core }) {

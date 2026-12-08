@@ -142,6 +142,25 @@ test('决策圆桌：多模型讨论、两轮质疑、裁判收敛和配置读�
   assert.equal(toolResult.needsUser, false);
   const messages = server.core.chat.messages(20).messages;
   assert.ok(messages.some((message) => message.roundtable), '圆桌结果应该写进会话，供 UI 展示');
+
+  const decisions = await fetch(`${base}/api/decisions`, { headers }).then((res) => res.json());
+  assert.ok(decisions.recent.length >= 2, '圆桌决策应写入最近决策记录');
+  assert.equal(decisions.recent[0].question, '要不要换掉当前供应商？');
+
+  const added = await fetch(`${base}/api/decisions/rules`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ mode: 'ask', question: '要不要换掉当前供应商？', recommendation: '先比较价格' }),
+  }).then((res) => res.json());
+  assert.equal(added.ok, true);
+  assert.equal(added.rule.mode, 'ask');
+  assert.match(server.core.chat.sessionPrompt(), /这类决策：必须先问我/);
+
+  const removed = await fetch(`${base}/api/decisions/rules?id=${encodeURIComponent(added.rule.id)}`, {
+    method: 'DELETE',
+    headers,
+  }).then((res) => res.json());
+  assert.equal(removed.rules.length, 0);
 });
 
 test('决策圆桌：只有一个模型时标记为单模型多角色推演', { timeout: 60_000 }, async (t) => {
@@ -182,6 +201,16 @@ test('决策圆桌：只有一个模型时标记为单模型多角色推演', { 
   const result = await server.core.roundtable.run({ question: '要不要换供应商？', seats: 3, rounds: 1 });
   assert.equal(result.diversity, 'single');
   assert.match(result.summary, /单模型多角色/);
+});
+
+test('决策圆桌：需要拍板时推送到主要渠道，自动结论不推', () => {
+  const sent = [];
+  const service = new RoundtableService({ core: { channels: { notifyPrimary: (text) => sent.push(text) } } });
+  service.notifyDecision({ question: '要不要上线？', memo: { needsUser: true, recommendation: '先灰度', dissent: '回滚成本高' } });
+  service.notifyDecision({ question: '今天先写代码？', memo: { needsUser: false, recommendation: '先写代码' } });
+  assert.equal(sent.length, 1);
+  assert.match(sent[0], /需要你拍板/);
+  assert.match(sent[0], /先灰度/);
 });
 
 test('决策圆桌：席位 JSON 被截断时仍能提取字段', () => {

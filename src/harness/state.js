@@ -288,6 +288,81 @@ export class HarnessState {
     return next;
   }
 
+  /* ------------------------------ 决策规则 ------------------------------ */
+
+  decisionRules() {
+    const stored = this.get('config/decisionRules', []);
+    return (Array.isArray(stored) ? stored : [])
+      .map((rule) => ({
+        id: String(rule?.id || '').slice(0, 40),
+        mode: rule?.mode === 'ask' ? 'ask' : 'auto',
+        question: String(rule?.question || '').slice(0, 200),
+        recommendation: String(rule?.recommendation || '').slice(0, 500),
+        text: String(rule?.text || '').slice(0, 300),
+        createdAt: rule?.createdAt || '',
+      }))
+      .filter((rule) => rule.id && rule.text)
+      .slice(-50);
+  }
+
+  addDecisionRule({ mode = 'auto', question = '', recommendation = '' } = {}) {
+    const rules = this.decisionRules();
+    const q = String(question || '').trim().slice(0, 200);
+    const answer = String(recommendation || '').trim().slice(0, 500);
+    const nextMode = mode === 'ask' ? 'ask' : 'auto';
+    const text = nextMode === 'auto'
+      ? `关于「${q}」这类决策：按你的推荐直接决定，不用问我。`
+      : `关于「${q}」这类决策：必须先问我。`;
+    const existing = rules.find((rule) => rule.question === q);
+    const rule = {
+      id: existing?.id || `dr_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`,
+      mode: nextMode,
+      question: q,
+      recommendation: answer,
+      text,
+      createdAt: new Date().toISOString(),
+    };
+    this.set('config/decisionRules', [...rules.filter((item) => item.id !== rule.id), rule].slice(-50));
+    return rule;
+  }
+
+  removeDecisionRule(id) {
+    const next = this.decisionRules().filter((rule) => rule.id !== String(id || ''));
+    this.set('config/decisionRules', next);
+    return next;
+  }
+
+  decisionLog() {
+    const stored = this.get('config/decisionLog', []);
+    return (Array.isArray(stored) ? stored : [])
+      .map((item) => ({
+        id: String(item?.id || ''),
+        question: String(item?.question || '').slice(0, 300),
+        recommendation: String(item?.recommendation || '').slice(0, 500),
+        confidence: item?.confidence || 'medium',
+        needsUser: item?.needsUser === true,
+        sessionId: String(item?.sessionId || 'main'),
+        at: item?.at || '',
+      }))
+      .filter((item) => item.id && item.question)
+      .slice(0, 100);
+  }
+
+  recordDecision(entry = {}) {
+    if (!entry?.id || !entry?.question) return null;
+    const next = [{
+      id: String(entry.id),
+      question: String(entry.question).slice(0, 300),
+      recommendation: String(entry.recommendation || '').slice(0, 500),
+      confidence: ['high', 'medium', 'low'].includes(entry.confidence) ? entry.confidence : 'medium',
+      needsUser: entry.needsUser === true,
+      sessionId: String(entry.sessionId || 'main'),
+      at: entry.at || new Date().toISOString(),
+    }, ...this.decisionLog().filter((item) => item.id !== String(entry.id))].slice(0, 100);
+    this.set('config/decisionLog', next);
+    return next[0];
+  }
+
   /* ------------------------------- 事件 ------------------------------- */
 
   eventRules() {

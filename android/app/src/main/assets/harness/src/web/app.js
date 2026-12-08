@@ -1317,7 +1317,7 @@ function connectEvents() {
     if (state.route === "automation") render({ silent: true });
   });
   source.addEventListener("chat.event", (event) => {
-    var _a3, _b2, _c2, _d2;
+    var _a3, _b2, _c2, _d2, _e2, _f2, _g;
     const payload = JSON.parse(event.data);
     const sid = payload.sessionId || "main";
     const current = state.chat.sessionId || "main";
@@ -1333,11 +1333,14 @@ function connectEvents() {
       void refreshBalance();
       return;
     }
+    if (payload.type === "message" && ((_c2 = (_b2 = (_a3 = payload.message) == null ? void 0 : _a3.roundtable) == null ? void 0 : _b2.memo) == null ? void 0 : _c2.needsUser)) {
+      notifyRoundtableDecision(payload.message);
+    }
     if (payload.type === "approval" || payload.type === "approval.resolved") {
       if (payload.type === "approval") {
-        (_b2 = (_a3 = window.NutBotNative) == null ? void 0 : _a3.notifyApproval) == null ? void 0 : _b2.call(_a3, payload.tool || "工具调用", approvalDetailText({ args: payload.args || {} }));
+        (_e2 = (_d2 = window.NutBotNative) == null ? void 0 : _d2.notifyApproval) == null ? void 0 : _e2.call(_d2, payload.tool || "工具调用", approvalDetailText({ args: payload.args || {} }));
       } else {
-        (_d2 = (_c2 = window.NutBotNative) == null ? void 0 : _c2.cancelApproval) == null ? void 0 : _d2.call(_c2);
+        (_g = (_f2 = window.NutBotNative) == null ? void 0 : _f2.cancelApproval) == null ? void 0 : _g.call(_f2);
       }
       void refreshApprovals().then(() => {
         if (state.route === "approvals") render({ silent: true });
@@ -1462,6 +1465,24 @@ function maybeNotifySession(session, options = {}) {
     title: `${NOTIFY_STATUS[session.status]}：${session.title || "任务"}`,
     body: String(session.lastLine || "").slice(0, 180),
     sid: session.id,
+    tag: key
+  });
+}
+function notifyRoundtableDecision(message) {
+  var _a2;
+  const data = message == null ? void 0 : message.roundtable;
+  if (!((_a2 = data == null ? void 0 : data.memo) == null ? void 0 : _a2.needsUser) || !(message == null ? void 0 : message.id)) return;
+  if (!canNotify()) return;
+  const sid = message.sessionId || "main";
+  const viewing = document.visibilityState === "visible" && document.hasFocus() && state.route === "assistant" && (state.chat.sessionId || "main") === sid;
+  if (viewing) return;
+  const key = `rt:${message.id}`;
+  if (state.notifiedAt.has(key)) return;
+  state.notifiedAt.set(key, Date.now());
+  sendSystemNotification({
+    title: "需要你拍板",
+    body: String(data.memo.recommendation || data.question || "").slice(0, 180),
+    sid,
     tag: key
   });
 }
@@ -2060,6 +2081,20 @@ function roundtableCardNode(data = {}, message = null, handled = false) {
     input.value = `关于「${data.question || "刚才的决策"}」，我不按圆桌推荐执行，我的想法是：`;
     input.focus();
   };
+  const trainDecision = async (mode, event) => {
+    const button = event.currentTarget;
+    button.disabled = true;
+    try {
+      await api("/api/decisions/rules", {
+        method: "POST",
+        body: { mode, question: data.question || "", recommendation: memo.recommendation || "" }
+      });
+      toast(mode === "auto" ? "好，这类决策以后我自己定" : "好，这类决策以后先问你");
+    } catch (err) {
+      button.disabled = false;
+      toast(err.message, true);
+    }
+  };
   return h(
     "div",
     { class: "roundtable-card" },
@@ -2093,6 +2128,13 @@ function roundtableCardNode(data = {}, message = null, handled = false) {
         { class: "roundtable-decision-actions" },
         h("button", { class: "primary sm", onclick: acceptDecision }, "按推荐执行"),
         h("button", { class: "ghost sm", onclick: changeDecision }, "换个方案")
+      ),
+      h(
+        "div",
+        { class: "roundtable-decision-train" },
+        h("span", { class: "muted small" }, "以后这类："),
+        h("button", { class: "link-btn", onclick: (event) => trainDecision("auto", event) }, "你自己定"),
+        h("button", { class: "link-btn", onclick: (event) => trainDecision("ask", event) }, "先问我")
       )
     ) : null,
     h(
@@ -6650,6 +6692,8 @@ const views = {
     state.team = { ...team, loaded: true };
     state.chat.quickModels = quick;
     state.modelRequests = requests;
+    await refreshRoundtable().catch(() => {
+    });
     startModelRequestsPolling();
     if (!["providers", "employees"].includes(state.modelTab)) state.modelTab = "providers";
     const tabs = UI.tabs([
@@ -8173,6 +8217,11 @@ function roundtableView() {
   }
   const draft = state.roundtableDraft;
   const selected = new Set(draft.models.map((item) => `${item.provider}/${item.model}`));
+  const modelOptions = models.slice().sort((left, right) => {
+    const leftSelected = selected.has(`${left.provider}/${left.model}`) ? 1 : 0;
+    const rightSelected = selected.has(`${right.provider}/${right.model}`) ? 1 : 0;
+    return rightSelected - leftSelected || String(left.label || left.model).localeCompare(String(right.label || right.model), "zh-CN");
+  });
   const selectedLabel = () => `参与模型（已选 ${draft.models.length}）`;
   const countNode = h("span", { class: "muted small" }, selectedLabel());
   const toggleModel = (model, checked) => {
@@ -8256,7 +8305,7 @@ function roundtableView() {
         h(
           "div",
           { class: "roundtable-config-models" },
-          models.length ? models.map((model) => {
+          models.length ? modelOptions.map((model) => {
             const key = `${model.provider}/${model.model}`;
             return h(
               "label",
@@ -8368,6 +8417,62 @@ function roundtableView() {
       ),
       h("button", { class: "sm", onclick: save }, "保存圆桌设置")
     )
+  );
+}
+function decisionHistoryView() {
+  const data = state.roundtable;
+  const recent = Array.isArray(data == null ? void 0 : data.recent) ? data.recent : [];
+  const rules = Array.isArray(data == null ? void 0 : data.rules) ? data.rules : [];
+  if (!recent.length && !rules.length) return null;
+  return h(
+    "div",
+    { class: "card decision-history-card" },
+    h(
+      "div",
+      { class: "row", style: "justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap" },
+      h(
+        "div",
+        {},
+        h("div", { style: "font-weight:600" }, "最近决策"),
+        h("div", { class: "muted small", style: "margin-top:4px" }, "圆桌自动决定和需要你拍板的记录；最近 8 条。")
+      ),
+      h("span", { class: "chip" }, `${recent.length} 条`)
+    ),
+    recent.length ? h("div", { class: "decision-history-list" }, ...recent.slice(0, 8).map((item) => h(
+      "div",
+      { class: "decision-history-row" },
+      h("span", { class: `decision-state ${item.needsUser ? "ask" : "auto"}` }, item.needsUser ? "需拍板" : "已决定"),
+      h(
+        "div",
+        { class: "decision-history-main" },
+        h("div", { class: "decision-history-question" }, item.question),
+        h("div", { class: "muted small decision-history-reco" }, item.recommendation || "没有明确推荐")
+      ),
+      h("span", { class: "muted small decision-history-time" }, fmtTime(item.at))
+    ))) : h("div", { class: "muted small", style: "margin-top:10px" }, "还没有圆桌决策记录。"),
+    rules.length ? h(
+      "details",
+      { class: "decision-rules" },
+      h("summary", {}, `决策偏好 ${rules.length} 条`),
+      ...rules.slice().reverse().map((rule) => h(
+        "div",
+        { class: "decision-rule-row" },
+        h("span", { class: `decision-state ${rule.mode === "ask" ? "ask" : "auto"}` }, rule.mode === "ask" ? "先问我" : "自己定"),
+        h("span", { class: "decision-rule-text" }, rule.text),
+        h("button", {
+          class: "link-btn",
+          onclick: async () => {
+            try {
+              await api(`/api/decisions/rules?id=${encodeURIComponent(rule.id)}`, { method: "DELETE" });
+              await refreshRoundtable();
+              render();
+            } catch (err) {
+              toast(err.message, true);
+            }
+          }
+        }, "删除")
+      ))
+    ) : null
   );
 }
 function modelsProvidersView(data, catalog) {
@@ -8611,6 +8716,7 @@ function teamView() {
     "div",
     {},
     roundtableView(),
+    decisionHistoryView(),
     UI.sectionTitle("员工模型分配", {
       sub: `${employees.length} 个员工 · 配置会同步到所有设备`,
       actions: [h("button", { class: "ghost sm", onclick: openHireEmployee }, "＋ 招聘员工")]

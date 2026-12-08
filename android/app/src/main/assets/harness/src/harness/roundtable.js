@@ -557,6 +557,33 @@ export class RoundtableService {
       diversity === 'single' ? '（单模型多角色推演，建议谨慎采纳。）' : '',
     ].filter(Boolean).join('\n');
     this.recordUsage(usage.total);
+    this.core.state?.recordDecision?.({
+      id: publicResult.id,
+      question,
+      recommendation: memo.recommendation,
+      confidence: memo.confidence,
+      needsUser: memo.needsUser,
+      sessionId: options.sessionId || 'main',
+      at: publicResult.createdAt,
+    });
+    this.notifyDecision(publicResult);
     return { ok: true, ...publicResult, summary };
+  }
+
+  /** 需要用户拍板时，推送到唯一的主要渠道；软件内/APP 由消息和待处理栏负责。 */
+  notifyDecision(result) {
+    if (!result?.memo?.needsUser) return;
+    const text = [
+      '【需要你拍板】',
+      String(result.question || '').slice(0, 300),
+      result.memo.recommendation ? `建议：${result.memo.recommendation}` : '',
+      result.memo.dissent ? `分歧：${result.memo.dissent}` : '',
+      '打开 NutBot 查看完整讨论并选择。',
+    ].filter(Boolean).join('\n');
+    try {
+      this.core.channels?.notifyPrimary?.(text);
+    } catch {
+      /* 渠道没配置或发送失败不影响圆桌结果 */
+    }
   }
 }
