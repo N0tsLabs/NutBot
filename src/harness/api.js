@@ -2381,6 +2381,8 @@ async function voiceTest({ core, body }) {
 /* ------------------------------- 模型 ------------------------------- */
 
 const POPULAR_PROVIDERS = [
+  'opencode-go',
+  'opencode',
   'deepseek',
   'moonshotai',
   'moonshotai-cn',
@@ -2402,6 +2404,12 @@ const POPULAR_PROVIDERS = [
   'ollama',
 ];
 
+/** 常见供应商优先；不在名单里的排到后面。 */
+function popularProviderRank(id) {
+  const index = POPULAR_PROVIDERS.indexOf(String(id || ''));
+  return index < 0 ? 999 : index;
+}
+
 async function catalogFor(core) {
   return loadCatalog({ cacheFile: core.paths.catalog, logger: core.logger });
 }
@@ -2420,6 +2428,7 @@ function providerSummary(provider, config) {
     configured: Boolean(conf.apiKey),
     recommended: provider.recommended === true,
     recommendedRank: Number(provider.recommendedRank) || 100,
+    popularRank: popularProviderRank(provider.id),
     costHint: provider.costHint || '',
     keyUrl: provider.keyUrl || provider.doc || '',
     pricingUrl: provider.pricingUrl || provider.doc || '',
@@ -2609,6 +2618,7 @@ async function modelCatalog({ core, url }) {
       scored.push({ provider, rank: nameHit >= 0 ? nameHit : 3 });
     }
     scored.sort((left, right) => left.rank - right.rank
+      || popularProviderRank(left.provider.id) - popularProviderRank(right.provider.id)
       || (Number(left.provider.recommendedRank) || 100) - (Number(right.provider.recommendedRank) || 100)
       || String(left.provider.name || '').localeCompare(String(right.provider.name || '')));
     providers = scored.map((item) => item.provider);
@@ -3086,23 +3096,23 @@ async function runBriefNow({ core, body }) {
   return { ok: true, kind, message };
 }
 
-function getRoundtable({ core }) {
+async function getRoundtable({ core }) {
   assertInitialized(core);
   return {
     ok: true,
     config: core.state.roundtable(),
-    models: core.roundtable?.models?.() || [],
+    models: (await core.roundtable?.models?.()) || [],
     usage: core.roundtable?.usageToday?.() || { date: '', tokens: 0, runs: 0 },
   };
 }
 
-function updateRoundtable({ core, body }) {
+async function updateRoundtable({ core, body }) {
   assertInitialized(core);
   const config = core.state.updateRoundtable(body || {});
   return {
     ok: true,
     config,
-    models: core.roundtable?.models?.() || [],
+    models: (await core.roundtable?.models?.()) || [],
     usage: core.roundtable?.usageToday?.() || { date: '', tokens: 0, runs: 0 },
   };
 }

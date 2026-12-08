@@ -5,7 +5,7 @@
  * 席位是临时的，不会创建员工，也不会改动员工绑定的模型。
  */
 import { N0tsError } from '../core/errors.js';
-import { chatCompletion } from './models.js';
+import { chatCompletion, loadCatalog, mergeProviders } from './models.js';
 
 const ROLES = [
   {
@@ -64,6 +64,54 @@ function parseJsonObject(text) {
   }
 }
 
+/** JSON 被截断时，从文本里抠出字段，避免把整段 JSON 当成结论显示。 */
+function extractJsonString(raw, key) {
+  const marker = `"${key}"`;
+  let index = String(raw || '').indexOf(marker);
+  if (index < 0) return '';
+  index = String(raw).indexOf(':', index + marker.length);
+  if (index < 0) return '';
+  index = String(raw).indexOf('"', index + 1);
+  if (index < 0) return '';
+  const text = String(raw);
+  let out = '';
+  for (let i = index + 1; i < text.length; i += 1) {
+    const ch = text[i];
+    if (ch === '\\') {
+      const next = text[i + 1];
+      out += next === 'n' || next === 't' ? ' ' : (next || '');
+      i += 1;
+      continue;
+    }
+    if (ch === '"') break;
+    out += ch;
+  }
+  return out.trim();
+}
+
+function extractJsonReasons(raw) {
+  const text = String(raw || '');
+  const start = text.indexOf('"reasons"');
+  if (start < 0) return [];
+  const open = text.indexOf('[', start);
+  if (open < 0) return [];
+  let tail = text.slice(open + 1);
+  const close = tail.indexOf(']');
+  if (close >= 0) tail = tail.slice(0, close);
+  for (const stopKey of ['"risk"', '"confidence"']) {
+    const at = tail.indexOf(stopKey);
+    if (at >= 0) tail = tail.slice(0, at);
+  }
+  return [...tail.matchAll(/"((?:[^"\\]|\\.)*)"/g)]
+    .map((match) => match[1].replace(/\\"/g, '"').replace(/\\n/g, ' ').trim())
+    .filter(Boolean)
+    .slice(0, 3);
+}
+
+function seatConfidence(value) {
+  return ['high', 'medium', 'low'].includes(value) ? value : 'medium';
+}
+
 export class RoundtableService {
   constructor({ core, logger }) {
     this.core = core;
@@ -75,17 +123,30 @@ export class RoundtableService {
   }
 
   /** 当前已配置 Key 的模型，供配置页和自动挑选使用。 */
-  models() {
+  async models() {
     const config = this.core.state.models?.() || {};
+    let catalog = { providers: [] };
+    try {
+      const loaded = await loadCatalog({ cacheFile: this.core.paths?.catalog, logger: this.logger });
+      catalog = loaded.catalog || catalog;
+    } catch {
+      /* 目录拉不到时退回已保存的模型 */
+    }
+    const merged = mergeProviders(catalog, config);
     const out = [];
-    for (const [providerId, conf] of Object.entries(config.providers || {})) {
-      if (!conf?.apiKey) continue;
-      for (const model of conf.models || []) {
+    const seen = new Set();
+    for (const provider of merged) {
+      const conf = config.providers?.[provider.id] || {};
+      if (!conf.apiKey) continue;
+      for (const model of provider.models || []) {
         const id = String(model.id || '').trim();
         if (!id) continue;
+        const key = `${provider.id}/${id}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
         out.push({
-          provider: providerId,
-          providerName: conf.name || providerId,
+          provider: provider.id,
+          providerName: provider.name || conf.name || provider.id,
           model: id,
           label: model.name || id,
         });
@@ -117,8 +178,8 @@ export class RoundtableService {
     return next;
   }
 
-  availableSelection(selection) {
-    const available = this.models();
+  async availableSelection(selection) {
+    const available = await this.models();
     const byKey = new Map(available.map((item) => [modelKey(item), item]));
     const picked = [];
     const seen = new Set();
@@ -137,8 +198,8 @@ export class RoundtableService {
   }
 
   /** 没有手动选择时，优先每个供应商挑一个，保证模型来源尽量不同。 */
-  autoPick(count) {
-    const available = this.models();
+  async autoPick(count) {
+    const available = await this.models();
     const byProvider = new Map();
     for (const item of available) {
       if (!byProvider.has(item.provider)) byProvider.set(item.provider, []);
@@ -162,9 +223,9 @@ export class RoundtableService {
     return picked;
   }
 
-  pickJudge(participants) {
+  async pickJudge(participants) {
     const cfg = this.config();
-    const available = this.models();
+    const available = await this.models();
     if (cfg.judge) {
       const hit = available.find((item) => modelKey(item) === modelKey(cfg.judge));
       if (hit) return hit;
@@ -238,12 +299,13 @@ export class RoundtableService {
       role.system,
       '独立判断，不要迎合其他人。只输出一个 JSON 对象，不要 Markdown：',
       '{"recommendation":"一句话结论","reasons":["理由1","理由2"],"risk":"最大风险","confidence":"high|medium|low"}',
+      'recommendation 不超过 60 字，每条理由不超过 40 字，risk 不超过 60 字。',
     ].join('\n');
   }
 
-  /** 席位输出尽量结构化；模型不听话时退回第一行，卡片仍然能展示。 */
+  /** 席位输出尽量结构化；模型不听话或被截断时，仍然给卡片可用字段。 */
   parseSeatOutput(text) {
-    const raw = String(text || '').trim();
+    const raw = String(text || '').trim().replace(/^```(?:json)?\s*/i, '').replace(/```\s*$/, '').trim();
     const parsed = parseJsonObject(raw);
     if (parsed) {
       return {
@@ -253,7 +315,17 @@ export class RoundtableService {
           .filter(Boolean)
           .slice(0, 3),
         risk: String(parsed.risk || '').trim().slice(0, 500),
-        confidence: ['high', 'medium', 'low'].includes(parsed.confidence) ? parsed.confidence : 'medium',
+        confidence: seatConfidence(parsed.confidence),
+      };
+    }
+    // 输出被 maxTokens 截断时 JSON 不完整：按字段抠，不要把整段 JSON 塞进卡片。
+    const recommendation = extractJsonString(raw, 'recommendation') || extractJsonString(raw, 'conclusion');
+    if (recommendation) {
+      return {
+        recommendation: recommendation.slice(0, 1000),
+        reasons: extractJsonReasons(raw),
+        risk: extractJsonString(raw, 'risk').slice(0, 500),
+        confidence: seatConfidence(extractJsonString(raw, 'confidence')),
       };
     }
     const lines = raw.split(/\n+/).map((line) => line.replace(/^[-*\d.\s]+/, '').trim()).filter(Boolean);
@@ -296,7 +368,7 @@ export class RoundtableService {
     const rounds = clamp(options.rounds, 1, 2, cfg.rounds);
     const maxTokens = clamp(options.maxTokensPerSeat, 200, 2000, cfg.maxTokensPerSeat);
 
-    const available = this.models();
+    const available = await this.models();
     if (!available.length) {
       throw new N0tsError('还没有可用的模型。先在「模型」页配置 API Key', {
         code: 'roundtable_no_models',
@@ -305,9 +377,9 @@ export class RoundtableService {
     }
     const configured = options.models?.length ? options.models : cfg.models;
     let participants = configured?.length
-      ? this.availableSelection(configured)
-      : this.autoPick(seats);
-    if (!participants.length) participants = this.autoPick(seats);
+      ? await this.availableSelection(configured)
+      : await this.autoPick(seats);
+    if (!participants.length) participants = await this.autoPick(seats);
     participants = participants.slice(0, seats);
     if (participants.length < 2) {
       // 只有一个模型时允许跑，但明确标记为单模型多角色推演。
@@ -371,7 +443,7 @@ export class RoundtableService {
       }
     }
 
-    const judge = this.pickJudge(participants);
+    const judge = await this.pickJudge(participants);
     const judgeText = [
       `问题：${question}`,
       context ? `背景：${context}` : '',
@@ -384,6 +456,7 @@ export class RoundtableService {
         : []),
       '请只输出 JSON，不要 Markdown：',
       '{"recommendation":"一句话推荐","reasons":["理由1","理由2"],"consensus":"各席位共识","dissent":"反方最强意见","confidence":"high|medium|low","needsUser":true,"nextSteps":["下一步1"]}',
+      'recommendation 不超过 60 字，每条理由不超过 40 字，consensus 和 dissent 各不超过 80 字。',
       '判断标准：信息不足、方案冲突无法收敛、或风险等级高且没有明确依据时，needsUser 设为 true。',
     ].filter(Boolean).join('\n\n');
 
@@ -399,7 +472,7 @@ export class RoundtableService {
             reasons: (Array.isArray(parsed.reasons) ? parsed.reasons : []).map((item) => String(item).slice(0, 500)).slice(0, 5),
             consensus: String(parsed.consensus || '').trim().slice(0, 1000),
             dissent: String(parsed.dissent || '').trim().slice(0, 1000),
-            confidence: ['high', 'medium', 'low'].includes(parsed.confidence) ? parsed.confidence : 'medium',
+            confidence: seatConfidence(parsed.confidence),
             needsUser: parsed.needsUser === true,
             nextSteps: (Array.isArray(parsed.nextSteps) ? parsed.nextSteps : []).map((item) => String(item).slice(0, 300)).slice(0, 5),
           };

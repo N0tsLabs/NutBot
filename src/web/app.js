@@ -2185,6 +2185,16 @@ function roundtableCardNode(data = {}) {
   const tokenText = total >= 1000 ? `${(total / 1000).toFixed(1)}k` : String(total || 0);
   const confText = (value) => (value === 'high' ? '高' : value === 'low' ? '低' : '中');
   const fallback = (opinion) => String(opinion.recommendation || opinion.text || '').split('\n')[0].slice(0, 300);
+  const detailText = (opinion) => {
+    if (!opinion.recommendation) return opinion.text || '';
+    return [
+      opinion.recommendation,
+      Array.isArray(opinion.reasons) && opinion.reasons.length ? `理由：${opinion.reasons.join('；')}` : '',
+      opinion.risk ? `风险：${opinion.risk}` : '',
+      `置信度：${confText(opinion.confidence)}`,
+    ].filter(Boolean).join('\n');
+  };
+  const noteText = (value) => h('span', { class: 'summary-note-text', title: value }, value);
 
   return h('div', { class: 'roundtable-card' },
     h('div', { class: 'roundtable-head' },
@@ -2225,8 +2235,8 @@ function roundtableCardNode(data = {}) {
       h('div', { class: 'summary-reco' }, memo.recommendation || '没有形成明确结论'),
       (memo.consensus || memo.dissent)
         ? h('div', { class: 'summary-split' },
-          memo.consensus ? h('div', { class: 'summary-note good' }, h('span', {}, '一致'), memo.consensus) : null,
-          memo.dissent ? h('div', { class: 'summary-note warn' }, h('span', {}, '分歧'), memo.dissent) : null,
+          memo.consensus ? h('div', { class: 'summary-note good' }, h('span', {}, '一致'), noteText(memo.consensus)) : null,
+          memo.dissent ? h('div', { class: 'summary-note warn' }, h('span', {}, '分歧'), noteText(memo.dissent)) : null,
         )
         : null,
       memo.needsUser ? h('div', { class: 'summary-needs' }, '需要你拍板') : null,
@@ -2240,7 +2250,7 @@ function roundtableCardNode(data = {}) {
             h('b', {}, opinion.role || '席位'),
             h('span', {}, opinion.model || ''),
           ),
-          h('div', { class: 'roundtable-opinion-text' }, opinion.text || opinion.recommendation || ''),
+          h('div', { class: 'roundtable-opinion-text' }, detailText(opinion)),
         )),
       )),
     ),
@@ -7895,7 +7905,7 @@ function roundtableView() {
                 h('span', { class: 'roundtable-model-provider' }, model.providerName || model.provider),
               );
             })
-            : h('div', { class: 'muted small' }, '还没有配置 API Key 的模型。先在上面的供应商里配置。'),
+            : h('div', { class: 'muted small' }, '还没有配置 API Key 的模型。先到「模型」页配置供应商。'),
         ),
         h('div', { class: 'muted small', style: 'margin-top:6px' },
           draft.models.length ? '讨论时会按这个顺序取前几个。' : '不选时自动挑不同供应商的模型。'),
@@ -7989,6 +7999,9 @@ function modelsProvidersView(data, catalog) {
       if (isDefault) return isDefault;
       const favorite = Number(favorites.includes(right.id)) - Number(favorites.includes(left.id));
       if (favorite) return favorite;
+      // 常见供应商（DeepSeek、国内厂商、OpenCode 等）优先，不让字母序把它们挤下去。
+      const popular = (Number(left.popularRank) || 999) - (Number(right.popularRank) || 999);
+      if (popular) return popular;
       const recommended = (Number(left.recommendedRank) || 100) - (Number(right.recommendedRank) || 100);
       if (recommended) return recommended;
       return String(left.name || left.id).localeCompare(String(right.name || right.id), 'zh-CN');
@@ -8026,8 +8039,6 @@ function modelsProvidersView(data, catalog) {
       h('button', { class: 'sm', onclick: () => testDefaultModel(data) }, '测试连接'),
       h('button', { class: 'sm ghost', onclick: () => openProviderPicker() }, '更换模型'),
     ),
-
-    roundtableView(),
 
     UI.sectionTitle('供应商', {
       actions: [h('button', { class: 'ghost sm', onclick: openCustomProvider }, '＋ 自定义供应商')],
@@ -8172,6 +8183,7 @@ function startModelRequestsPolling() {
 function teamView() {
   const employees = state.team?.employees || [];
   return h('div', {},
+    roundtableView(),
     UI.sectionTitle('员工模型分配', {
       sub: `${employees.length} 个员工 · 配置会同步到所有设备`,
       actions: [h('button', { class: 'ghost sm', onclick: openHireEmployee }, '＋ 招聘员工')],
@@ -8560,13 +8572,15 @@ async function testDefaultModel(data) {
 async function openProviderDialog(providerId) {
   let provider;
   let summary;
+  let list;
   try {
-    const [catalog, list] = await Promise.all([
+    const [catalog, modelsList] = await Promise.all([
       api(`/api/models/catalog?id=${encodeURIComponent(providerId)}`),
       api('/api/models'),
     ]);
+    list = modelsList;
     provider = catalog.providers.find((item) => item.id === providerId);
-    summary = list.providers.find((item) => item.id === providerId);
+    summary = modelsList.providers.find((item) => item.id === providerId);
     if (!provider) throw new Error('供应商不存在');
   } catch (err) {
     return toast(err.message, true);
@@ -8577,25 +8591,22 @@ async function openProviderDialog(providerId) {
     placeholder: conf.hasKey ? `已保存 ${conf.keyHint}，留空则不修改` : '粘贴 API Key',
   });
   const base = h('input', { value: provider.baseURL || provider.api || '' });
-  const models = provider.models || [];
-  const selected = (await api('/api/models')).default;
-  // 自绘模型列表：原生的多行 select 在深色界面里非常突兀。
-  let selectedModel = selected?.provider === providerId ? selected.model : models[0]?.id || '';
-  const modelList = h('div', { class: 'model-options', role: 'listbox' },
-    models.map((model) => h('button', {
-      type: 'button',
-      class: 'model-option',
-      role: 'option',
-      dataset: { id: model.id },
-      onclick: () => {
-        selectedModel = model.id;
-        paintModels();
-      },
-    },
-    h('span', { class: 'model-option-name' }, model.name),
-    h('span', { class: 'model-option-id' }, model.id),
-    )),
-  );
+  // 模型按名称排序，名称相同再按 ID；搜索时不用再被目录顺序干扰。
+  const models = [...(provider.models || [])].sort((left, right) => {
+    const byName = String(left.name || left.id || '').localeCompare(String(right.name || right.id || ''), 'zh-CN');
+    return byName || String(left.id || '').localeCompare(String(right.id || ''));
+  });
+  const selected = list.default;
+  let selectedModel = selected?.provider === providerId ? selected.model : '';
+  if (!models.some((model) => model.id === selectedModel)) selectedModel = models[0]?.id || '';
+  const modelSearch = h('input', {
+    type: 'search',
+    class: 'model-search',
+    placeholder: '搜索模型名称或 ID',
+    autocomplete: 'off',
+  });
+  const modelCount = h('span', { class: 'muted small' }, '');
+  const modelList = h('div', { class: 'model-options', role: 'listbox' });
   const paintModels = () => {
     for (const node of modelList.children) {
       const active = node.dataset.id === selectedModel;
@@ -8603,7 +8614,32 @@ async function openProviderDialog(providerId) {
       node.setAttribute('aria-selected', String(active));
     }
   };
-  paintModels();
+  const renderModels = () => {
+    const query = String(modelSearch.value || '').trim().toLowerCase();
+    const visible = models.filter((model) => !query
+      || String(model.name || '').toLowerCase().includes(query)
+      || String(model.id || '').toLowerCase().includes(query));
+    modelCount.textContent = query ? `匹配 ${visible.length} / ${models.length}` : `${models.length} 个模型`;
+    modelList.replaceChildren(...(visible.length
+      ? visible.map((model) => h('button', {
+        type: 'button',
+        class: 'model-option',
+        role: 'option',
+        dataset: { id: model.id },
+        onclick: () => {
+          selectedModel = model.id;
+          paintModels();
+        },
+      },
+      h('span', { class: 'model-option-name' }, model.name || model.id),
+      h('span', { class: 'model-option-id' }, model.id),
+      ))
+      : [h('div', { class: 'model-empty' }, '没有匹配的模型')]));
+    paintModels();
+  };
+  modelSearch.addEventListener('input', renderModels);
+  renderModels();
+  requestAnimationFrame(() => modelList.querySelector('.active')?.scrollIntoView({ block: 'nearest' }));
   const status = h('span', { class: 'muted small' }, '');
 
   const test = async () => {
@@ -8646,23 +8682,35 @@ async function openProviderDialog(providerId) {
     }
   };
 
-  openModal(h('div', {},
+  const hintLinks = [
+    conf.keyUrl ? h('a', { href: conf.keyUrl, target: '_blank', rel: 'noreferrer' }, '去获取 API Key') : null,
+    conf.pricingUrl && conf.pricingUrl !== conf.keyUrl
+      ? h('a', { href: conf.pricingUrl, target: '_blank', rel: 'noreferrer' }, '查看价格')
+      : null,
+  ].filter(Boolean);
+
+  openModal(h('div', { class: 'modal-shell' },
     h('div', { class: 'modal-head' },
       h('div', { style: 'flex:1' }, h('h3', {}, provider.name), h('div', { class: 'muted small' }, provider.id)),
       conf.configured ? h('span', { class: 'badge succeeded' }, '已配置') : null,
     ),
     h('div', { class: 'modal-body' },
-      (conf.recommended || conf.costHint || conf.keyUrl)
-        ? h('div', { class: 'hint-box' },
-            conf.recommended ? h('span', { class: 'chip' }, '推荐') : null,
-            conf.costHint ? ` 成本档位：${conf.costHint}` : '',
-            conf.keyUrl ? h('div', { style: 'margin-top:6px' }, h('a', { href: conf.keyUrl, target: '_blank', rel: 'noreferrer' }, '去获取 API Key')) : null,
-            conf.pricingUrl ? h('a', { style: 'margin-left:12px', href: conf.pricingUrl, target: '_blank', rel: 'noreferrer' }, '查看价格') : null,
+      (conf.recommended || conf.costHint || hintLinks.length)
+        ? h('div', { class: 'hint-box provider-hint' },
+            h('div', { class: 'row', style: 'gap:6px;flex-wrap:wrap' },
+              conf.recommended ? h('span', { class: 'chip' }, '推荐') : null,
+              conf.costHint ? h('span', { class: 'chip' }, `成本 ${conf.costHint}`) : null,
+            ),
+            hintLinks.length ? h('div', { class: 'hint-links' }, ...hintLinks) : null,
           )
         : null,
       h('div', { class: 'field' }, h('span', {}, 'API Key'), key.el),
       h('div', { class: 'field' }, h('span', {}, '接口地址'), base),
-      h('div', { class: 'field' }, h('span', {}, '模型'), h('div', { class: 'model-picker' }, modelList)),
+      h('div', { class: 'field' },
+        h('div', { class: 'field-head' }, h('span', {}, '模型'), modelCount),
+        modelSearch,
+        h('div', { class: 'model-picker' }, modelList),
+      ),
       h('div', { class: 'row' }, h('button', { class: 'sm', onclick: test }, '测试连接'), status),
       provider.doc ? h('div', { class: 'hint-box' }, '文档：', h('a', { href: provider.doc, target: '_blank', rel: 'noreferrer' }, provider.doc)) : null,
     ),

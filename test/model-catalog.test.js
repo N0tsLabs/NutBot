@@ -41,12 +41,16 @@ test('模型目录：按 id 精确取供应商，不受 q 的模糊命中影响'
   assert.equal(search.providers[0].id, 'deepseek');
   assert.ok((search.providers[0].models || []).length > 0, 'DeepSeek 应带出自己的模型');
 
-  // 默认排序：国产/常用模型在前，并带推荐、成本档位和取 Key 链接。
+  // 默认排序：OpenCode Go、国产/常用模型在前，并带推荐、成本档位和取 Key 链接。
   const popular = await fetch(`${base}/api/models/catalog`, { headers }).then((res) => res.json());
-  assert.equal(popular.providers[0].id, 'deepseek');
-  assert.equal(popular.providers[0].recommended, true);
-  assert.ok(popular.providers[0].keyUrl.startsWith('https://'));
-  assert.ok(popular.providers[0].costHint);
+  assert.equal(popular.providers[0].id, 'opencode-go');
+  const deepseek = popular.providers.find((provider) => provider.id === 'deepseek');
+  assert.ok(deepseek, 'DeepSeek 应在第一屏');
+  assert.equal(deepseek.recommended, true);
+  assert.ok(deepseek.keyUrl.startsWith('https://'));
+  assert.ok(deepseek.costHint);
+  const ranks = popular.providers.slice(0, 8).map((provider) => provider.popularRank);
+  assert.deepEqual(ranks, [...ranks].sort((a, b) => a - b), '常见供应商应按 popularRank 递增');
 
   // 已配置的供应商要排在最前，默认供应商再优先。
   await fetch(`${base}/api/models`, {

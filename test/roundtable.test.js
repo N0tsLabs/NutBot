@@ -8,6 +8,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { startHarness } from '../src/harness/server.js';
+import { RoundtableService } from '../src/harness/roundtable.js';
 import { createAssistantTools } from '../src/harness/assistant-tools.js';
 import { createLogger } from '../src/core/logger.js';
 
@@ -181,4 +182,14 @@ test('决策圆桌：只有一个模型时标记为单模型多角色推演', { 
   const result = await server.core.roundtable.run({ question: '要不要换供应商？', seats: 3, rounds: 1 });
   assert.equal(result.diversity, 'single');
   assert.match(result.summary, /单模型多角色/);
+});
+
+test('决策圆桌：席位 JSON 被截断时仍能提取字段', () => {
+  const service = new RoundtableService({ core: {} });
+  const truncated = '```json\n{"recommendation":"先修配置页","reasons":["用户会静默误选","修起来快"],"risk":"圆桌记录暂时丢失","confidence":"hi';
+  const parsed = service.parseSeatOutput(truncated);
+  assert.equal(parsed.recommendation, '先修配置页');
+  assert.deepEqual(parsed.reasons, ['用户会静默误选', '修起来快']);
+  assert.equal(parsed.risk, '圆桌记录暂时丢失');
+  assert.equal(parsed.confidence, 'medium');
 });
