@@ -29,6 +29,7 @@ import { MAIN_SESSION, archiveSession, deleteSession, readSession, unarchiveSess
 import { getFeishuRegister, publicFeishuSession, startFeishuRegister, waitFeishuReady } from './feishu-register.js';
 import { getQqRegister, publicQqSession, startQqRegister, waitQqReady } from './qq-register.js';
 import { testRecognitionCommand } from './voice/engines.js';
+import { MsEdgeTTS, OUTPUT_FORMAT } from 'msedge-tts';
 import { chatCompletion, loadCatalog, maskProvider, mergeProviders, providerKind, providerMeta, testProvider } from './models.js';
 import { TEAM_PRESETS, TEAM_TOOL_CATALOG } from './team.js';
 import { collectBalances } from './balance.js';
@@ -202,6 +203,8 @@ export function createApi(core) {
     ['POST', '/api/voice/ptt', 'admin', voicePtt],
     ['GET', '/api/voice/engines', 'admin', voiceEngines],
     ['POST', '/api/voice/test', 'admin', voiceTest],
+    ['POST', '/api/voice/tts', 'admin', voiceTts],
+    ['POST', '/api/voice/spoken', 'admin', voiceSpoken],
     ['GET', '/api/browse/status', 'admin', browseStatus],
     ['POST', '/api/browse/connect', 'admin', browseConnect],
     ['POST', '/api/browse/repair', 'admin', browseRepair],
@@ -2388,6 +2391,69 @@ async function voiceTest({ core, body }) {
   return { ok: true, ...result };
 }
 
+const voiceTtsCache = new Map();
+
+/** 用 Edge 神经语音合成一段 MP3，直接返回音频给网页播放。 */
+async function voiceTts({ core, body, res }) {
+  assertInitialized(core);
+  const config = core.state.voice();
+  const text = String(body?.text || '').trim().slice(0, 1200);
+  if (!text) throw badRequest('缺少要朗读的文字');
+  const voice = /^[A-Za-z0-9-]+Neural$/.test(String(body?.voice || ''))
+    ? String(body.voice)
+    : (config.edgeVoice || 'zh-CN-XiaoxiaoNeural');
+  const rate = Math.max(-50, Math.min(50, Number(body?.rate ?? config.edgeRate) || 0));
+  const key = `${voice}|${rate}|${text}`;
+  let buffer = voiceTtsCache.get(key);
+  if (!buffer) {
+    const tts = new MsEdgeTTS();
+    try {
+      await tts.setMetadata(voice, OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3);
+      const safeText = text
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;');
+      const { audioStream } = await tts.toStream(safeText, { rate: 1 + rate / 100 });
+      const chunks = [];
+      await new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error('语音合成超时')), 20_000);
+        timer.unref?.();
+        audioStream.on('data', (chunk) => chunks.push(Buffer.from(chunk)));
+        audioStream.on('end', () => {
+          clearTimeout(timer);
+          resolve();
+        });
+        audioStream.on('error', (err) => {
+          clearTimeout(timer);
+          reject(err);
+        });
+      });
+      buffer = Buffer.concat(chunks);
+      if (!buffer.length) throw new Error('语音合成没有返回音频');
+      voiceTtsCache.set(key, buffer);
+      if (voiceTtsCache.size > 40) voiceTtsCache.delete(voiceTtsCache.keys().next().value);
+    } catch (err) {
+      throw new N0tsError(`语音合成失败：${err.message}`, { code: 'voice_tts_failed', status: 502 });
+    } finally {
+      try { tts.close(); } catch { /* ignore */ }
+    }
+  }
+  res.writeHead(200, {
+    'content-type': 'audio/mpeg',
+    'content-length': buffer.length,
+    'cache-control': 'private, max-age=86400',
+  });
+  res.end(buffer);
+  return HANDLED;
+}
+
+/** 网页播完一段语音后告诉服务端，恢复“继续听”。 */
+function voiceSpoken({ core }) {
+  assertInitialized(core);
+  core.voice?.doneSpeaking?.();
+  return { ok: true, ...(core.voice?.status?.() || {}) };
+}
+
 /* ------------------------------- 模型 ------------------------------- */
 
 const POPULAR_PROVIDERS = [
@@ -3430,7 +3496,7 @@ export function serveStatic(req, res, pathname) {
     etag,
     'cache-control': cache,
     'content-security-policy':
-      "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; frame-ancestors 'self'",
+      "default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob: data:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; frame-ancestors 'self'",
     'x-frame-options': 'SAMEORIGIN',
     'x-content-type-options': 'nosniff',
     ...(gzip ? { 'content-encoding': 'gzip', vary: 'Accept-Encoding' } : { 'content-length': stat.size }),

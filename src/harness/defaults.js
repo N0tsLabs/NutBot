@@ -195,6 +195,18 @@ export function defaultVoice() {
     sttCommand: '',
     /** 可选：外部朗读命令（文本从 stdin 进），跨平台接 piper 等 */
     ttsCommand: '',
+    /** 朗读引擎：edge = 微软神经语音（在线、免费接口）；system = 本机系统语音 */
+    ttsProvider: 'edge',
+    /** Edge 神经语音名称 */
+    edgeVoice: 'zh-CN-XiaoxiaoNeural',
+    /** Edge 语速百分比，8 表示 +8% */
+    edgeRate: 8,
+    /** 唤醒后保持连续对话，回答完继续听 */
+    continuous: true,
+    /** 朗读时允许用户直接插话 */
+    bargeIn: true,
+    /** 屏蔽与上一段朗读高度相似的识别结果，降低自问自答 */
+    echoGuard: true,
     /** macOS `say -v <name>` 用的音色名 */
     voiceName: '',
     updatedAt: null,

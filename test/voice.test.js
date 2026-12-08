@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { EventEmitter } from 'node:events';
 import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -454,4 +455,62 @@ test('中文「贾维斯」唤醒词语法可识别', { skip: process.platform !
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('Edge 客户端朗读：助手消息通过 voice.speak 事件发给网页', () => {
+  const events = new EventEmitter();
+  const emitted = [];
+  events.on('chat.event', (event) => {
+    if (event.type === 'voice.speak') emitted.push(event.text);
+  });
+  const core = {
+    state: { voice: () => ({ enabled: true, autoSpeak: true, ttsProvider: 'edge' }) },
+    chat: { active: null, send: async () => {} },
+    events,
+    paths: { dataDir: tmpdir() },
+  };
+  const service = new VoiceService({ core, engine: fakeEngine() });
+  service.start();
+  events.emit('chat.event', { type: 'message', message: { role: 'assistant', kind: 'text', text: '你好呀' } });
+  assert.deepEqual(emitted, ['你好呀']);
+  assert.equal(service.status().phase, 'speaking');
+  service.stop();
+});
+
+test('连续对话：唤醒后不需要重复唤醒', () => {
+  const sent = [];
+  const service = new VoiceService({ core: fakeCore({ autoSpeak: false, continuous: true }, sent), engine: fakeEngine() });
+  service.handleEvent({ grammar: 'wake', text: '坚果' });
+  service.handleText('第一句');
+  service.handleText('第二句');
+  assert.deepEqual(sent, ['第一句', '第二句']);
+  service.stop();
+});
+
+test('插话：正在生成时先停止旧回合，再发新问题', () => {
+  const sent = [];
+  let stopped = 0;
+  const core = fakeCore({ autoSpeak: false, continuous: true }, sent);
+  core.chat.active = { runId: 'old' };
+  core.chat.stop = () => {
+    stopped += 1;
+    core.chat.active = null;
+  };
+  const service = new VoiceService({ core, engine: fakeEngine() });
+  service.send('先停一下，我改主意了');
+  assert.equal(stopped, 1);
+  assert.deepEqual(sent, ['先停一下，我改主意了']);
+  service.stop();
+});
+
+test('回声保护：朗读时忽略与朗读内容相近的识别结果', () => {
+  const sent = [];
+  const service = new VoiceService({ core: fakeCore({ autoSpeak: false, continuous: true }, sent), engine: fakeEngine() });
+  service.handleEvent({ grammar: 'wake', text: '坚果' });
+  service.speak('今天天气很好，适合出门走走。');
+  service.handleText('今天天气很好适合出门走走');
+  assert.deepEqual(sent, []);
+  service.handleText('帮我打开浏览器');
+  assert.deepEqual(sent, ['帮我打开浏览器']);
+  service.stop();
 });

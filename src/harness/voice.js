@@ -33,6 +33,19 @@ export function parseWake(text, wakeWord = '坚果') {
   return { woke: false, command: '' };
 }
 
+/** 简单判断识别文本是不是刚才朗读内容的回声。 */
+function looksLikeEcho(text, spoken) {
+  const clean = (value) => String(value || '').replace(/[\s，。！？、,.!?]/g, '');
+  const left = clean(text);
+  const right = clean(spoken);
+  if (left.length < 3 || right.length < 3) return false;
+  if (left === right || right.includes(left) || left.includes(right)) return true;
+  const set = new Set([...right]);
+  let overlap = 0;
+  for (const char of left) if (set.has(char)) overlap += 1;
+  return overlap / Math.max(left.length, right.length) > 0.72;
+}
+
 const WAKE_WINDOW_MS = 8000;
 
 export class VoiceService {
@@ -53,6 +66,12 @@ export class VoiceService {
     this.speechQueue = [];
     this.listener = null;
     this.bound = false;
+    this.phase = 'idle';
+    this.conversationUntil = 0;
+    this.lastSpoken = '';
+    this.spokenAt = 0;
+    this.speakTimer = null;
+    this.conversationTimer = null;
   }
 
   config() {
@@ -86,6 +105,14 @@ export class VoiceService {
       wakeWord: config.wakeWord || '坚果',
       culture: config.culture || 'zh-CN',
       autoSpeak: config.autoSpeak !== false,
+      ttsProvider: config.ttsProvider === 'system' ? 'system' : 'edge',
+      edgeVoice: config.edgeVoice || 'zh-CN-XiaoxiaoNeural',
+      edgeRate: Number(config.edgeRate) || 0,
+      continuous: config.continuous !== false,
+      bargeIn: config.bargeIn !== false,
+      echoGuard: config.echoGuard !== false,
+      phase: this.phase || 'idle',
+      conversation: Boolean(this.conversationUntil && Date.now() < this.conversationUntil),
       hotkey: config.hotkey || 'Ctrl+Shift+Space',
       sttCommand: config.sttCommand || '',
       sttFormat: config.sttFormat === 'lines' ? 'lines' : 'json',
@@ -100,6 +127,14 @@ export class VoiceService {
     };
   }
 
+  emitState() {
+    try {
+      this.core?.events?.emit?.('chat.event', { type: 'voice.state', voice: this.status() });
+    } catch {
+      /* 事件总线不可用不影响语音 */
+    }
+  }
+
   start() {
     const config = this.config();
     if (!config.enabled) return this.status();
@@ -112,7 +147,9 @@ export class VoiceService {
     this.lastError = '';
     this.engine.startWake((event) => this.onEngineEvent(event));
     this.listening = true;
+    this.phase = 'listening';
     this.bindEvents();
+    this.emitState();
     return this.status();
   }
 
@@ -127,7 +164,14 @@ export class VoiceService {
       this.listener = null;
       this.bound = false;
     }
+    if (this.speakTimer) clearTimeout(this.speakTimer);
+    this.speakTimer = null;
     this.speechQueue = [];
+    this.phase = 'idle';
+    this.conversationUntil = 0;
+    if (this.conversationTimer) clearTimeout(this.conversationTimer);
+    this.conversationTimer = null;
+    this.emitState();
     return this.status();
   }
 
@@ -170,6 +214,8 @@ export class VoiceService {
     if (this.pttTimer) clearTimeout(this.pttTimer);
     this.pttTimer = setTimeout(() => this.stopPtt(), timeout * 1000);
     this.pttTimer.unref?.();
+    this.phase = 'listening';
+    this.emitState();
     return { ...this.status(), awaiting: true, until: new Date(this.awaitingUntil).toISOString() };
   }
 
@@ -179,6 +225,8 @@ export class VoiceService {
     if (this.pttActive && !this.listening) this.engine?.stopPtt?.();
     this.pttActive = false;
     this.awaitingUntil = 0;
+    if (!this.listening && this.phase !== 'speaking') this.phase = 'idle';
+    this.emitState();
     return this.status();
   }
 
@@ -187,7 +235,9 @@ export class VoiceService {
     if (!event || typeof event !== 'object') return;
     if (event.type === 'error') {
       this.lastError = String(event.message || '语音识别器不可用').slice(0, 300);
+      this.phase = 'error';
       if (this.pttActive) this.stopPtt();
+      this.emitState();
       return;
     }
     if (event.type === 'ready') {
@@ -203,12 +253,36 @@ export class VoiceService {
     }
   }
 
+  armConversation(ms = 120_000) {
+    const config = this.config();
+    if (config.continuous === false) return;
+    this.conversationUntil = Date.now() + ms;
+    if (this.conversationTimer) clearTimeout(this.conversationTimer);
+    this.conversationTimer = setTimeout(() => this.endConversation(), ms);
+    this.conversationTimer.unref?.();
+  }
+
+  endConversation() {
+    if (this.conversationTimer) clearTimeout(this.conversationTimer);
+    this.conversationTimer = null;
+    this.conversationUntil = 0;
+    this.awaitingUntil = 0;
+    if (!this.speaking) {
+      this.phase = 'idle';
+      this.emitState();
+    }
+  }
+
   handleEvent(event) {
     const config = this.config();
     if (!config.enabled && !this.pttActive) return;
     if (this.pttActive && event.grammar === 'wake') return;
     if (event.grammar === 'wake') {
-      this.awaitingUntil = Date.now() + WAKE_WINDOW_MS;
+      const now = Date.now();
+      this.awaitingUntil = now + WAKE_WINDOW_MS;
+      this.armConversation(120_000);
+      this.phase = 'listening';
+      this.emitState();
       return;
     }
     this.handleText(event.text);
@@ -216,43 +290,98 @@ export class VoiceService {
 
   handleText(text) {
     const config = this.config();
+    const spoken = String(text || '').trim();
+    if (!spoken) return;
     if (this.pttActive) {
       this.pttActive = false;
       this.awaitingUntil = 0;
-      const spoken = String(text || '').trim();
-      if (spoken) this.send(spoken);
+      this.armConversation(120_000);
+      this.send(spoken);
       return;
     }
     if (!config.enabled) return;
     const now = Date.now();
-    const wake = parseWake(text, config.wakeWord);
+    if (config.bargeIn !== false && this.speaking && config.echoGuard !== false
+      && now - this.spokenAt < 30_000 && looksLikeEcho(spoken, this.lastSpoken)) {
+      return;
+    }
+    const wake = parseWake(spoken, config.wakeWord);
     if (wake.woke) {
-      if (wake.command) {
-        this.awaitingUntil = 0;
-        this.send(wake.command);
-      } else {
-        this.awaitingUntil = now + WAKE_WINDOW_MS;
+      this.armConversation(120_000);
+      this.awaitingUntil = now + WAKE_WINDOW_MS;
+      if (wake.command) this.send(wake.command);
+      else {
+        this.phase = 'listening';
+        this.emitState();
       }
       return;
     }
-    if (now < this.awaitingUntil) {
+    if (now < this.awaitingUntil || now < this.conversationUntil) {
       this.awaitingUntil = 0;
-      this.send(String(text || '').trim());
+      this.send(spoken);
     }
   }
 
   send(text) {
-    if (!text || this.core?.chat?.active) return;
-    this.interrupt(); // 用户说话了，先闭嘴
-    this.core.chat.send({ text }).catch(() => {});
+    const value = String(text || '').trim();
+    if (!value) return;
+    // 用户插话：先停朗读和当前模型回合，再开新的一轮。
+    this.interrupt();
+    const chat = this.core?.chat;
+    if (chat?.active) {
+      try { chat.stop(); } catch { /* ignore */ }
+    }
+    this.phase = 'thinking';
+    this.armConversation(120_000);
+    this.emitState();
+    chat?.send?.({ text: value }).catch(() => {});
   }
 
   onChatEvent(event) {
     const config = this.config();
     if (!config.enabled || config.autoSpeak === false) return;
     if (event.type === 'message' && event.message?.role === 'assistant' && event.message.kind === 'text') {
-      this.speak(event.message.text);
+      const text = String(event.message.text || '').trim();
+      if (!text || text === '已停止。') return;
+      if (config.ttsProvider === 'edge') this.speakClient(text);
+      else this.speak(text);
     }
+  }
+
+  speakClient(text) {
+    const value = String(text || '').trim();
+    if (!value) return;
+    this.speaking = true;
+    this.phase = 'speaking';
+    this.lastSpoken = value;
+    this.spokenAt = Date.now();
+    try {
+      this.core?.events?.emit?.('chat.event', { type: 'voice.speak', text: value });
+    } catch {
+      /* ignore */
+    }
+    if (this.speakTimer) clearTimeout(this.speakTimer);
+    this.speakTimer = setTimeout(() => this.doneSpeaking(), Math.max(15_000, value.length * 260));
+    this.speakTimer.unref?.();
+    this.emitState();
+  }
+
+  doneSpeaking() {
+    if (this.speakTimer) clearTimeout(this.speakTimer);
+    this.speakTimer = null;
+    if (!this.speaking) return;
+    this.speaking = false;
+    const config = this.config();
+    if (config.continuous !== false && Date.now() < this.conversationUntil) {
+      this.phase = 'listening';
+      this.awaitingUntil = Date.now() + 60_000;
+      this.armConversation(120_000);
+    } else {
+      this.phase = 'idle';
+      this.awaitingUntil = 0;
+      this.conversationUntil = 0;
+    }
+    this.emitState();
   }
 
   speak(text) {
@@ -262,16 +391,23 @@ export class VoiceService {
       this.speechQueue.push(value);
       return;
     }
+    this.speaking = true;
+    this.phase = 'speaking';
+    this.lastSpoken = value;
+    this.spokenAt = Date.now();
+    this.emitState();
     const generation = (this.speakGeneration || 0) + 1;
     this.speakGeneration = generation;
-    this.speaking = true;
     this.engine.speak(value, {
       onDone: () => {
-        // 被打断后旧进程的 onDone 不能把队列接回去
         if (generation !== this.speakGeneration) return;
-        this.speaking = false;
         const next = this.speechQueue.shift();
-        if (next) this.speak(next);
+        if (next) {
+          this.speaking = false;
+          this.speak(next);
+          return;
+        }
+        this.doneSpeaking();
       },
     });
   }
@@ -280,9 +416,18 @@ export class VoiceService {
   interrupt() {
     this.speakGeneration = (this.speakGeneration || 0) + 1;
     this.speechQueue = [];
+    if (this.speakTimer) clearTimeout(this.speakTimer);
+    this.speakTimer = null;
+    try {
+      this.core?.events?.emit?.('chat.event', { type: 'voice.stop' });
+    } catch {
+      /* ignore */
+    }
     if (!this.speaking) return false;
     this.engine?.stopSpeak?.();
     this.speaking = false;
+    this.phase = 'listening';
+    this.emitState();
     return true;
   }
 }

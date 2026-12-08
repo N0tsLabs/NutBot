@@ -164,6 +164,7 @@
     "@tencent-connect/qqbot-connector": "^1.2.0",
     "electron-updater": "^6.8.11",
     "koishi": "^4.18.11",
+    "msedge-tts": "^2.1.1",
     "qrcode": "^1.5.4"
   }
 }

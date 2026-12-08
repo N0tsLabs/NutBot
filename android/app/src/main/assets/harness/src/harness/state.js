@@ -409,6 +409,12 @@ export class HarnessState {
     if (patch.sttCommand !== undefined) next.sttCommand = String(patch.sttCommand || '').trim().slice(0, 600);
     if (patch.ttsCommand !== undefined) next.ttsCommand = String(patch.ttsCommand || '').trim().slice(0, 600);
     if (patch.voiceName !== undefined) next.voiceName = String(patch.voiceName || '').trim().slice(0, 60);
+    if (patch.ttsProvider !== undefined) next.ttsProvider = patch.ttsProvider === 'system' ? 'system' : 'edge';
+    if (patch.edgeVoice !== undefined) next.edgeVoice = String(patch.edgeVoice || '').trim().slice(0, 80) || 'zh-CN-XiaoxiaoNeural';
+    if (patch.edgeRate !== undefined) next.edgeRate = Math.max(-50, Math.min(50, Number(patch.edgeRate) || 0));
+    if (patch.continuous !== undefined) next.continuous = Boolean(patch.continuous);
+    if (patch.bargeIn !== undefined) next.bargeIn = Boolean(patch.bargeIn);
+    if (patch.echoGuard !== undefined) next.echoGuard = Boolean(patch.echoGuard);
     if (patch.sttFormat !== undefined) next.sttFormat = patch.sttFormat === 'lines' ? 'lines' : 'json';
     next.updatedAt = new Date().toISOString();
     this.set('voice/config', next);
