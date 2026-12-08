@@ -86,6 +86,19 @@ test('简报：每日复盘没有模型时也能生成确定性摘要', async ()
   assert.equal(store[`thread/msg/${message.id}`].kind, 'brief');
 });
 
+test('简报：没有活动时只输出一句，不列默认简报任务', async () => {
+  const { core } = stubCore({
+    models: { default: null, providers: {} },
+    schedules: [
+      { id: 'brief-daily', name: '每日复盘', executor: 'proactive', enabled: true, nextRunAt: atNoon().toISOString() },
+    ],
+  });
+  const service = new ProactiveService({ core, now: atNoon, chatFn: async () => ({ text: '' }) });
+  const message = await service.runBrief('daily', { force: true });
+  assert.equal(message.text, '今天没有需要复盘的事。');
+  assert.doesNotMatch(message.text, /每日复盘|早晨简报/);
+});
+
 test('简报：关闭后不生成', async () => {
   const { core } = stubCore({ enabled: false });
   const service = new ProactiveService({ core, now: atNoon, chatFn: async () => ({ text: 'hi' }) });

@@ -13,6 +13,7 @@
 import { randomId } from '../core/ids.js';
 import { isValidTimeZone, zoneDayKey, zoneMinutesOfDay } from '../core/timezone.js';
 import { resolveDefaultModel, chatCompletion } from './models.js';
+import { briefSystemPrompt } from './prompts.js';
 
 export const BRIEF_KINDS = ['morning', 'daily', 'weekly'];
 
@@ -258,7 +259,7 @@ export class ProactiveService {
       .slice(0, 20);
 
     const schedules = (this.core.scheduler?.list?.() || [])
-      .filter((schedule) => schedule.enabled)
+      .filter((schedule) => schedule.enabled && schedule.executor !== 'proactive')
       .sort((left, right) => String(left.nextRunAt || '').localeCompare(String(right.nextRunAt || '')))
       .slice(0, 8)
       .map((schedule) => ({
@@ -307,6 +308,14 @@ export class ProactiveService {
       return `早上好。${lines.join('')}`;
     }
     const label = kind === 'weekly' ? '这一周' : '今天';
+    const next = context.schedules.slice(0, 3);
+    const hasActivity = context.done.length || context.failed.length || context.waiting.length
+      || context.approvals.length || context.facts.length;
+    if (!hasActivity) {
+      const empty = kind === 'weekly' ? '这一周没有需要复盘的事。' : '今天没有需要复盘的事。';
+      if (!next.length) return empty;
+      return `${empty}\n${kind === 'weekly' ? '下周' : '接下来'}：${next.map((item) => `${item.name}（${formatTime(item.at)}）`).join('、')}。`;
+    }
     lines.push(`${label}完成了 ${context.done.length} 个任务。`);
     if (context.failed.length) lines.push(`${context.failed.length} 个任务卡住或失败：${context.failed.slice(0, 3).map((item) => short(item.title, 30)).join('、')}。`);
     if (context.waiting.length) lines.push(`${context.waiting.length} 个任务等你验收或决定。`);
@@ -356,16 +365,12 @@ export class ProactiveService {
       .join('\n') || '（无）';
 
     const label = BRIEF_LABELS[kind];
-    const system = [
-      this.core.state.personaPrompt(),
-      memory ? `长期记忆：\n${memory}` : '',
-      kind === 'morning'
-        ? '现在生成早晨简报。只提醒今天真正需要用户注意的事；如果没有值得说的，输出 {"speak":false}。'
-        : `现在生成${label}。用简短、具体的中文总结，不要编造没有发生的事。`,
-      kind === 'morning'
-        ? '只输出一行 JSON：{"speak":true,"text":"一句话"} 或 {"speak":false}。'
-        : '直接输出简报正文，可以用短段落或列表；不要输出推理过程。',
-    ].filter(Boolean).join('\n');
+    const system = briefSystemPrompt({
+      kind,
+      persona: this.core.state.personaPrompt(),
+      memory,
+      label,
+    });
 
     const user = [
       `现在是 ${now.toLocaleString('zh-CN')}。`,
