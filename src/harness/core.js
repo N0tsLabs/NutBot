@@ -234,8 +234,14 @@ export class HarnessCore {  /**
     if (options.userName) this.state.updateIdentity({ userName: options.userName });
     if (options.persona && typeof options.persona === 'object') {
       const patch = {};
-      for (const key of ['tone', 'boundaries', 'systemPrompt']) {
-        if (options.persona[key] !== undefined) patch[key] = String(options.persona[key]).slice(0, 4000);
+      for (const key of ['tone', 'warmth', 'boundaries', 'systemPrompt']) {
+        if (options.persona[key] === undefined) continue;
+        patch[key] = key === 'systemPrompt'
+          ? String(options.persona[key]).slice(0, 1000)
+          : String(options.persona[key]).slice(0, 4000);
+      }
+      if (patch.warmth && !['warm', 'neutral', 'professional'].includes(patch.warmth)) {
+        delete patch.warmth;
       }
       if (Object.keys(patch).length) this.state.updatePersona(patch);
     }

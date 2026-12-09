@@ -6728,11 +6728,16 @@ const views = {
     const profile = ((_c2 = harnessData.harness) == null ? void 0 : _c2.profile) || {};
     const persona = ((_d2 = harnessData.harness) == null ? void 0 : _d2.persona) || {};
     const assistantName = h("input", { value: profile.name || persona.name || "坚果", placeholder: "助理的名字" });
+    const assistantWarmth = h(
+      "select",
+      {},
+      [["warm", "温和（像熟人）"], ["neutral", "自然礼貌"], ["professional", "专业克制"]].map(([value, label]) => h("option", { value, selected: (persona.warmth || "warm") === value }, label))
+    );
     const assistantTone = h("textarea", { rows: "2", placeholder: "说话语气，例如：简洁、直接，先说结论" });
     assistantTone.value = persona.tone || "";
-    const assistantBoundaries = h("textarea", { rows: "2", placeholder: "边界，例如：不替我做不可逆决定" });
+    const assistantBoundaries = h("textarea", { rows: "2", placeholder: "相处偏好，例如：别用敬语、少说客套话" });
     assistantBoundaries.value = persona.boundaries || "";
-    const assistantPrompt = h("textarea", { rows: "3", placeholder: "补充设定：只属于这个助理的角色、习惯或说话方式" });
+    const assistantPrompt = h("textarea", { rows: "3", placeholder: "只影响说话方式，例如：多叫我名字、偶尔开个玩笑、别总说“好的”" });
     assistantPrompt.value = persona.systemPrompt || "";
     const saveIdentity = async (button) => {
       button.disabled = true;
@@ -6743,6 +6748,7 @@ const views = {
             name: assistantName.value.trim() || "坚果",
             persona: {
               name: assistantName.value.trim() || "坚果",
+              warmth: assistantWarmth.value,
               tone: assistantTone.value.trim(),
               boundaries: assistantBoundaries.value.trim(),
               systemPrompt: assistantPrompt.value.trim()
@@ -6818,7 +6824,7 @@ const views = {
           { class: "section-title" },
           h("h2", {}, "关于助理"),
           h("span", { class: "spacer" }),
-          h("span", { class: "muted small" }, "名字、语气和边界都随记忆同步到所有设备")
+          h("span", { class: "muted small" }, "名字、语气和偏好都随记忆同步到所有设备")
         ),
         h(
           "div",
@@ -6827,9 +6833,15 @@ const views = {
             "div",
             { class: "identity-grid" },
             h("div", { class: "field" }, h("span", {}, "助理名字"), assistantName),
+            h("div", { class: "field" }, h("span", {}, "交流温度"), assistantWarmth),
             h("div", { class: "field" }, h("span", {}, "说话语气"), assistantTone),
-            h("div", { class: "field" }, h("span", {}, "边界（不做什么）"), assistantBoundaries),
-            h("div", { class: "field field-wide" }, h("span", {}, "补充设定"), assistantPrompt)
+            h("div", { class: "field" }, h("span", {}, "相处偏好"), assistantBoundaries),
+            h("div", { class: "field field-wide" }, h("span", {}, "补充设定（只影响说话方式）"), assistantPrompt)
+          ),
+          h(
+            "div",
+            { class: "muted small", style: "margin-top:10px" },
+            "这些设置只改变助理怎么说话；工具、审批、安全和记忆规则固定不变，不会被这里的文字覆盖。"
           ),
           h(
             "div",
@@ -9835,22 +9847,30 @@ const PERSONA_PRESETS = {
   concise: {
     label: "简洁直接",
     tone: "简洁、直接，先给结论再给理由",
-    boundaries: "不替用户做不可逆的决定；不确定时先问；执行有副作用的操作前说明影响"
+    warmth: "neutral",
+    boundaries: "不替用户做不可逆的决定；不确定时先问；执行有副作用的操作前说明影响",
+    systemPrompt: ""
   },
   warm: {
     label: "温和陪伴",
     tone: "温和、耐心，像熟悉的朋友一样说话",
-    boundaries: "先理解再建议；不评判；不强行安慰"
+    warmth: "warm",
+    boundaries: "先理解再建议；不评判；不强行安慰",
+    systemPrompt: "可以自然关心对方的状态，不必每句都回到任务。"
   },
   professional: {
     label: "专业严谨",
     tone: "专业、严谨，给依据、边界和下一步",
-    boundaries: "区分事实与推测；不确定就明确说不确定"
+    warmth: "professional",
+    boundaries: "区分事实与推测；不确定就明确说不确定",
+    systemPrompt: ""
   },
   witty: {
     label: "幽默一点",
     tone: "轻松、有幽默感，但不过度",
-    boundaries: "玩笑适可而止；正事不含糊"
+    warmth: "warm",
+    boundaries: "玩笑适可而止；正事不含糊",
+    systemPrompt: "偶尔开个玩笑或自嘲，但不要硬抖机灵。"
   }
 };
 function editDevice(device) {
@@ -10935,7 +10955,12 @@ async function finishWizard() {
           name: wizard.data.name.trim() || "坚果",
           userName: wizard.data.userName.trim(),
           deviceName: wizard.data.deviceName.trim(),
-          persona: { tone: preset.tone, boundaries: preset.boundaries },
+          persona: {
+            tone: preset.tone,
+            warmth: preset.warmth,
+            boundaries: preset.boundaries,
+            systemPrompt: preset.systemPrompt || ""
+          },
           joinPassword: wizard.mode === "local" ? void 0 : wizard.data.joinPassword || void 0,
           model: model.apiKey && model.model ? {
             providerId: model.providerId,

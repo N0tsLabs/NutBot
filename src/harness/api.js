@@ -601,8 +601,14 @@ async function updateHarness({ core, body }) {
   }
   if (body?.persona && typeof body.persona === 'object') {
     const patch = {};
-    for (const key of ['name', 'tone', 'boundaries', 'systemPrompt']) {
-      if (body.persona[key] !== undefined) patch[key] = String(body.persona[key]).slice(0, 4000);
+    for (const key of ['name', 'tone', 'warmth', 'boundaries', 'systemPrompt']) {
+      if (body.persona[key] === undefined) continue;
+      patch[key] = key === 'systemPrompt'
+        ? String(body.persona[key]).slice(0, 1000)
+        : String(body.persona[key]).slice(0, 4000);
+    }
+    if (patch.warmth && !['warm', 'neutral', 'professional'].includes(patch.warmth)) {
+      delete patch.warmth;
     }
     core.state.updatePersona(patch);
   }

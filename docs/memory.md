@@ -35,7 +35,7 @@
 | 层 | 内容 | 是否进上下文 | 存储 key |
 |---|---|---|---|
 | L0 身份 | 你的昵称、它的昵称、时区、语言、关系 | **永远注入**（几百字） | `identity/profile` |
-| L1 人格 | 语气、边界、附加要求 | **永远注入** | `harness/persona` |
+| L1 人格 | 语气、交流温度、相处偏好、风格补充（只影响表达） | **永远注入** | `harness/persona` |
 | L2 核心事实 | 偏好、设备、项目、人物、承诺 | 按预算注入 | `memory/fact/*` |
 | L3 事件摘要 | 每天 / 每次长对话的摘要 | 检索召回 | `memory/episode/*` |
 | L4 原始对话 | 完整消息流 | **不注入**，仅供检索与回看 | `thread/main/*` |
@@ -206,7 +206,7 @@ L0 身份 + L1 人格                       （固定，约 300–800 字）
 1. 使用方式：创建 / 配对加入 / 连接服务器；
 2. 助手叫什么（`harness/profile.name`）；
 3. 你怎么称呼自己（`identity/profile.userName`）；
-4. 它的性格（四选一预设 → `harness/persona.tone/boundaries`）；
+4. 它的性格（四选一预设 → `harness/persona.tone/warmth/boundaries/systemPrompt`）；
 5. 是否允许主动找你（默认开，`proactive/config.enabled`）；
 6. 接入模型：选供应商、填 Key、测试连接（可跳过；写入 `config/models`）。
 

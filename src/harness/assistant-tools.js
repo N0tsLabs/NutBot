@@ -366,17 +366,22 @@ export function createAssistantTools({ core, sessionId = 'main', workspace = '' 
      */
     update_persona: {
       description:
-        '修改助手自己的名字、说话风格、行为边界，或用户希望被怎么称呼。'
-        + '当用户明确说「以后叫你 X」「你的性格改成…」「叫我 X」时调用。'
-        + '改动写入共享状态，所有设备立即一致，从下一句对话开始生效。',
+        '修改助手自己的名字、说话风格、相处偏好，或用户希望被怎么称呼。'
+        + '当用户明确说「以后叫你 X」「你的性格改成…」「说话再自然点」「叫我 X」时调用。'
+        + '只改表达方式，不会改变工具、审批和安全能力；改动写入共享状态，所有设备立即一致，从下一句对话开始生效。',
       approval: true,
       parameters: {
         type: 'object',
         properties: {
           name: { type: 'string', description: '助手的新名字（最多 20 字）' },
           tone: { type: 'string', description: '说话风格，一句话' },
-          boundaries: { type: 'string', description: '行为边界，一句话' },
-          notes: { type: 'string', description: '要长期遵守的补充要求，会追加到人格提示词末尾' },
+          warmth: {
+            type: 'string',
+            enum: ['warm', 'neutral', 'professional'],
+            description: '交流温度：warm 像熟人、neutral 自然礼貌、professional 专业克制',
+          },
+          boundaries: { type: 'string', description: '相处偏好或希望它注意的地方，一句话' },
+          notes: { type: 'string', description: '要长期遵守的风格补充，会追加到风格提示词末尾（最多 1000 字）' },
           userName: { type: 'string', description: '用户希望被怎么称呼（最多 40 字）' },
         },
         additionalProperties: false,
@@ -386,9 +391,10 @@ export function createAssistantTools({ core, sessionId = 'main', workspace = '' 
         const name = text(args?.name, 20);
         const tone = text(args?.tone, 200);
         const boundaries = text(args?.boundaries, 400);
-        const notes = text(args?.notes, 2000);
+        const notes = text(args?.notes, 1000);
         const userName = text(args?.userName, 40);
-        if (!name && !tone && !boundaries && !notes && !userName) {
+        const warmth = ['warm', 'neutral', 'professional'].includes(args?.warmth) ? args.warmth : '';
+        if (!name && !tone && !boundaries && !notes && !userName && !warmth) {
           throw new N0tsError('没有要修改的内容', { code: 'persona_empty', status: 400 });
         }
 
@@ -403,13 +409,17 @@ export function createAssistantTools({ core, sessionId = 'main', workspace = '' 
           patch.tone = tone;
           updated.tone = tone;
         }
+        if (warmth) {
+          patch.warmth = warmth;
+          updated.warmth = warmth;
+        }
         if (boundaries) {
           patch.boundaries = boundaries;
           updated.boundaries = boundaries;
         }
         if (notes) {
           const current = String(core.state.persona().systemPrompt || '').trim();
-          patch.systemPrompt = (current ? `${current}\n${notes}` : notes).slice(-8000);
+          patch.systemPrompt = (current ? `${current}\n${notes}` : notes).slice(-1000);
           updated.notes = notes;
         }
         if (Object.keys(patch).length) core.state.updatePersona(patch);
@@ -432,6 +442,7 @@ export function createAssistantTools({ core, sessionId = 'main', workspace = '' 
           persona: {
             name: core.state.profile().name || persona.name,
             tone: persona.tone,
+            warmth: persona.warmth,
             boundaries: persona.boundaries,
           },
           identity: { userName: core.state.identity().userName },

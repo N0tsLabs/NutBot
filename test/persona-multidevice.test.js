@@ -78,10 +78,12 @@ test('一个助手多台设备：人格、历史、定时任务、跨设备复�
   const updated = await tools.update_persona.run({
     name: '豆豆',
     tone: '温柔、简短，一句话说完',
+    warmth: 'professional',
     notes: '少用感叹号',
     userName: '阿泽',
   });
   assert.equal(updated.persona.name, '豆豆');
+  assert.equal(updated.persona.warmth, 'professional');
   assert.equal(updated.identity.userName, '阿泽');
 
   const onServer = await waitFor(() => {
@@ -90,6 +92,7 @@ test('一个助手多台设备：人格、历史、定时任务、跨设备复�
     return profile.name === '豆豆' && persona.tone.includes('温柔') ? { profile, persona } : null;
   });
   assert.equal(onServer.persona.name, '豆豆');
+  assert.equal(onServer.persona.warmth, 'professional');
   assert.match(onServer.persona.systemPrompt, /少用感叹号/);
   assert.equal(server.core.state.identity().userName, '阿泽');
   // 人格提示词真的用上了新名字（下一轮对话就会按这个说话）
