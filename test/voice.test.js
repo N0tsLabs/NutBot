@@ -45,7 +45,7 @@ function fakeEngine(overrides = {}) {
 
 function fakeCore(voiceConfig, sent) {
   return {
-    state: { voice: () => ({ enabled: true, wakeWord: '坚果', autoSpeak: true, ...voiceConfig }) },
+    state: { voice: () => ({ enabled: true, wakeWord: '坚果', autoSpeak: true, chatEnabled: true, ...voiceConfig }) },
     chat: { active: null, send: async ({ text }) => sent.push(text) },
     events: { on() {}, off() {} },
     paths: { dataDir: tmpdir() },
@@ -80,6 +80,27 @@ test('唤醒词：唤醒词和命令在同一句', () => {
   assert.deepEqual(sent, ['打开浏览器']);
 });
 
+test('语音测试模式：识别到内容只展示，不自动送进对话', () => {
+  const sent = [];
+  const engine = fakeEngine();
+  const service = new VoiceService({ core: fakeCore({ chatEnabled: false }, sent), engine });
+  service.handleEvent({ grammar: 'wake', text: '坚果' });
+  service.handleEvent({ grammar: 'dictation', text: '现在几点了' });
+  service.handleText('坚果打开浏览器');
+  assert.deepEqual(sent, []);
+  assert.equal(service.status().chatEnabled, false);
+});
+
+test('中控台直接对话：不需要唤醒词，识别到就发送', () => {
+  const sent = [];
+  const engine = fakeEngine();
+  const service = new VoiceService({ core: fakeCore({ directChat: true, wakeWord: '小坚果' }, sent), engine });
+  service.handleText('你是谁');
+  service.handleText('小坚果，打开浏览器');
+  service.handleText('小坚果');
+  assert.deepEqual(sent, ['你是谁', '打开浏览器']);
+});
+
 test('唤醒词别名：逗号分隔，任一命中都能唤醒', () => {
   assert.deepEqual(parseWake('加维斯，打开浏览器', '贾维斯,加维斯'), {
     woke: true,
@@ -88,6 +109,17 @@ test('唤醒词别名：逗号分隔，任一命中都能唤醒', () => {
   assert.deepEqual(parseWake('贾维斯，现在几点', '贾维斯,加维斯'), {
     woke: true,
     command: '现在几点',
+  });
+});
+
+test('唤醒词近音容错：小结果/小仙果也能命中「小坚果」', () => {
+  assert.deepEqual(parseWake('小结果打开浏览器', '小坚果'), {
+    woke: true,
+    command: '打开浏览器',
+  });
+  assert.deepEqual(parseWake('小仙果，今天有什么任务', '小坚果'), {
+    woke: true,
+    command: '今天有什么任务',
   });
 });
 
@@ -464,7 +496,7 @@ test('Edge 客户端朗读：助手消息通过 voice.speak 事件发给网页',
     if (event.type === 'voice.speak') emitted.push(event.text);
   });
   const core = {
-    state: { voice: () => ({ enabled: true, autoSpeak: true, ttsProvider: 'edge' }) },
+    state: { voice: () => ({ enabled: true, autoSpeak: true, chatEnabled: true, ttsProvider: 'edge' }) },
     chat: { active: null, send: async () => {} },
     events,
     paths: { dataDir: tmpdir() },

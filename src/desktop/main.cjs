@@ -6,7 +6,10 @@
  * —— 也避免 Chromium 主线程和同步/任务执行抢事件循环。
  */
 const { app, BrowserWindow, Menu, Notification, Tray, dialog, ipcMain, nativeImage, screen, shell, utilityProcess, WebContentsView } = require('electron');
-const { cpSync, existsSync, mkdirSync, rmSync, writeFileSync } = require('node:fs');
+
+// 语音回复由事件触发，不是直接点击播放；放开自动播放限制，避免 TTS 被 Chromium 静音。
+app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
+const { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } = require('node:fs');
 const { execFileSync } = require('node:child_process');
 const { dirname, join, resolve } = require('node:path');
 const { createUpdater } = require('./updater.cjs');
@@ -65,6 +68,7 @@ function resolveAppHome() {
 }
 
 const APP_HOME = resolveAppHome();
+const CONSOLE_FILE = join(APP_HOME, 'electron', 'console.json');
 for (const dir of [APP_HOME, join(APP_HOME, 'electron'), join(APP_HOME, 'logs'), join(APP_HOME, 'crash')]) {
   try {
     mkdirSync(dir, { recursive: true });
@@ -122,6 +126,8 @@ try {
 }
 
 let mainWindow = null;
+/** @type {BrowserWindow | null} 中控台窗口（独立于主窗口，可全屏覆盖指定显示器） */
+let consoleWindow = null;
 let tray = null;
 /** @type {BrowserWindow | null} 自定义托盘面板 */
 let trayWindow = null;
@@ -230,6 +236,11 @@ async function bootstrap() {
   createWindow();
   wireIpc();
   createTray();
+  if (getConsoleSettings().openOnStart) {
+    setTimeout(() => {
+      if (!quitting) openConsoleWindow(false);
+    }, 900).unref?.();
+  }
   updater = createUpdater({
     send: (state) => {
       if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('update-status', state);
@@ -340,7 +351,7 @@ function createWindow() {
     height: 820,
     minWidth: 960,
     minHeight: 640,
-    backgroundColor: '#0b0d12',
+    backgroundColor: '#0a0a0c',
     title: 'NutBot · 坚果助手',
     icon: iconPath(),
     show: false,
@@ -937,6 +948,7 @@ function buildTrayMenu() {
     },
     { type: 'separator' },
     { label: '打开主窗口', click: () => showWindow() },
+    { label: '打开中控台', click: () => openConsoleWindow(true) },
     { label: '打开办公室', click: () => sendRoute('console') },
     ...(recent.length
       ? [{
@@ -1084,6 +1096,310 @@ function showWindow() {
   mainWindow.focus();
 }
 
+/* --------------------------- 中控台（独立窗口） --------------------------- */
+
+const CONSOLE_DEFAULTS = {
+  displayId: '',
+  fullscreen: true,
+  alwaysOnTop: false,
+  openOnStart: false,
+  bounds: null,
+};
+let consoleSettings = null;
+let consoleBoundsTimer = null;
+
+function readConsoleSettings() {
+  try {
+    if (!existsSync(CONSOLE_FILE)) return { ...CONSOLE_DEFAULTS };
+    const parsed = JSON.parse(readFileSync(CONSOLE_FILE, 'utf8'));
+    return {
+      ...CONSOLE_DEFAULTS,
+      ...(parsed && typeof parsed === 'object' ? parsed : {}),
+      displayId: String(parsed?.displayId || ''),
+      fullscreen: parsed?.fullscreen !== false,
+      alwaysOnTop: parsed?.alwaysOnTop === true,
+      openOnStart: parsed?.openOnStart === true,
+      bounds: parsed?.bounds && typeof parsed.bounds === 'object' ? parsed.bounds : null,
+    };
+  } catch {
+    return { ...CONSOLE_DEFAULTS };
+  }
+}
+
+function getConsoleSettings() {
+  if (!consoleSettings) consoleSettings = readConsoleSettings();
+  return consoleSettings;
+}
+
+function saveConsoleSettings() {
+  try {
+    mkdirSync(dirname(CONSOLE_FILE), { recursive: true });
+    writeFileSync(CONSOLE_FILE, JSON.stringify(getConsoleSettings(), null, 2));
+  } catch {
+    /* 配置写不进去时仍允许本次使用 */
+  }
+}
+
+function consoleDisplays() {
+  const primaryId = screen.getPrimaryDisplay().id;
+  return screen.getAllDisplays().map((display, index) => ({
+    id: String(display.id),
+    index: index + 1,
+    label: display.label || `显示器 ${index + 1}`,
+    primary: display.id === primaryId,
+    width: display.bounds.width,
+    height: display.bounds.height,
+    scaleFactor: display.scaleFactor,
+    bounds: display.bounds,
+    workArea: display.workArea,
+  }));
+}
+
+function consoleDisplayById(id) {
+  const all = screen.getAllDisplays();
+  return all.find((display) => String(display.id) === String(id || '')) || screen.getPrimaryDisplay();
+}
+
+function consoleTargetBounds(display, fullscreen) {
+  if (fullscreen) return { ...display.bounds };
+  const area = display.workArea;
+  const width = Math.max(600, Math.min(1440, area.width - 64));
+  const height = Math.max(480, Math.min(920, area.height - 64));
+  return {
+    x: area.x + Math.round((area.width - width) / 2),
+    y: area.y + Math.round((area.height - height) / 2),
+    width,
+    height,
+  };
+}
+
+function consoleState() {
+  const settings = getConsoleSettings();
+  const win = consoleWindow && !consoleWindow.isDestroyed() ? consoleWindow : null;
+  return {
+    ok: true,
+    platform: process.platform,
+    displays: consoleDisplays(),
+    settings: {
+      displayId: String(settings.displayId || ''),
+      fullscreen: settings.fullscreen !== false,
+      alwaysOnTop: settings.alwaysOnTop === true,
+      openOnStart: settings.openOnStart === true,
+      autostart: app.getLoginItemSettings().openAtLogin,
+    },
+    open: Boolean(win && win.isVisible()),
+    fullscreen: win ? win.isFullScreen() : settings.fullscreen !== false,
+    alwaysOnTop: win ? win.isAlwaysOnTop() : settings.alwaysOnTop === true,
+    bounds: win ? win.getBounds() : null,
+  };
+}
+
+function scheduleSaveConsoleBounds(win) {
+  if (!win || win.isDestroyed() || win.isFullScreen()) return;
+  clearTimeout(consoleBoundsTimer);
+  consoleBoundsTimer = setTimeout(() => {
+    consoleBoundsTimer = null;
+    if (!win || win.isDestroyed() || win.isFullScreen()) return;
+    getConsoleSettings().bounds = { ...win.getBounds() };
+    saveConsoleSettings();
+  }, 450);
+  consoleBoundsTimer.unref?.();
+}
+
+function notifyConsolePresence(open, focused = false) {
+  try {
+    coreProcess?.postMessage({ type: 'console-presence', open: Boolean(open), focused: Boolean(focused) });
+  } catch {
+    /* 内核可能还没起来 */
+  }
+}
+
+function createConsoleWindow(focus = true) {
+  if (consoleWindow && !consoleWindow.isDestroyed()) return consoleWindow;
+  const settings = getConsoleSettings();
+  const display = consoleDisplayById(settings.displayId);
+  const target = settings.bounds && !settings.fullscreen
+    ? { ...settings.bounds }
+    : consoleTargetBounds(display, settings.fullscreen);
+  const win = new BrowserWindow({
+    x: target.x,
+    y: target.y,
+    width: target.width,
+    height: target.height,
+    frame: false,
+    show: false,
+    backgroundColor: '#0a0a0c',
+    title: '坚果助手 · 中控台',
+    icon: iconPath(),
+    autoHideMenuBar: true,
+    fullscreenable: true,
+    webPreferences: {
+      preload: join(__dirname, 'preload.cjs'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      backgroundThrottling: false,
+    },
+  });
+  consoleWindow = win;
+  win.setAlwaysOnTop(settings.alwaysOnTop === true);
+  const localOrigin = `http://127.0.0.1:${coreInfo.port}`;
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    if (/^https?:/i.test(url)) shell.openExternal(url);
+    return { action: 'deny' };
+  });
+  win.webContents.on('will-navigate', (event, url) => {
+    if (String(url).startsWith(`${localOrigin}/`)) return;
+    event.preventDefault();
+    if (/^https?:/i.test(url)) shell.openExternal(url);
+  });
+  win.loadURL(`${localOrigin}/command-deck.html`);
+  win.once('ready-to-show', () => {
+    const current = getConsoleSettings();
+    const activeDisplay = consoleDisplayById(current.displayId);
+    if (current.fullscreen) {
+      win.setBounds({ ...activeDisplay.bounds });
+      win.setFullScreen(true);
+    } else {
+      win.setBounds(consoleTargetBounds(activeDisplay, false));
+    }
+    if (focus) {
+      win.show();
+      win.focus();
+    } else {
+      win.showInactive();
+    }
+  });
+  win.on('focus', () => notifyConsolePresence(true, true));
+  win.on('blur', () => notifyConsolePresence(true, false));
+  win.on('show', () => notifyConsolePresence(true, win.isFocused()));
+  win.on('hide', () => notifyConsolePresence(false, false));
+  win.on('close', (event) => {
+    if (quitting) return;
+    event.preventDefault();
+    win.hide();
+    notifyConsolePresence(false, false);
+  });
+  win.on('closed', () => {
+    if (consoleWindow === win) consoleWindow = null;
+    notifyConsolePresence(false, false);
+  });
+  win.on('enter-full-screen', () => {
+    getConsoleSettings().fullscreen = true;
+    saveConsoleSettings();
+  });
+  win.on('leave-full-screen', () => {
+    getConsoleSettings().fullscreen = false;
+    saveConsoleSettings();
+    scheduleSaveConsoleBounds(win);
+  });
+  win.on('moved', () => scheduleSaveConsoleBounds(win));
+  win.on('resized', () => scheduleSaveConsoleBounds(win));
+  if (isDev) win.webContents.openDevTools({ mode: 'detach' });
+  return win;
+}
+
+function openConsoleWindow(focus = true) {
+  const settings = getConsoleSettings();
+  const win = consoleWindow && !consoleWindow.isDestroyed()
+    ? consoleWindow
+    : createConsoleWindow(focus);
+  if (!win || win.isDestroyed()) return consoleState();
+  const display = consoleDisplayById(settings.displayId);
+  win.setAlwaysOnTop(settings.alwaysOnTop === true);
+  if (settings.fullscreen && !win.isFullScreen()) {
+    win.setBounds({ ...display.bounds });
+    win.setFullScreen(true);
+  } else if (!settings.fullscreen && win.isFullScreen()) {
+    win.setFullScreen(false);
+    setTimeout(() => {
+      if (win.isDestroyed()) return;
+      win.setBounds(consoleTargetBounds(display, false));
+    }, 180).unref?.();
+  } else if (!settings.fullscreen) {
+    win.setBounds(consoleTargetBounds(display, false));
+  }
+  if (win.isMinimized()) win.restore();
+  // 隐藏后再次打开时重新加载页面，拿到最新的中控台前端资源。
+  if (!win.isVisible() && win.webContents.getURL() && !win.webContents.isLoading()) {
+    win.webContents.reload();
+  }
+  win.show();
+  if (focus) win.focus();
+  notifyConsolePresence(true, win.isFocused());
+  return consoleState();
+}
+
+function closeConsoleWindow() {
+  if (consoleWindow && !consoleWindow.isDestroyed()) consoleWindow.hide();
+  notifyConsolePresence(false, false);
+  return true;
+}
+
+function applyConsoleSettings(patch = {}) {
+  const settings = getConsoleSettings();
+  const beforeDisplay = String(settings.displayId || '');
+  if (patch.displayId !== undefined) settings.displayId = String(patch.displayId || '');
+  if (patch.fullscreen !== undefined) settings.fullscreen = Boolean(patch.fullscreen);
+  if (patch.alwaysOnTop !== undefined) settings.alwaysOnTop = Boolean(patch.alwaysOnTop);
+  if (patch.openOnStart !== undefined) settings.openOnStart = Boolean(patch.openOnStart);
+  if (patch.autostart !== undefined) {
+    try { app.setLoginItemSettings({ openAtLogin: Boolean(patch.autostart) }); } catch { /* ignore */ }
+  }
+  saveConsoleSettings();
+
+  const win = consoleWindow && !consoleWindow.isDestroyed() ? consoleWindow : null;
+  if (win) {
+    const display = consoleDisplayById(settings.displayId);
+    win.setAlwaysOnTop(settings.alwaysOnTop === true);
+    const displayChanged = String(settings.displayId || '') !== beforeDisplay;
+    if (patch.fullscreen !== undefined || displayChanged) {
+      const wantFullscreen = settings.fullscreen;
+      if (win.isFullScreen()) {
+        win.setFullScreen(false);
+        setTimeout(() => {
+          if (!win || win.isDestroyed()) return;
+          win.setBounds(consoleTargetBounds(display, wantFullscreen));
+          if (wantFullscreen) win.setFullScreen(true);
+        }, 220).unref?.();
+      } else {
+        win.setBounds(consoleTargetBounds(display, wantFullscreen));
+        if (wantFullscreen) win.setFullScreen(true);
+      }
+    } else if (!settings.fullscreen) {
+      win.setBounds(consoleTargetBounds(display, false));
+    }
+  }
+  return consoleState();
+}
+
+async function consoleBrowserFrame() {
+  const view = builtinView;
+  const status = builtinStatus();
+  if (!view || view.webContents.isDestroyed()) return { ok: true, dataUrl: '', status };
+  const wc = view.webContents;
+  try {
+    if (!wc.debugger.isAttached()) wc.debugger.attach('1.3');
+    const shot = await wc.debugger.sendCommand('Page.captureScreenshot', { format: 'png' });
+    if (shot?.data) return { ok: true, dataUrl: `data:image/png;base64,${shot.data}`, status };
+  } catch {
+    /* 未合成/隐藏窗口回退到 capturePage */
+  }
+  try {
+    const image = await wc.capturePage();
+    return { ok: true, dataUrl: image.toDataURL(), status };
+  } catch {
+    return { ok: true, dataUrl: '', status };
+  }
+}
+
+function focusConsoleBrowser() {
+  showWindow();
+  const status = builtinStatus();
+  if (builtinView && !builtinView.getVisible?.()) showBuiltinView();
+  return status;
+}
+
 function wireIpc() {
   ipcMain.handle('n0ts:open-external', (_event, url) => {
     if (typeof url === 'string' && /^https?:\/\//.test(url)) return shell.openExternal(url);
@@ -1114,6 +1430,28 @@ function wireIpc() {
     return { ...trayStatePayload(), items: menu.items.map(item) };
   });
   ipcMain.handle('n0ts:tray-action', (_event, action, payload) => handleTrayAction(action, payload));
+  const consoleSender = (event) => Boolean(
+    consoleWindow
+    && !consoleWindow.isDestroyed()
+    && event.sender === consoleWindow.webContents,
+  );
+  ipcMain.handle('n0ts:console-open', (event) => {
+    if (event.sender !== mainWindow?.webContents && !consoleSender(event)) return consoleState();
+    return openConsoleWindow(true);
+  });
+  ipcMain.handle('n0ts:console-close', (event) => (consoleSender(event) ? closeConsoleWindow() : false));
+  ipcMain.handle('n0ts:console-state', (event) => (
+    consoleSender(event) || event.sender === mainWindow?.webContents ? consoleState() : null
+  ));
+  ipcMain.handle('n0ts:console-apply', (event, patch) => (
+    consoleSender(event) ? applyConsoleSettings(patch || {}) : null
+  ));
+  ipcMain.handle('n0ts:console-browser-frame', (event) => (
+    consoleSender(event) ? consoleBrowserFrame() : { ok: false, dataUrl: '', status: builtinStatus() }
+  ));
+  ipcMain.handle('n0ts:console-focus-browser', (event) => (
+    consoleSender(event) ? focusConsoleBrowser() : builtinStatus()
+  ));
   ipcMain.handle('n0ts:open-path', (_event, target) => shell.openPath(String(target || APP_HOME)));
   ipcMain.handle('n0ts:version', () => app.getVersion());
   ipcMain.handle('n0ts:update-status', () => updater?.status() || {

@@ -25,6 +25,8 @@ import { SessionService } from './session-service.js';
 import { TeamService } from './team.js';
 import { ModelRequestTracker } from './model-requests.js';
 import { OpenCodeWorker } from './opencode.js';
+import { WorkerService } from './workers/service.js';
+import { GatewayService } from './gateway.js';
 import { ensureMainSession } from './sessions.js';
 import { PhoneBridge } from './phone.js';
 
@@ -92,6 +94,9 @@ export class HarnessCore {  /**
     this.blobs = null;
     this.audit = null;
     this.chat = null;
+    this.gateway = null;
+    this.opencode = null;
+    this.workers = null;
     this.deviceTools = null;
     /** @type {{ available?: boolean, navigate?: Function, snapshot?: Function, click?: Function, fill?: Function, inspect?: Function, screenshot?: Function, status?: Function, close?: Function, back?: Function, forward?: Function, reload?: Function } | null} */
     this.builtinBrowser = null;
@@ -576,8 +581,17 @@ export class HarnessCore {  /**
 
     // 设备本地执行能力（读写文件、命令），供本机工具和 /api/device/exec 使用。
     this.deviceTools = createDeviceTools({ core: this });
-    // 可选执行引擎：OpenCode 作为任务 Worker；主助理和会话管理仍由我们负责。
+    // 可选执行引擎：OpenCode / Claude Code / Codex…；主助理和会话管理仍由我们负责。
     this.opencode = new OpenCodeWorker({ core: this, logger: this.logger.child('opencode') });
+    this.workers = new WorkerService({ core: this, logger: this.logger.child('worker') });
+    // 本地模型网关：给 Kimi / DSH / Gemini / Qwen 这类外部 CLI 提供统一的
+    // OpenAI / Gemini 兼容入口，复用 NutBot 已配置的供应商。
+    if (this.mode !== 'client') {
+      this.gateway = new GatewayService({ core: this, logger: this.logger.child('gateway') });
+      await this.gateway.start().catch((err) => {
+        this.logger.warn?.('本地模型网关启动失败', { error: err.message });
+      });
+    }
 
     // MCP 客户端：把配置里的服务连上，工具并入对话工具表（异步，不拖慢启动）。
     this.mcp = new McpManager({ core: this, logger: this.logger.child('mcp') });
@@ -1334,6 +1348,7 @@ export class HarnessCore {  /**
         : null,
       devices: this.peers?.peers() || [],
       nearby: this.discovery?.peers() || [],
+      gateway: this.gateway?.status?.() || null,
       counts: { tasks: this.tasks?.stats() || null, memory: this.memory?.stats() || null },
       schedules: this.scheduler?.list().length || 0,
     };
@@ -1431,6 +1446,7 @@ export class HarnessCore {  /**
   }
 
   async close() {
+    this.gateway?.close();
     this.mcp?.close();
     this.channels?.stop();
     if (this.tidyTimer) clearTimeout(this.tidyTimer);

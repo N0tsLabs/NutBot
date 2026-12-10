@@ -28,9 +28,10 @@ import { clearGoal, createGoal, editGoal, readGoal, setGoalStatus } from './goal
 import { MAIN_SESSION, archiveSession, deleteSession, readSession, unarchiveSession } from './sessions.js';
 import { getFeishuRegister, publicFeishuSession, startFeishuRegister, waitFeishuReady } from './feishu-register.js';
 import { getQqRegister, publicQqSession, startQqRegister, waitQqReady } from './qq-register.js';
-import { testRecognitionCommand } from './voice/engines.js';
+import { listAudioInputDevices, testRecognitionCommand } from './voice/engines.js';
 import { chatCompletion, loadCatalog, maskProvider, mergeProviders, providerKind, providerMeta, testProvider } from './models.js';
 import { TEAM_PRESETS, TEAM_TOOL_CATALOG } from './team.js';
+import { workerDefinition, workerLabel } from './workers/registry.js';
 import { collectBalances } from './balance.js';
 import { isOfflineError } from './outbox.js';
 const HANDLED = Symbol('handled');
@@ -197,9 +198,12 @@ export function createApi(core) {
     ['GET', '/api/diagnose/log', 'admin', diagnoseLog],
     ['POST', '/api/device/exec', 'admin', deviceExec],
     ['GET', '/api/voice/status', 'admin', voiceStatus],
+    ['GET', '/api/voice/devices', 'admin', voiceDevices],
+    ['POST', '/api/voice/console', 'admin', voiceConsolePresence],
     ['PUT', '/api/voice/config', 'admin', updateVoiceConfig],
     ['POST', '/api/voice/arm', 'admin', armVoice],
     ['POST', '/api/voice/ptt', 'admin', voicePtt],
+    ['POST', '/api/voice/interrupt', 'admin', voiceInterrupt],
     ['GET', '/api/voice/engines', 'admin', voiceEngines],
     ['POST', '/api/voice/test', 'admin', voiceTest],
     ['POST', '/api/voice/tts', 'admin', voiceTts],
@@ -209,6 +213,10 @@ export function createApi(core) {
     ['POST', '/api/browse/repair', 'admin', browseRepair],
     ['GET', '/api/builtin-browser/status', 'admin', builtinBrowserStatus],
     ['POST', '/api/builtin-browser/action', 'admin', builtinBrowserAction],
+    ['GET', '/api/workers', 'admin', listWorkersApi],
+    ['POST', '/api/workers', 'admin', updateWorkerApi],
+    ['GET', '/api/gateway', 'admin', gatewayStatusApi],
+    ['GET', '/api/live', 'admin', liveApi],
     ['GET', '/api/opencode/status', 'admin', openCodeStatus],
     ['POST', '/api/opencode/enable', 'admin', openCodeEnable],
     ['POST', '/api/opencode/sync', 'admin', openCodeSync],
@@ -248,6 +256,9 @@ export function createApi(core) {
     '/api/channels',
     '/api/models',
     '/api/team',
+    '/api/workers',
+    '/api/gateway',
+    '/api/live',
     '/api/approvals',
     '/api/audit',
     '/api/usage',
@@ -678,6 +689,8 @@ function sharedConfig(core) {
     eventRules: core.state.eventRules(),
     autoApprove: core.state.get('config/autoApprove', false) === true,
     balanceNotify: core.state.get('config/balanceNotify', true) !== false,
+    workerConfig: core.state.workerConfig(),
+    gateway: core.gateway?.status?.() || null,
   };
 }
 
@@ -1016,8 +1029,15 @@ async function approveTask({ core, params, url }) {
   return { ok: true, task: core.tasks.approve(params.id, 'local') };
 }
 
-async function rejectTask({ core, params, body }) {
+async function rejectTask({ core, params, body, url }) {
   assertInitialized(core);
+  const deviceId = url.searchParams.get('deviceId');
+  if (deviceId && deviceId !== core.deviceId) {
+    const response = await remoteCall(core, deviceId, 'POST', `/api/tasks/${encodeURIComponent(params.id)}/reject`, {
+      reason: body?.reason,
+    });
+    return { ok: true, task: response.task };
+  }
   return { ok: true, task: core.tasks.reject(params.id, 'local', body?.reason) };
 }
 
@@ -1903,13 +1923,18 @@ async function listSessionsApi({ core }) {
   };
   // 老任务的决策信息只存在事件里；这里补一份到 task 上，前端不用再逐会话拉事件。
   const tasks = (data.tasks || []).map((task) => {
-    const engine = task.worker === 'opencode' && opencodeReady ? 'opencode' : 'builtin';
+    const workerStatus = task.worker ? core.workers?.status?.(task.worker) : null;
+    const workerReady = !task.worker || (task.worker === 'opencode' ? opencodeReady : workerStatus?.available === true);
+    const engine = workerReady && task.worker ? task.worker : 'builtin';
     const children = subagents.filter((item) => item.parentId === task.id && !item.archived);
     const base = {
       ...task,
       lastMessageAt: lastMessageAt(task.id) || task.updatedAt || task.createdAt,
       engine,
-      workerReady: task.worker !== 'opencode' || opencodeReady,
+      engineLabel: engine === 'builtin' ? '内置' : (workerStatus?.name || workerLabel(engine)),
+      engineVersion: workerStatus?.version || '',
+      engineIcon: engine === 'builtin' ? 'builtin' : (workerStatus?.icon || workerLabel(engine)),
+      workerReady,
       subagentCount: children.length,
       activeSubagents: children.filter((item) => ['idle', 'running', 'waiting'].includes(item.status)).length,
     };
@@ -1938,6 +1963,7 @@ async function listSessionsApi({ core }) {
     tasks,
     employees: core.team?.snapshot?.({ sessions: data.allTasks || [] }) || [],
     opencodeReady,
+    workers: core.workers?.options?.() || [],
   };
 }
 
@@ -1954,7 +1980,7 @@ async function createSessionApi({ core, body }) {
     role: body?.role,
     employee: body?.employee || body?.employeeId,
     owner: 'user',
-    worker: body?.worker === 'opencode' ? 'opencode' : '',
+    worker: workerDefinition(body?.worker || body?.engine)?.id || '',
     autoApprove: body?.autoApprove === true,
     // 界面上的用户操作已经通过 UI 令牌认证；工作目录选择器本身就是用户主动选择。
     allowOutsideWorkspace: true,
@@ -2000,6 +2026,25 @@ async function updateSessionApi({ core, body }) {
   }
   if (action === 'reassign') {
     return { ok: true, session: core.sessions.reassign(sid, body?.employee || body?.employeeId) };
+  }
+  if (action === 'engine') {
+    core.sessions.stop(sid);
+    const id = workerDefinition(body?.worker || body?.engine)?.id || '';
+    const worker = id === 'builtin' ? '' : id;
+    const status = worker ? core.workers?.status?.(worker) : null;
+    return {
+      ok: true,
+      session: core.sessions.touch(sid, {
+        worker,
+        workerRequested: worker,
+        workerLabel: worker ? (status?.name || workerLabel(worker)) : '内置',
+        workerVersion: status?.version || '',
+        workerSessionId: '',
+        workerModel: '',
+        workerState: 'idle',
+        workerNote: worker && !status?.available ? `${status?.name || worker} 当前不可用` : '',
+      }),
+    };
   }
   if (action === 'archive') {
     core.sessions.stop(sid);
@@ -2353,6 +2398,29 @@ function voiceStatus({ core }) {
   return { ok: true, ...core.voice.status() };
 }
 
+/** 中控台窗口把开/关与聚焦状态告诉语音服务。 */
+function voiceConsolePresence({ core, body }) {
+  assertInitialized(core);
+  return {
+    ok: true,
+    ...core.voice.setConsolePresence({
+      open: Boolean(body?.open),
+      focused: Boolean(body?.focused),
+    }),
+  };
+}
+
+/** 可选的录音设备列表；空 inputDevice 表示跟随 Windows 默认。 */
+function voiceDevices({ core }) {
+  assertInitialized(core);
+  const config = core.state.voice();
+  return {
+    ok: true,
+    devices: listAudioInputDevices(),
+    current: config.inputDevice || '',
+  };
+}
+
 function updateVoiceConfig({ core, body }) {
   assertInitialized(core);
   core.state.updateVoice(body || {});
@@ -2371,6 +2439,12 @@ function voicePtt({ core, body }) {
   assertInitialized(core);
   if (body?.action === 'stop') return { ok: true, ...core.voice.stopPtt() };
   return { ok: true, ...core.voice.startPtt(30) };
+}
+
+/** 立即打断朗读：中控台和主界面都通过它让语音服务清空 TTS 队列。 */
+function voiceInterrupt({ core }) {
+  assertInitialized(core);
+  return { ok: true, stopped: core.voice.interrupt(), ...core.voice.status() };
 }
 
 /** 本机装了哪些离线识别器（只做 which/where，不猜）。 */
@@ -2981,6 +3055,180 @@ async function browseStatus({ core }) {
   };
 }
 
+/** 执行引擎：本机检测、开关、测试。 */
+function listWorkersApi({ core, url }) {
+  assertInitialized(core);
+  if (!core.workers) return { ok: true, workers: [], options: [], default: '', device: null };
+  const force = url.searchParams.get('refresh') === '1';
+  const workers = core.workers.list({ force });
+  return {
+    ok: true,
+    workers,
+    options: core.workers.options(),
+    default: core.workers.config().default || '',
+    device: {
+      id: core.deviceId,
+      name: core.settings?.device?.name || '本机',
+      platform: core.settings?.device?.platform || process.platform,
+    },
+  };
+}
+
+function gatewayStatusApi({ core }) {
+  assertInitialized(core);
+  if (core.mode === 'client') return proxyChat(core, 'GET', '/api/gateway');
+  const status = core.gateway?.status?.() || { running: false };
+  return {
+    ok: true,
+    ...status,
+    models: core.gateway ? core.gateway.modelList().slice(0, 30) : [],
+  };
+}
+
+function updateWorkerApi({ core, body }) {
+  assertInitialized(core);
+  if (core.mode === 'client') return proxyChat(core, 'POST', '/api/workers', body || {});
+  if (!core.workers) throw notFound('执行引擎服务还没准备好');
+  const id = String(body?.id || body?.worker || '').trim();
+  const def = workerDefinition(id);
+  if (!def) throw badRequest(`没有这个执行引擎：${id || '(空)'}`);
+  if (body?.refresh === true) core.workers.detect(def.id, true);
+  if (body?.enabled !== undefined) core.workers.setEnabled(def.id, body.enabled !== false);
+  if (body?.default !== undefined) {
+    core.workers.setDefault(body.default === true ? def.id : 'builtin');
+  }
+  if (body?.test === true) return { ok: true, worker: core.workers.diagnose(def.id) };
+  return {
+    ok: true,
+    worker: core.workers.status(def.id, body?.refresh === true),
+    workers: core.workers.list({ force: body?.refresh === true }),
+    default: core.workers.config().default || '',
+  };
+}
+
+/** 正在干活的任务与参与者；侧边栏/任务现场用。 */
+function liveApi({ core }) {
+  assertInitialized(core);
+  if (core.mode === 'client') return proxyChat(core, 'GET', '/api/live');
+  const data = core.sessions.list();
+  const all = data.allTasks || [];
+  const workerFor = (session) => {
+    const id = session.worker || '';
+    const status = id ? core.workers?.status?.(id) : null;
+    const ready = !id || status?.available === true;
+    return {
+      id: ready ? (id || 'builtin') : 'builtin',
+      requested: id,
+      label: !id ? '内置' : (status?.name || workerLabel(id)),
+      icon: !id ? 'builtin' : (status?.icon || 'custom'),
+      color: status?.color || '',
+      version: status?.version || '',
+      ready,
+      note: ready ? '' : (status?.error || session.workerNote || ''),
+    };
+  };
+  const member = (session, isSubagent = false) => {
+    const worker = workerFor(session);
+    const employee = session.employeeId ? core.team?.get?.(session.employeeId) : null;
+    return {
+      sessionId: session.id,
+      id: session.id,
+      title: session.title,
+      isSubagent,
+      parentId: session.parentId,
+      depth: session.depth,
+      status: session.status,
+      statusLabel: {
+        idle: '排队', running: '进行中', waiting: '待决策', review: '待验收',
+        done: '已完成', blocked: '卡住', cancelled: '已取消',
+      }[session.status] || session.status,
+      employeeId: session.employeeId,
+      employeeName: session.employeeName,
+      employeeAvatar: employee?.avatar || '',
+      employeeColor: employee?.color || '',
+      roleName: session.roleName,
+      worker: worker.id,
+      workerLabel: worker.label,
+      workerIcon: worker.icon,
+      workerColor: worker.color,
+      workerVersion: worker.version,
+      workerReady: worker.ready,
+      workerNote: worker.note || session.workerNote || '',
+      workerState: session.workerState || 'idle',
+      model: session.workerModel || session.modelLabel || session.model || '',
+      modelLabel: session.workerModel || session.modelLabel || session.model || '',
+      provider: String(session.workerModel || session.model || '').includes('/')
+        ? String(session.workerModel || session.model).split('/')[0]
+        : '',
+      device: session.device || '',
+      rounds: session.rounds,
+      maxRounds: session.maxRounds,
+      lastLine: session.lastLine,
+      startedAt: session.createdAt,
+      updatedAt: session.updatedAt,
+      active: ['idle', 'running'].includes(session.status),
+    };
+  };
+  const groups = (data.tasks || [])
+    .filter((task) => !task.archived && ['idle', 'running', 'waiting', 'review', 'blocked'].includes(task.status))
+    .map((task) => {
+      const children = all.filter((item) => item.parentId === task.id && !item.archived);
+      const members = [member(task, false), ...children.map((child) => member(child, true))];
+      const active = members.filter((item) => item.active);
+      return {
+        id: task.id,
+        title: task.title,
+        status: task.status,
+        device: task.device || '',
+        employeeName: task.employeeName,
+        model: task.workerModel || task.modelLabel || task.model || '',
+        engine: workerFor(task).id,
+        engineLabel: workerFor(task).label,
+        engineIcon: workerFor(task).icon,
+        engineColor: workerFor(task).color,
+        active: active.length > 0,
+        members,
+        activeMembers: active.length,
+        subagentCount: children.length,
+        updatedAt: task.updatedAt,
+        lastLine: task.lastLine,
+      };
+    })
+    .sort((left, right) => Number(right.active) - Number(left.active)
+      || String(right.updatedAt).localeCompare(String(left.updatedAt)));
+  return {
+    ok: true,
+    active: groups.filter((group) => group.active).length,
+    tasks: groups,
+    main: core.chat?.active
+      ? {
+        id: 'main',
+        title: core.state?.displayName?.() || '主助理',
+        status: 'running',
+        active: true,
+        engine: 'builtin',
+        engineLabel: '内置',
+        engineIcon: 'builtin',
+        members: [{
+          sessionId: 'main',
+          id: 'main',
+          title: core.state?.displayName?.() || '主助理',
+          status: 'running',
+          statusLabel: '进行中',
+          worker: 'builtin',
+          workerLabel: '内置',
+          workerIcon: 'builtin',
+          model: core.state?.models?.()?.default
+            ? `${core.state.models().default.provider}/${core.state.models().default.model}`
+            : '',
+          provider: core.state?.models?.()?.default?.provider || '',
+          active: true,
+        }],
+      }
+      : null,
+  };
+}
+
 /** 可选执行引擎：OpenCode CLI 是否可用。 */
 function openCodeStatus({ core }) {
   assertInitialized(core);
@@ -3482,7 +3730,7 @@ export function serveStatic(req, res, pathname) {
     // 页面 / 脚本本身缺失时给一个能看懂的错误页；接口和资源请求仍然返回 JSON。
     if (String(req.headers.accept || '').includes('text/html')) {
       res.writeHead(404, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
-      res.end(`<!doctype html><meta charset="utf-8"><title>界面文件缺失</title><body style="margin:0;min-height:100vh;display:grid;place-items:center;background:#131511;color:#edebe3;font:14px 'Microsoft YaHei',sans-serif"><div style="padding:28px 32px;border:2px solid #3a3225;background:#1b1e18;box-shadow:6px 6px 0 #000"><b style="display:block;margin-bottom:8px">界面文件缺失</b><span style="color:#b8bcb1">请重新启动坚果助手；如果仍然出现，请重新安装或重新解压软件。</span></div></body>`);
+      res.end(`<!doctype html><meta charset="utf-8"><title>界面文件缺失</title><body style="margin:0;min-height:100vh;display:grid;place-items:center;background:#131511;color:#ebebeb;font:14px 'Microsoft YaHei',sans-serif"><div style="padding:28px 32px;border:2px solid #333333;background:#1b1e18;box-shadow:6px 6px 0 #000"><b style="display:block;margin-bottom:8px">界面文件缺失</b><span style="color:#bababa">请重新启动坚果助手；如果仍然出现，请重新安装或重新解压软件。</span></div></body>`);
       return true;
     }
     sendJson(res, 404, { ok: false, error: { code: 'not_found', message: '文件不存在' } });

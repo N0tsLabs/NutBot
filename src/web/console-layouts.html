@@ -1,0 +1,259 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>中控台布局方案</title>
+<style>
+  :root{
+    --bg:#0f110d;
+    --bg2:#141710;
+    --surface:#181b15;
+    --surface2:#1f231b;
+    --line:rgba(235, 235, 235, .13);
+    --line-soft:rgba(235, 235, 235, .06);
+    --text:#e9e9e9;
+    --dim:#a8a8a8;
+    --faint:#7f8279;
+    --accent:#989898;
+    --accent-bright:#bebebe;
+    --accent-soft:rgba(152, 152, 152, .14);
+    --font:"Inter","PingFang SC","Microsoft YaHei",system-ui,-apple-system,sans-serif;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;min-height:100%}
+  body{
+    background:
+      radial-gradient(900px 500px at 50% -8%, rgba(152, 152, 152, .09), transparent 60%),
+      radial-gradient(700px 500px at 100% 100%, rgba(152, 152, 152, .04), transparent 60%),
+      var(--bg);
+    color:var(--text);
+    font-family:var(--font);
+    padding:34px 5vw 90px;
+    -webkit-font-smoothing:antialiased;
+  }
+  .head{max-width:1180px;margin:0 auto 30px}
+  .eyebrow{font-family:ui-monospace,Consolas,monospace;font-size:10px;letter-spacing:.2em;color:var(--faint);text-transform:uppercase}
+  h1{font-size:clamp(24px,2.4vw,34px);font-weight:600;letter-spacing:-.02em;margin:10px 0 8px}
+  .sub{color:var(--dim);font-size:14px;line-height:1.7;margin:0;max-width:760px}
+  .picks{display:flex;gap:10px;margin-top:18px;flex-wrap:wrap}
+  .pick{border:1px solid var(--line);background:var(--surface);color:var(--dim);border-radius:999px;padding:8px 14px;font-size:12px;font-family:var(--font);cursor:pointer}
+  .pick:hover{border-color:rgba(152, 152, 152, .5);color:var(--text)}
+  .pick.on{background:var(--accent-soft);border-color:rgba(152, 152, 152, .55);color:var(--accent-bright)}
+  .variant{max-width:1180px;margin:0 auto 34px}
+  .variant-head{display:flex;align-items:flex-end;gap:16px;margin:0 2px 12px;flex-wrap:wrap}
+  .letter{width:30px;height:30px;border-radius:9px;border:1px solid var(--line);display:grid;place-items:center;font-family:ui-monospace,Consolas,monospace;font-size:12px;color:var(--accent-bright);background:var(--surface)}
+  .variant-title{font-size:17px;font-weight:600;letter-spacing:-.01em;margin:0}
+  .variant-desc{color:var(--faint);font-size:12px;margin:4px 0 0}
+  .variant-head .spacer{flex:1}
+  .choose{border:1px solid rgba(152, 152, 152, .4);background:var(--accent-soft);color:var(--accent-bright);border-radius:10px;padding:8px 16px;font-size:12px;font-family:var(--font);cursor:pointer}
+  .choose:hover{background:rgba(152, 152, 152, .22)}
+  .screen{
+    position:relative;width:100%;aspect-ratio:16/9;border-radius:22px;overflow:hidden;
+    border:1px solid var(--line);background:
+      radial-gradient(780px 400px at 50% 8%, rgba(152, 152, 152, .06), transparent 62%),
+      linear-gradient(180deg, var(--bg2), var(--bg));
+    box-shadow:0 30px 80px rgba(0,0,0,.42);
+  }
+  .screen::before{
+    content:"";position:absolute;inset:0;pointer-events:none;opacity:.5;
+    background-image:linear-gradient(var(--line-soft) 1px, transparent 1px),linear-gradient(90deg, var(--line-soft) 1px, transparent 1px);
+    background-size:96px 96px;
+    mask-image:radial-gradient(ellipse at 50% 35%, #000 20%, transparent 78%);
+  }
+  .topbar{position:absolute;top:0;left:0;right:0;height:58px;display:flex;align-items:center;gap:14px;padding:0 24px;z-index:4}
+  .brand{display:flex;align-items:center;gap:9px;font-size:13px;font-weight:600;letter-spacing:.02em}
+  .brand i{width:24px;height:24px;border-radius:7px;display:grid;place-items:center;background:var(--surface2);border:1px solid var(--line);font-style:normal;font-size:11px;color:var(--accent-bright)}
+  .topbar .spacer{flex:1}
+  .clock{font-family:ui-monospace,Consolas,monospace;font-size:12px;color:var(--faint);letter-spacing:.06em}
+  .dots{display:flex;gap:7px;margin-left:8px}
+  .dots i{width:5px;height:5px;border-radius:50%;background:var(--faint);opacity:.55}
+  .dots i:first-child{background:var(--accent);opacity:.95}
+  .phase{display:flex;align-items:center;gap:9px;font-size:11.5px;color:var(--dim)}
+  .phase i{width:7px;height:7px;border-radius:50%;background:var(--accent);box-shadow:0 0 0 5px var(--accent-soft)}
+  .phase b{font-weight:600;color:var(--text);font-size:12px}
+  .phase span{color:var(--faint)}
+  .orb{
+    position:relative;border-radius:50%;
+    background:radial-gradient(circle at 37% 31%, #f9f9f9 0, #e4e4e4 14%, #b2b2b2 42%, #5a5a5a 68%, #1c1c1c 100%);
+    box-shadow:0 0 70px rgba(152, 152, 152, .24), inset 0 0 26px rgba(238, 238, 238, .28);
+    flex:none;
+  }
+  .orb::before{content:"";position:absolute;inset:-24px;border-radius:50%;border:1px solid rgba(152, 152, 152, .2)}
+  .orb::after{content:"";position:absolute;inset:-42px;border-radius:50%;border:1px dashed rgba(152, 152, 152, .15)}
+  .turn{display:flex;flex-direction:column;gap:5px}
+  .who{font-family:ui-monospace,Consolas,monospace;font-size:8.5px;letter-spacing:.14em;text-transform:uppercase;color:var(--faint)}
+  .say{font-size:15px;line-height:1.72;color:var(--text);text-wrap:pretty;overflow-wrap:anywhere}
+  .turn.me{align-items:flex-end;text-align:right}
+  .turn.me .say{color:var(--dim);font-size:14.5px}
+  .turn.ai .say{max-width:88%}
+  .turn.me .say{max-width:88%}
+  .divider{height:1px;background:var(--line-soft);margin:2px 0}
+
+  /* A: 居中对话流 */
+  .a-inner{position:absolute;inset:58px 0 0;display:flex;flex-direction:column;align-items:center;padding-top:18px}
+  .a-inner .orb{width:150px;height:150px}
+  .a-inner .phase{margin-top:16px}
+  .thread{width:min(600px,58%);margin-top:18px;display:flex;flex-direction:column;gap:16px;max-height:46%;overflow:hidden;padding:0 6px 18px}
+  .thread .turn{padding-top:14px;border-top:1px solid var(--line-soft)}
+  .thread .turn:first-child{border-top:0;padding-top:0}
+
+  /* B: 左右分栏 */
+  .b-inner{position:absolute;inset:58px 0 0;display:grid;grid-template-columns:42% 58%}
+  .b-left{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:18px;border-right:1px solid var(--line-soft)}
+  .b-left .orb{width:168px;height:168px}
+  .b-right{padding:16px 34px 24px;display:flex;flex-direction:column;min-width:0}
+  .b-head{display:flex;align-items:center;gap:10px;padding:4px 0 14px;border-bottom:1px solid var(--line-soft)}
+  .b-head b{font-size:13px;font-weight:600;letter-spacing:.01em}
+  .b-head span{color:var(--faint);font-size:10px;font-family:ui-monospace,Consolas,monospace;letter-spacing:.1em}
+  .b-thread{margin-top:18px;display:flex;flex-direction:column;gap:18px;overflow:hidden}
+  .b-thread .turn{padding-bottom:16px;border-bottom:1px solid var(--line-soft)}
+  .b-thread .turn:last-child{border-bottom:0}
+  .b-thread .say{font-size:15.5px}
+
+  /* C: 聚焦一行 */
+  .c-inner{position:absolute;inset:58px 0 0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:18px;padding:0 6%}
+  .c-inner .orb{width:164px;height:164px;margin-top:-8px}
+  .c-focus{width:min(660px,72%);text-align:center;margin-top:2px}
+  .c-focus .me{font-size:13px;color:var(--faint);margin-bottom:10px}
+  .c-focus .me b{color:var(--dim);font-weight:500}
+  .c-focus .ai{font-size:21px;line-height:1.62;letter-spacing:.005em;color:var(--text);text-wrap:pretty}
+  .history{margin-top:16px;display:inline-flex;align-items:center;gap:8px;border:1px solid var(--line);border-radius:999px;padding:7px 13px;color:var(--faint);font-size:11px;background:rgba(24,27,21,.55)}
+  .history i{width:5px;height:5px;border-radius:50%;background:var(--accent);opacity:.8}
+
+  @media (max-width:900px){
+    body{padding:24px 14px 60px}
+    .screen{aspect-ratio:auto;min-height:520px}
+    .a-inner,.b-inner,.c-inner{position:relative;inset:auto;margin-top:58px;padding-bottom:26px}
+    .thread,.c-focus{width:88%}
+    .b-inner{grid-template-columns:1fr}
+    .b-left{border-right:0;padding:10px 0 6px}
+    .b-right{padding:10px 22px 20px}
+  }
+</style>
+</head>
+<body>
+  <header class="head">
+    <div class="eyebrow">N0TS CONSOLE · LAYOUT PROPOSAL</div>
+    <h1>中控台布局 · 选一个</h1>
+    <p class="sub">三套都保留小球和极简暗色基调，只改对话信息流的排版。点下面的按钮或直接在对话里回复 A / B / C，我就按选中的方案改。</p>
+    <div class="picks">
+      <button class="pick" data-pick="A">A · 居中对话流</button>
+      <button class="pick" data-pick="B">B · 左右分栏</button>
+      <button class="pick" data-pick="C">C · 聚焦一行</button>
+    </div>
+  </header>
+
+  <section class="variant">
+    <div class="variant-head">
+      <span class="letter">A</span>
+      <div>
+        <h2 class="variant-title">居中对话流</h2>
+        <p class="variant-desc">小球居中，下方一条窄对话栏；左右留白多，最接近现在的极简气质。</p>
+      </div>
+      <span class="spacer"></span>
+      <button class="choose" data-pick="A">选 A</button>
+    </div>
+    <div class="screen">
+      <div class="topbar">
+        <div class="brand"><i>N</i> 小豆</div>
+        <span class="spacer"></span>
+        <div class="clock">01:28:50</div>
+        <div class="dots"><i></i><i></i><i></i><i></i></div>
+      </div>
+      <div class="a-inner">
+        <div class="orb"></div>
+        <div class="phase"><i></i><b>正在聆听</b><span>/ 说「小坚果」或点小球说话</span></div>
+        <div class="thread">
+          <div class="turn ai"><div class="who">小豆</div><div class="say">我是坚果，你的跨设备助理。</div></div>
+          <div class="turn me"><div class="who">你</div><div class="say">你好</div></div>
+          <div class="turn ai"><div class="who">小豆</div><div class="say">在，有事直接说。</div></div>
+          <div class="turn me"><div class="who">你</div><div class="say">今天有什么任务</div></div>
+          <div class="turn ai"><div class="who">小豆</div><div class="say">两件：下午的同步检查，还有等你确认的备份。</div></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="variant">
+    <div class="variant-head">
+      <span class="letter">B</span>
+      <div>
+        <h2 class="variant-title">左右分栏</h2>
+        <p class="variant-desc">小球在左，对话在右；宽屏利用率最高，聊天记录更像一块独立面板。</p>
+      </div>
+      <span class="spacer"></span>
+      <button class="choose" data-pick="B">选 B</button>
+    </div>
+    <div class="screen">
+      <div class="topbar">
+        <div class="brand"><i>N</i> 小豆</div>
+        <span class="spacer"></span>
+        <div class="clock">01:28:50</div>
+        <div class="dots"><i></i><i></i><i></i><i></i></div>
+      </div>
+      <div class="b-inner">
+        <div class="b-left">
+          <div class="orb"></div>
+          <div class="phase"><i></i><b>正在聆听</b><span>/ 点小球说话</span></div>
+        </div>
+        <div class="b-right">
+          <div class="b-head"><b>对话</b><span>MAIN SESSION</span></div>
+          <div class="b-thread">
+            <div class="turn me"><div class="who">你</div><div class="say">你是谁</div></div>
+            <div class="turn ai"><div class="who">小豆</div><div class="say">我是坚果，你的跨设备助理。电脑、手机、定时提醒这些我都能帮你动。</div></div>
+            <div class="turn me"><div class="who">你</div><div class="say">今天有什么任务</div></div>
+            <div class="turn ai"><div class="who">小豆</div><div class="say">两件：下午的同步检查，还有等你确认的备份。</div></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="variant">
+    <div class="variant-head">
+      <span class="letter">C</span>
+      <div>
+        <h2 class="variant-title">聚焦一行</h2>
+        <p class="variant-desc">只显示最新一轮问答，历史收进一个小入口；最克制，最像“贾维斯”。</p>
+      </div>
+      <span class="spacer"></span>
+      <button class="choose" data-pick="C">选 C</button>
+    </div>
+    <div class="screen">
+      <div class="topbar">
+        <div class="brand"><i>N</i> 小豆</div>
+        <span class="spacer"></span>
+        <div class="clock">01:28:50</div>
+        <div class="dots"><i></i><i></i><i></i><i></i></div>
+      </div>
+      <div class="c-inner">
+        <div class="orb"></div>
+        <div class="phase"><i></i><b>正在回答</b><span>/ 点一下小球可以打断</span></div>
+        <div class="c-focus">
+          <div class="me">你 · <b>今天有什么任务</b></div>
+          <div class="ai">两件：下午的同步检查，还有等你确认的备份。</div>
+        </div>
+        <div class="history"><i></i>查看历史 · 6 条</div>
+      </div>
+    </div>
+  </section>
+
+  <script>
+    const picks = [...document.querySelectorAll('[data-pick]')];
+    picks.forEach((button) => {
+      button.addEventListener('click', () => {
+        const pick = button.dataset.pick;
+        picks.forEach((item) => item.classList.toggle('on', item.dataset.pick === pick));
+        const label = { A: '居中对话流', B: '左右分栏', C: '聚焦一行' }[pick];
+        history.replaceState(null, '', '#' + pick.toLowerCase());
+        document.title = '已选 ' + pick + ' · ' + label;
+      });
+    });
+    const initial = (location.hash || '').replace('#', '').toUpperCase();
+    if (['A','B','C'].includes(initial)) {
+      picks.forEach((item) => item.classList.toggle('on', item.dataset.pick === initial));
+    }
+  </script>
+</body>
+</html>

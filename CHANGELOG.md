@@ -1,5 +1,20 @@
 # Changelog
 
+## 未发布
+
+### 执行引擎
+- 新增执行引擎注册表：OpenCode、Claude Code、Codex、Gemini CLI、Qwen Code、Kimi Code、MiniMax Code、DeepSeek Harness、Cursor CLI、GitHub Copilot CLI、Amp 和自定义 CLI。
+- 统一 JSONL / 纯文本事件，任务会话、工具流水、用量、错误和验收仍由 NutBot 管理。
+- 设置 → 连接与引擎新增引擎网格：检测、启停、设默认、测试和安装提示。
+- 任务创建、任务头、会话选择器、员工表和办公室显示引擎图标与模型。
+- 左侧新增「正在干活」，显示运行中的任务和参与者堆叠；任务头新增「现场」抽屉。
+- 员工可以绑定默认执行引擎和引擎模型；没绑定就跟随任务/全局默认。
+- 引擎不可用时自动回退内置执行器，并在任务头标明原因。
+- 进程重启后运行中的任务转为等待，不会继续显示为「在跑」。
+- 新增本地模型网关（默认 `http://127.0.0.1:15722`）：OpenAI / Gemini 双协议，复用 NutBot 已配置的供应商，统一补齐 OpenCode Go 等网关的特殊请求头。
+- Gemini / Qwen 自动走本地网关；Kimi / DeepSeek Harness 可把 baseURL 指向网关，不再依赖外部代理。
+- 设置 → 连接与引擎显示网关状态、上游默认模型和配置提示。
+
 ## 0.0.2 (2026-12-07)
 
 ### 提示词

@@ -65,6 +65,63 @@
     return h('span', { class: `nut-task-tag ${tone}` }, label);
   }
 
+  function engineBadge(value, options = {}) {
+    const id = typeof value === 'string' ? value : (value?.worker || value?.engine || value?.id || 'builtin');
+    const label = options.label
+      || value?.workerLabel
+      || value?.engineLabel
+      || value?.label
+      || (window.NutBrand?.engineMeta(id)?.label || '内置');
+    const size = Number(options.size) || 16;
+    const node = h('span', {
+      class: `nut-engine-badge${options.small ? ' sm' : ''}`.trim(),
+      title: options.title || label,
+      style: `--brand:${window.NutBrand?.engineMeta(id)?.color || 'var(--accent)'}`,
+    },
+    window.NutBrand?.engineIcon(id, size) || h('span', { class: 'brand-icon' }, '·'),
+    options.showLabel === false ? null : h('span', { class: 'nut-engine-badge-label' }, label));
+    return node;
+  }
+
+  function providerDot(provider, options = {}) {
+    const id = typeof provider === 'string' ? provider : (provider?.provider || provider?.model?.provider || '');
+    return window.NutBrand?.providerIcon(id, Number(options.size) || 12) || h('span', { class: 'brand-icon' }, '·');
+  }
+
+  /**
+   * 任务参与者头像堆叠：引擎图标 + 模型品牌小点 + 状态。
+   * members: [{ worker, workerLabel, model, status, title }]
+   */
+  function agentStack(members = [], options = {}) {
+    const list = (Array.isArray(members) ? members : [members]).filter(Boolean);
+    if (!list.length) return h('span', { class: 'nut-agent-stack empty' });
+    const max = Math.max(1, Number(options.max) || 4);
+    const shown = list.slice(0, max);
+    const extra = list.length - shown.length;
+    return h('span', {
+      class: `nut-agent-stack${options.className ? ` ${options.className}` : ''}`.trim(),
+      title: list.map((item) => `${item.workerLabel || item.worker || '内置'}${(item.modelLabel || item.model) ? ` · ${item.modelLabel || item.model}` : ''}`).join('\n'),
+      onclick: options.onclick,
+    },
+    ...shown.map((item) => {
+      const worker = item.worker || item.workerIcon || 'builtin';
+      const model = item.modelLabel || item.model || '';
+      const provider = item.provider || (model.includes('/') ? model.split('/')[0] : '');
+      const tone = item.status === 'running' || item.status === 'idle' ? 'run'
+        : item.status === 'waiting' ? 'wait'
+          : item.status === 'blocked' ? 'bad'
+            : item.status === 'review' ? 'review' : '';
+      return h('span', {
+        class: `nut-agent-chip ${tone}`.trim(),
+        title: `${item.workerLabel || item.worker || '内置'}${model ? ` · ${model}` : ''}`,
+        style: `--brand:${window.NutBrand?.engineMeta(worker)?.color || 'var(--accent)'}`,
+      },
+      window.NutBrand?.engineIcon(worker, Number(options.size) || 20) || h('span', { class: 'brand-icon' }, '·'),
+      provider ? window.NutBrand?.providerIcon(provider, 8) : null);
+    }),
+    extra > 0 ? h('span', { class: 'nut-agent-more' }, `+${extra}`) : null);
+  }
+
   function modelChip(label, options = {}) {
     return h('button', {
       type: 'button',
@@ -220,6 +277,9 @@
     avatar,
     badge,
     taskTag,
+    engineBadge,
+    providerDot,
+    agentStack,
     modelChip,
     tabs,
     emptyState,

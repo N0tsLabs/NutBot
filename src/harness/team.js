@@ -12,6 +12,7 @@
  */
 import { N0tsError } from '../core/errors.js';
 import { randomId } from '../core/ids.js';
+import { workerDefinition, workerLabel } from './workers/registry.js';
 
 export const TEAM_PREFIX = 'team/';
 export const GENERAL_EMPLOYEE_ID = 'general';
@@ -59,7 +60,7 @@ export const TEAM_PRESETS = {
     label: '通用',
     role: '通用',
     avatar: '⚙️',
-    color: '#a7aba1',
+    color: '#a9a9a9',
     whenToUse: '没有专门员工适合时兜底',
     instructions: '你负责把任务做完。先了解现状，再动手；改完必须验证。只改和任务相关的文件，不要顺手重构。',
     model: null,
@@ -74,7 +75,7 @@ export const TEAM_PRESETS = {
     label: '开发工程师',
     role: '开发工程师',
     avatar: '🧑‍💻',
-    color: '#4f8cff',
+    color: '#878787',
     whenToUse: '写后端、改脚本、修 bug、跑测试、做自动化',
     instructions: '你负责工程实现。先读代码和约定，再小步修改；改完必须跑测试或做可验证的检查。只改和任务相关的文件，不要顺手重构。',
     model: null,
@@ -89,7 +90,7 @@ export const TEAM_PRESETS = {
     label: '杂务助理',
     role: '杂务',
     avatar: '🧹',
-    color: '#b79ac7',
+    color: '#a3a3a3',
     whenToUse: '整理文件、下载资料、查天气、写清单、跑腿类日常杂务',
     instructions: '你负责日常杂务。动作要快、结果要清楚；能一步做完就一步做完。涉及删除、付款、发送给他人时必须先问。',
     model: null,
@@ -104,7 +105,7 @@ export const TEAM_PRESETS = {
     label: '前端工程师',
     role: '前端工程师',
     avatar: '💻',
-    color: '#4f8cff',
+    color: '#878787',
     whenToUse: '写页面、改组件、修样式、跑前端测试',
     instructions: '你负责前端实现。先读现有组件和样式约定，优先复用；改完必须跑构建和测试。只改和任务相关的文件，不要顺手重构。',
     model: null,
@@ -118,7 +119,7 @@ export const TEAM_PRESETS = {
     label: 'UI 设计师',
     role: 'UI 设计师',
     avatar: '🎨',
-    color: '#c97b5a',
+    color: '#898989',
     whenToUse: '视觉方案、SVG、设计稿、配色',
     instructions: '你负责视觉与交互设计。先确认目标和风格，再给出 2-3 个可落地的方案。输出 SVG 时保证坐标和颜色可直接使用；不要改业务逻辑。',
     model: null,
@@ -132,7 +133,7 @@ export const TEAM_PRESETS = {
     label: '审查员',
     role: '审查员',
     avatar: '🔍',
-    color: '#7db99c',
+    color: '#aaaaaa',
     whenToUse: '看 diff、跑测试、验收便宜模型的活',
     instructions: '你负责验收。逐条对照验收标准检查证据，不通过就写清楚要改什么；不要自己改代码。',
     model: null,
@@ -146,7 +147,7 @@ export const TEAM_PRESETS = {
     label: '调研员',
     role: '调研员',
     avatar: '🧭',
-    color: '#b79ac7',
+    color: '#a3a3a3',
     whenToUse: '查资料、对比方案、读文档',
     instructions: '你负责调研。优先读一手资料，给出对比表、结论和来源；不要编造链接。',
     model: null,
@@ -185,6 +186,14 @@ function normalizeTools(value) {
   return [...new Set(list.map((item) => text(item, 100)).filter(Boolean))].slice(0, MAX_TOOLS);
 }
 
+/** 员工默认引擎：auto / builtin / 具体引擎 id。 */
+function normalizeEngine(value) {
+  const id = text(value, 40).toLowerCase();
+  if (!id || id === 'auto') return 'auto';
+  if (id === 'builtin' || id === 'internal') return 'builtin';
+  return workerDefinition(id)?.id || 'auto';
+}
+
 /** 把任意来源的员工数据收敛成稳定结构；旧数据或模型手写的字段也不会把界面弄崩。 */
 export function normalizeEmployee(value = {}, existing = null) {
   const base = existing ? { ...existing } : {};
@@ -205,13 +214,15 @@ export function normalizeEmployee(value = {}, existing = null) {
     name,
     role,
     avatar: text(merged.avatar || base.avatar || '🙂', 8),
-    color: normalizeColor(merged.color || base.color, '#8aafd4'),
+    color: normalizeColor(merged.color || base.color, '#aaaaaa'),
     whenToUse: text(merged.whenToUse ?? base.whenToUse ?? '', 300),
     instructions: text(merged.instructions ?? base.instructions ?? '', MAX_INSTRUCTIONS),
     model: normalizeModel(has('model') ? value.model : (base.model || null)),
     modelTier: ['none', 'cheap', 'default', 'strong'].includes(merged.modelTier)
       ? merged.modelTier
       : (base.modelTier || 'default'),
+    engine: normalizeEngine(has('engine') ? value.engine : (base.engine || 'auto')),
+    engineModel: text(has('engineModel') ? value.engineModel : (base.engineModel || ''), 160),
     fallback,
     temperature,
     tools: normalizeTools(has('tools') ? value.tools : (base.tools ?? null)),
@@ -368,6 +379,23 @@ export class TeamService {
     return { ok: true, id: employee.id };
   }
 
+  /** 员工默认执行引擎；auto 表示由任务/设置决定，builtin 表示 NutBot 内置。 */
+  engineFor(employee) {
+    return employee?.engine || 'auto';
+  }
+
+  engineLabel(employee) {
+    const id = this.engineFor(employee);
+    if (!id || id === 'auto') return '自动';
+    return id === 'builtin' ? '内置' : workerLabel(id);
+  }
+
+  engineReady(employee) {
+    const id = this.engineFor(employee);
+    if (!id || id === 'auto' || id === 'builtin') return true;
+    return this.core.workers?.available?.(id) !== false;
+  }
+
   /** 员工默认模型；没有显式绑定就跟随主助理默认模型。 */
   modelFor(employee) {
     const config = this.core.state.models?.() || {};
@@ -481,11 +509,20 @@ export class TeamService {
   }
 
   snapshot({ sessions = null } = {}) {
-    return this.list({ includeDisabled: true }).map((employee) => ({
-      ...publicEmployee(employee),
-      modelLabel: this.modelLabelFor(this.modelFor(employee)),
-      workload: this.workload(employee.id, sessions),
-    }));
+    return this.list({ includeDisabled: true }).map((employee) => {
+      const engine = this.engineFor(employee);
+      const worker = engine && engine !== 'auto' && engine !== 'builtin'
+        ? this.core.workers?.status?.(engine)
+        : null;
+      return {
+        ...publicEmployee(employee),
+        modelLabel: this.modelLabelFor(this.modelFor(employee)),
+        engineLabel: this.engineLabel(employee),
+        engineReady: this.engineReady(employee),
+        engineVersion: worker?.version || '',
+        workload: this.workload(employee.id, sessions),
+      };
+    });
   }
 
   audit(actor, action, employee, extra = {}) {

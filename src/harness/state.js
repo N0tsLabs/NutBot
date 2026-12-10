@@ -30,6 +30,7 @@ import {
   defaultRoundtable,
   defaultVoice,
 } from './defaults.js';
+import { defaultWorkerConfig, normalizeWorkerConfig } from './workers/registry.js';
 import { badRequest, notFound } from '../core/errors.js';
 
 const RESERVED = ['harness/', 'config/', 'device/', 'skill/', 'schedule/', 'mcp/', 'team/', 'event/'];
@@ -404,9 +405,14 @@ export class HarnessState {
     const next = { ...this.voice() };
     if (patch.enabled !== undefined) next.enabled = Boolean(patch.enabled);
     if (patch.autoSpeak !== undefined) next.autoSpeak = Boolean(patch.autoSpeak);
+    if (patch.chatEnabled !== undefined) next.chatEnabled = Boolean(patch.chatEnabled);
+    if (patch.directChat !== undefined) next.directChat = Boolean(patch.directChat);
+    if (patch.consoleOnly !== undefined) next.consoleOnly = Boolean(patch.consoleOnly);
     if (patch.wakeWord !== undefined) next.wakeWord = String(patch.wakeWord).slice(0, 20) || '坚果';
     if (patch.culture !== undefined) next.culture = String(patch.culture).slice(0, 20);
     if (patch.hotkey !== undefined) next.hotkey = String(patch.hotkey).slice(0, 40) || 'Ctrl+Shift+Space';
+    // 固定麦克风；空字符串表示跟随 Windows 默认录音设备。
+    if (patch.inputDevice !== undefined) next.inputDevice = String(patch.inputDevice || '').trim().slice(0, 300);
     // 跨平台语音命令：识别（唤醒/听写）与朗读，空字符串表示不用外部命令。
     if (patch.sttCommand !== undefined) next.sttCommand = String(patch.sttCommand || '').trim().slice(0, 600);
     if (patch.ttsCommand !== undefined) next.ttsCommand = String(patch.ttsCommand || '').trim().slice(0, 600);
@@ -476,6 +482,24 @@ export class HarnessState {
   updateAgentConfig(patch) {
     const next = { ...this.agentConfig(), ...patch };
     this.set('config/agent', next);
+    return next;
+  }
+
+  /* ------------------------------ 执行引擎 ------------------------------ */
+
+  workerConfig() {
+    return normalizeWorkerConfig(this.get('config/workers', defaultWorkerConfig()) || {});
+  }
+
+  updateWorkerConfig(patch = {}) {
+    const current = this.workerConfig();
+    const next = normalizeWorkerConfig({
+      ...current,
+      ...(patch || {}),
+      enabled: { ...current.enabled, ...((patch || {}).enabled || {}) },
+      updatedAt: new Date().toISOString(),
+    });
+    this.set('config/workers', next);
     return next;
   }
 
@@ -801,6 +825,10 @@ export class HarnessState {
     }
     if (!this.get('config/agent')) {
       this.set('config/agent', defaultAgentConfig());
+      changed += 1;
+    }
+    if (!this.get('config/workers')) {
+      this.set('config/workers', defaultWorkerConfig());
       changed += 1;
     }
     if (!this.get('identity/profile')) {

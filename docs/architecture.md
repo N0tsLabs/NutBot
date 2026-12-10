@@ -138,6 +138,19 @@ queued/running/awaiting ──cancel──► canceled
 | 内核崩溃 | 窗口可重连 | 主进程重启 utilityProcess |
 | 端口被占用 | 自动顺延 | 名册里的地址会随同步更新 |
 
+## 8.1 执行引擎
+
+任务默认由 NutBot 内置模型循环执行，也可以交给本机已有的 Agent CLI
+（OpenCode、Claude Code、Codex、Gemini、Qwen、Kimi、MiniMax、Copilot…）。
+
+- 引擎注册表和适配器在 `src/harness/workers/`；任务会话、验收、记忆和审批仍由 NutBot 管理。
+- 设置 → 连接与引擎可以检测、启停、测试和设默认；员工也可以绑定默认引擎。
+- 引擎安装在哪台设备，任务就在哪台设备的内核里跑；远程执行节点是后续能力。
+- 外部引擎的登录/订阅由 CLI 自己管理；不支持原生审批的引擎按它自己的沙箱/权限模式运行。
+- 内核自带本地模型网关（`:15722`），把 OpenAI / Gemini 协议翻译到 NutBot 已配置的供应商；
+  Kimi、DeepSeek Harness、Gemini、Qwen 可以统一走这里，不必各自重复配 Key。
+- 详见 [workers.md](workers.md)。
+
 ## 9. 非目标
 
 - 不做多用户 / 团队权限；

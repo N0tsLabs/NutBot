@@ -340,7 +340,7 @@ export class ChatService {
     const stored = hlc ? { ...withSession, hlc } : withSession;
     this.core.state.set(`thread/msg/${message.id}`, stored);
     // 会话列表靠 lastLine / updatedAt 显示摘要，这里顺手更新。
-    if (this.core.sessions) {
+    if (this.core.sessions && message.internal !== true) {
       const line = message.role === 'user' ? `你：${message.text || ''}` : String(message.text || '');
       this.core.sessions.touch(this.sessionId, { lastLine: line.slice(0, 120) });
     }

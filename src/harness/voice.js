@@ -14,6 +14,34 @@
 import { N0tsError } from '../core/errors.js';
 import { createEngine } from './voice/engines.js';
 
+/**
+ * 语音模型在真人/噪声下常见的近音误识别。
+ * 只用于“唤醒匹配”，不改变界面上显示的真实识别结果；
+ * 这样用户仍能看到模型到底听成了什么，同时不容易因为一个字而唤不醒。
+ */
+const WAKE_VARIANTS = {
+  小坚果: ['小结果', '小金果', '小仙果', '小结', '小见果'],
+  小豆: ['小洞', '小斗', '小逗', '晓豆'],
+  坚果: ['小坚果'],
+  贾维斯: ['加维斯', '杰维斯'],
+};
+
+/** 显示时把已知的唤醒词近音写法还原成正式名字；只纠正名字，不改后面的句子。 */
+function normalizeWakeText(text, wakeWord) {
+  let value = String(text || '').trim();
+  if (!value) return value;
+  const words = String(wakeWord || '坚果')
+    .split(/[,;，；]/)
+    .map((word) => word.trim())
+    .filter(Boolean);
+  for (const word of words) {
+    for (const variant of WAKE_VARIANTS[word] || []) {
+      if (value.includes(variant)) value = value.replace(variant, word);
+    }
+  }
+  return value;
+}
+
 /** 从一句话里找唤醒词（支持逗号分隔的多个别名），返回是否唤醒与剩余命令。 */
 export function parseWake(text, wakeWord = '坚果') {
   const value = String(text || '').trim();
@@ -21,7 +49,14 @@ export function parseWake(text, wakeWord = '坚果') {
     .split(/[,;，；]/)
     .map((word) => word.trim())
     .filter(Boolean);
+  const expanded = [];
   for (const word of words) {
+    if (!expanded.includes(word)) expanded.push(word);
+    for (const variant of WAKE_VARIANTS[word] || []) {
+      if (!expanded.includes(variant)) expanded.push(variant);
+    }
+  }
+  for (const word of expanded) {
     const index = value.indexOf(word);
     if (index < 0) continue;
     const rest = `${value.slice(0, index)} ${value.slice(index + word.length)}`
@@ -70,6 +105,16 @@ export class VoiceService {
     this.conversationUntil = 0;
     this.lastSpoken = '';
     this.spokenAt = 0;
+    this.lastHeard = '';
+    this.lastHeardAt = 0;
+    this.heardHistory = [];
+    this.partial = '';
+    this.partialAt = 0;
+    this.inputDevice = '';
+    this.level = null;
+    this.spectrum = [];
+    this.consoleOpen = false;
+    this.consoleActive = false;
     this.speakTimer = null;
     this.conversationTimer = null;
   }
@@ -124,6 +169,19 @@ export class VoiceService {
       capabilities: { ...this.capabilities },
       reason: this.engine?.reason || '',
       lastError: this.lastError,
+      chatEnabled: config.chatEnabled === true,
+      directChat: config.directChat === true,
+      consoleOnly: config.consoleOnly === true,
+      consoleOpen: this.consoleOpen,
+      consoleActive: this.consoleActive,
+      inputDevice: this.inputDevice,
+      inputDeviceSetting: config.inputDevice || '',
+      level: this.level,
+      spectrum: this.spectrum,
+      partial: this.partial,
+      lastHeard: this.lastHeard,
+      lastHeardAt: this.lastHeardAt ? new Date(this.lastHeardAt).toISOString() : null,
+      heardHistory: this.heardHistory.slice(-8),
     };
   }
 
@@ -138,6 +196,7 @@ export class VoiceService {
   start() {
     const config = this.config();
     if (!config.enabled) return this.status();
+    if (config.consoleOnly === true && !this.consoleOpen) return this.status();
     if (!this.capabilities.wake) {
       this.lastError = this.engine?.reason || '当前平台不支持唤醒词，可用按键说话';
       return this.status();
@@ -147,7 +206,7 @@ export class VoiceService {
     this.lastError = '';
     this.engine.startWake((event) => this.onEngineEvent(event));
     this.listening = true;
-    this.phase = 'listening';
+    this.phase = 'loading';
     this.bindEvents();
     this.emitState();
     return this.status();
@@ -167,6 +226,8 @@ export class VoiceService {
     if (this.speakTimer) clearTimeout(this.speakTimer);
     this.speakTimer = null;
     this.speechQueue = [];
+    this.partial = '';
+    this.partialAt = 0;
     this.phase = 'idle';
     this.conversationUntil = 0;
     if (this.conversationTimer) clearTimeout(this.conversationTimer);
@@ -180,6 +241,29 @@ export class VoiceService {
     // 配置可能变了（唤醒词、识别语言、命令），重建引擎再启动。
     this.engine = this.createEngine();
     return this.start();
+  }
+
+  /**
+   * 中控台窗口的开/关与聚焦状态。
+   * - 打开：启动常驻监听（如果语音已启用）；
+   * - 关闭：停止监听，麦克风完全释放；
+   * - 失焦：继续预热监听，但不接收/发送语音，避免主对话页误收背景声。
+   * @param {{ open?: boolean, focused?: boolean }} [presence]
+   */
+  setConsolePresence({ open, focused } = {}) {
+    const config = this.config();
+    const wasOpen = this.consoleOpen;
+    this.consoleOpen = Boolean(open);
+    this.consoleActive = Boolean(open && focused);
+    if (config.consoleOnly === true) {
+      if (this.consoleOpen) {
+        if (config.enabled && !this.listening) this.start();
+      } else if (wasOpen || this.listening) {
+        this.stop();
+      }
+    }
+    this.emitState();
+    return this.status();
   }
 
   bindEvents() {
@@ -242,15 +326,113 @@ export class VoiceService {
     }
     if (event.type === 'ready') {
       this.lastError = '';
+      if (event.device) this.inputDevice = String(event.device).slice(0, 200);
+      if (this.listening) this.phase = 'listening';
+      this.emitState();
+      return;
+    }
+    if (event.type === 'partial') {
+      // AI 正在朗读时，麦克风收到的 partial 很可能是扬声器回声，不往“你”里显示。
+      if (this.speaking) return;
+      this.partial = String(event.text || '').trim();
+      this.partialAt = Date.now();
+      try {
+        this.core?.events?.emit?.('chat.event', {
+          type: 'voice.partial',
+          text: this.partial,
+          at: new Date(this.partialAt).toISOString(),
+        });
+      } catch {
+        /* 事件总线不可用不影响识别 */
+      }
+      return;
+    }
+    if (event.type === 'level') {
+      this.level = {
+        rms: Number(event.rms) || 0,
+        peak: Number(event.peak) || 0,
+        dc: Number(event.dc) || 0,
+        at: Date.now(),
+      };
+      try {
+        this.core?.events?.emit?.('chat.event', { type: 'voice.level', ...this.level });
+      } catch {
+        /* ignore */
+      }
+      return;
+    }
+    if (event.type === 'spectrum') {
+      this.spectrum = Array.isArray(event.bins) ? event.bins.map((value) => Number(value) || 0) : [];
+      try {
+        this.core?.events?.emit?.('chat.event', { type: 'voice.spectrum', bins: this.spectrum });
+      } catch {
+        /* ignore */
+      }
+      return;
+    }
+    if (event.type === 'exit') {
+      this.onEngineExit(event);
       return;
     }
     if (event.type === 'wake') {
+      if (this.isEcho(event.text)) return;
+      this.rememberHeard(event.text);
       this.handleEvent({ grammar: 'wake', text: event.text });
       return;
     }
     if (event.type === 'text' && event.text) {
+      if (this.isEcho(event.text)) return;
+      this.rememberHeard(event.text);
       this.handleEvent({ grammar: event.grammar || 'dictation', text: event.text });
     }
+  }
+
+  /** 当前识别结果是不是扬声器里刚播出的 AI 回复（防止自问自答）。 */
+  isEcho(text) {
+    const config = this.config();
+    if (config.echoGuard === false) return false;
+    if (!this.lastSpoken) return false;
+    if (Date.now() - this.spokenAt > 45_000) return false;
+    return looksLikeEcho(text, this.lastSpoken);
+  }
+
+  /** 记录识别到的原文，方便设置页和排查「它到底听到了什么」。 */
+  rememberHeard(text) {
+    const value = normalizeWakeText(text, this.config().wakeWord);
+    if (!value) return;
+    this.lastHeard = value;
+    this.lastHeardAt = Date.now();
+    this.partial = '';
+    this.partialAt = 0;
+    const entry = { text: value, at: new Date(this.lastHeardAt).toISOString() };
+    this.heardHistory.push(entry);
+    if (this.heardHistory.length > 20) this.heardHistory.shift();
+    try {
+      this.core?.events?.emit?.('chat.event', { type: 'voice.heard', ...entry });
+    } catch {
+      /* 事件总线不可用不影响识别 */
+    }
+  }
+
+  /** 识别进程退出：让状态如实反映「监听已经不在」，而不是一直显示 listening。 */
+  onEngineExit(event) {
+    this.partial = '';
+    this.partialAt = 0;
+    if (event?.mode === 'ptt') {
+      this.pttActive = false;
+      this.awaitingUntil = 0;
+      if (this.phase === 'listening') this.phase = 'idle';
+      this.emitState();
+      return;
+    }
+    this.listening = false;
+    if (this.phase === 'listening') this.phase = 'idle';
+    if (!this.lastError) {
+      const code = event?.code ? `（code ${event.code}）` : '';
+      const detail = event?.stderr ? `：${String(event.stderr).slice(0, 240)}` : '';
+      this.lastError = `语音监听已退出${code}${detail}`;
+    }
+    this.emitState();
   }
 
   armConversation(ms = 120_000) {
@@ -276,6 +458,17 @@ export class VoiceService {
   handleEvent(event) {
     const config = this.config();
     if (!config.enabled && !this.pttActive) return;
+    if (config.consoleOnly === true && !this.consoleActive) return;
+    // 语音先只做识别展示，不自动送进对话；独立语音页里可以安全地看识别率。
+    // 即使不送对话，听到唤醒词时也让状态变成「正在听」，方便确认唤醒是否命中。
+    if (config.chatEnabled !== true) {
+      const woke = event.grammar === 'wake' || parseWake(event.text, config.wakeWord).woke;
+      if (woke) {
+        this.phase = 'listening';
+        this.emitState();
+      }
+      return;
+    }
     if (this.pttActive && event.grammar === 'wake') return;
     if (event.grammar === 'wake') {
       const now = Date.now();
@@ -292,6 +485,26 @@ export class VoiceService {
     const config = this.config();
     const spoken = String(text || '').trim();
     if (!spoken) return;
+    if (config.consoleOnly === true && !this.consoleActive) return;
+    if (config.chatEnabled !== true) return;
+    // 回声保护要在 directChat 之前：否则 AI 会把扬声器里自己的回复再发一遍。
+    if (this.isEcho(spoken)) return;
+    const now = Date.now();
+    if (config.directChat === true) {
+      // 中控台是主动对话界面：听到什么就发什么，不再要求唤醒词。
+      const wake = parseWake(spoken, config.wakeWord);
+      const command = wake.woke ? wake.command : spoken;
+      if (!command) {
+        this.phase = 'listening';
+        this.emitState();
+        return;
+      }
+      this.pttActive = false;
+      this.awaitingUntil = 0;
+      this.armConversation(120_000);
+      this.send(command);
+      return;
+    }
     if (this.pttActive) {
       this.pttActive = false;
       this.awaitingUntil = 0;
@@ -300,11 +513,6 @@ export class VoiceService {
       return;
     }
     if (!config.enabled) return;
-    const now = Date.now();
-    if (config.bargeIn !== false && this.speaking && config.echoGuard !== false
-      && now - this.spokenAt < 30_000 && looksLikeEcho(spoken, this.lastSpoken)) {
-      return;
-    }
     const wake = parseWake(spoken, config.wakeWord);
     if (wake.woke) {
       this.armConversation(120_000);
@@ -334,11 +542,36 @@ export class VoiceService {
     this.phase = 'thinking';
     this.armConversation(120_000);
     this.emitState();
-    chat?.send?.({ text: value }).catch(() => {});
+
+    // 客户端模式下必须走服务器 RPC，和网页里打字发送完全同一条链路；
+    // 直接调本地 core.chat.send 只会跑本地会话，看起来像「没回复」。
+    const useServer = this.core?.mode === 'client'
+      && this.core?.settings?.serverId
+      && typeof this.core?.rpc === 'function';
+    const payload = { sid: 'main', text: value, interrupt: true };
+    const request = useServer
+      ? this.core.rpc(this.core.settings.serverId, 'POST', '/api/chat/messages', payload)
+      : chat?.send?.({ text: value });
+
+    Promise.resolve(request).then(() => {
+      // 服务端会通过 chat.event 推送 run.start / delta / message。
+    }).catch((err) => {
+      this.lastError = `发送失败：${err?.message || err}`.slice(0, 300);
+      this.phase = this.listening ? 'listening' : 'idle';
+      this.emitState();
+      try {
+        this.core?.logger?.error?.('语音发送失败', { error: this.lastError });
+      } catch {
+        /* ignore */
+      }
+    });
   }
 
   onChatEvent(event) {
     const config = this.config();
+    if (config.consoleOnly === true && !this.consoleActive) return;
+    // 语音与对话解耦：只有显式打开「送入对话」时才自动朗读回复。
+    if (config.chatEnabled !== true) return;
     if (!config.enabled || config.autoSpeak === false) return;
     if (event.type === 'message' && event.message?.role === 'assistant' && event.message.kind === 'text') {
       const text = String(event.message.text || '').trim();
@@ -371,6 +604,8 @@ export class VoiceService {
     this.speakTimer = null;
     if (!this.speaking) return;
     this.speaking = false;
+    // 朗读结束后仍保留一段回声窗口，扬声器的尾音常常在播放结束后才被识别到。
+    this.spokenAt = Date.now();
     const config = this.config();
     if (config.continuous !== false && Date.now() < this.conversationUntil) {
       this.phase = 'listening';

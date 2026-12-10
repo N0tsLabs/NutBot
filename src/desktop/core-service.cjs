@@ -11,6 +11,7 @@
 const { parentPort } = process;
 
 let handle = null;
+let pendingConsolePresence = null;
 
 async function main() {
   const { startHarness } = await import('../harness/server.js');
@@ -20,6 +21,13 @@ async function main() {
   const logger = createLogger('core', { level: process.env.N0TS_LOG_LEVEL || 'info' });
   initFileLogging(join(process.env.N0TS_HOME || process.cwd(), 'logs'));
   handle = await startHarness({ home: process.env.N0TS_HOME, logger });
+  if (pendingConsolePresence) {
+    try {
+      handle.core.voice?.setConsolePresence?.(pendingConsolePresence);
+    } catch {
+      /* 语音未启用时忽略 */
+    }
+  }
 
   // 内核里的异步错误也要落盘，否则用户只会看到「它不动了」。
   process.on('unhandledRejection', (err) => {
@@ -75,6 +83,18 @@ async function main() {
 
   parentPort?.on('message', async (event) => {
     const data = event?.data;
+    if (data?.type === 'console-presence') {
+      pendingConsolePresence = {
+        open: Boolean(data.open),
+        focused: Boolean(data.focused),
+      };
+      try {
+        handle?.core?.voice?.setConsolePresence?.(pendingConsolePresence);
+      } catch {
+        /* 内核未就绪时忽略 */
+      }
+      return;
+    }
     if (data?.type === 'builtin-browser-result') {
       const pending = browserPending.get(data.id);
       if (pending) {
