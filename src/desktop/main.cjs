@@ -366,7 +366,20 @@ function createWindow() {
     },
   });
 
-  mainWindow.loadURL(`http://127.0.0.1:${coreInfo.port}/`);
+  mainWindow.loadURL(`http://127.0.0.1:${coreInfo.port}/`).catch(() => {});
+  // 本地内核启动可能比窗口慢（首次加载语音模型/记忆要十几秒）。
+  // 加载失败时自动重试，避免主窗口停在 Chromium 的 Error 页。
+  let mainLoadRetry = 0;
+  mainWindow.webContents.on('did-fail-load', (_event, _code, _description, _url, isMainFrame) => {
+    if (!isMainFrame || !mainWindow || mainWindow.isDestroyed()) return;
+    if (mainLoadRetry >= 90) return;
+    mainLoadRetry += 1;
+    setTimeout(() => {
+      if (!mainWindow || mainWindow.isDestroyed()) return;
+      mainWindow.loadURL(`http://127.0.0.1:${coreInfo.port}/`).catch(() => {});
+    }, 800);
+  });
+  mainWindow.webContents.on('did-finish-load', () => { mainLoadRetry = 0; });
   mainWindow.once('ready-to-show', () => mainWindow.show());
   mainWindow.on('close', (event) => {
     if (quitting) return;

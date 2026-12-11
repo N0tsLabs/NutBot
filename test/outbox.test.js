@@ -47,7 +47,7 @@ test('离线错误分类：只把网络/大脑不可达当成可排队', () => {
   assert.equal(isOfflineError({ message: 'fetch failed' }), true);
 });
 
-test('客户端大脑离线：消息进 outbox，服务器恢复后自动补发', async (t) => {
+test('客户端离线：对话直接写本地，不依赖服务器', async (t) => {
   const homes = {
     server: mkdtempSync(join(tmpdir(), 'n0ts-outbox-s-')),
     client: mkdtempSync(join(tmpdir(), 'n0ts-outbox-c-')),
@@ -55,7 +55,6 @@ test('客户端大脑离线：消息进 outbox，服务器恢复后自动补发'
   const instances = [];
   let server = null;
   let client = null;
-  let serverPort = 0;
   t.after(async () => {
     for (const instance of instances) await instance?.close().catch(() => {});
     for (const home of Object.values(homes)) rmSync(home, { recursive: true, force: true });
@@ -64,11 +63,11 @@ test('客户端大脑离线：消息进 outbox，服务器恢复后自动补发'
   server = await startHarness({
     home: homes.server,
     port: 0,
-    host: '127.0.0.1',
+    host: '0.0.0.0',
     logger: silent,
     init: { name: '坚果', mode: 'server', password: 'test-password-1234' },
   });
-  serverPort = server.port;
+  const serverPort = server.port;
   instances.push(server);
 
   client = await startHarness({ home: homes.client, port: 0, host: '127.0.0.1', logger: silent });
@@ -81,7 +80,7 @@ test('客户端大脑离线：消息进 outbox，服务器恢复后自动补发'
   assert.equal(joined.ok, true, JSON.stringify(joined));
   await waitFor(() => client.core.serverLink.connected, 15_000, '客户端连上服务器');
 
-  // 停掉服务器：客户端应进入离线状态。
+  // 停掉服务器：本地仍然是完整可用的，不再把消息塞进 outbox 等服务器。
   await server.close();
   instances.splice(instances.indexOf(server), 1);
   server = null;
@@ -95,24 +94,15 @@ test('客户端大脑离线：消息进 outbox，服务器恢复后自动补发'
   const sent = await fetch(`${base(client.port)}/api/chat/messages`, {
     method: 'POST',
     headers,
-    body: JSON.stringify({ text: '离线时发的消息' }),
+    body: JSON.stringify({ text: '离线时发的消息', interrupt: true }),
   }).then((response) => response.json());
-  assert.equal(sent.queued, true, JSON.stringify(sent));
-  assert.equal(sent.count, 1);
+  assert.equal(sent.ok, true, JSON.stringify(sent));
+  assert.equal(sent.queued, undefined, '本地优先后不应再进入服务器 outbox');
 
-  const listed = await fetch(`${base(client.port)}/api/chat/outbox`, { headers }).then((response) => response.json());
-  assert.equal(listed.count, 1);
-  assert.equal(listed.items[0].text, '离线时发的消息');
-
-  // 同一端口重启服务器，客户端重连后补发。
-  server = await startHarness({ home: homes.server, port: serverPort, host: '127.0.0.1', logger: silent });
-  instances.push(server);
-  client.core.serverLink.start();
-  await waitFor(() => client.core.serverLink.connected, 20_000, '客户端重新连上服务器');
-  await client.core.flushOutbox();
-  const left = await fetch(`${base(client.port)}/api/chat/outbox`, { headers }).then((response) => response.json());
-  assert.equal(left.count, 0);
-
-  const messages = server.core.chat.messages(50).messages;
-  assert.ok(messages.some((message) => message.role === 'user' && message.text === '离线时发的消息'));
+  const messages = await fetch(`${base(client.port)}/api/chat/messages?limit=20`, { headers })
+    .then((response) => response.json());
+  assert.ok(
+    messages.messages.some((message) => message.role === 'user' && message.text === '离线时发的消息'),
+    '离线消息应该直接写进本地对话',
+  );
 });

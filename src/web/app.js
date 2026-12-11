@@ -350,6 +350,7 @@ const state = {
   route: 'assistant',
   mode: localStorage.getItem('n0ts.mode') === 'console' ? 'console' : 'software',
   bootstrap: null,
+  server: null,
   devices: [],
   tasks: [],
   skills: [],
@@ -442,7 +443,7 @@ const THEME_KEY = 'n0ts.theme';
 function applyTheme(theme, persist = true) {
   const next = theme === 'light' ? 'light' : 'dark';
   document.documentElement.dataset.theme = next;
-  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', next === 'light' ? '#f1f1f3' : '#0a0a0c');
+  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', next === 'light' ? '#f3f6fa' : '#050a0f');
   const icon = $('#theme-icon');
   const label = $('#theme-label');
   if (icon) icon.textContent = next === 'light' ? '☀' : '☾';
@@ -1364,21 +1365,23 @@ function renderOnlineDevices() {
   if (state.conn?.online === false) {
     text.textContent = '连接断开';
     dot.className = 'dot off';
-    if (button) button.title = '和大脑的连接已断开，点击查看设备';
+    if (button) button.title = '和本机内核的连接已断开，点击查看设备';
     return;
   }
+  const serverOffline = Boolean(state.server && !state.server.connected);
   const devices = state.devices || [];
   const online = devices.filter((device) => device.online !== false);
   const total = devices.length;
   if (!total) {
-    text.textContent = '设备检测中…';
-    dot.className = 'dot off';
-    if (button) button.title = '正在读取设备列表';
+    text.textContent = serverOffline ? '本地可用 · 服务器离线' : '设备检测中…';
+    dot.className = `dot ${serverOffline ? 'on' : 'off'}`;
+    if (button) button.title = serverOffline ? '本地功能正常，服务器离线，后台会自动重连' : '正在读取设备列表';
     return;
   }
-  text.textContent = online.length === total
+  const baseText = online.length === total
     ? `${online.length} 台设备在线`
     : `${online.length}/${total} 台在线`;
+  text.textContent = serverOffline ? `${baseText} · 服务器离线` : baseText;
   dot.className = `dot ${online.length ? 'on' : 'off'}`;
   if (button) {
     button.title = online.length
@@ -1468,7 +1471,9 @@ function renderOfficeFooter() {
   const pending = tasks.filter((task) => ['waiting', 'blocked'].includes(task.status)).length;
   const devices = state.devices || [];
   const online = devices.filter((device) => device.online !== false).length;
-  const syncText = state.conn?.online === false ? '重连中' : '实时同步';
+  const syncText = state.server
+    ? (state.server.connected ? '服务器已连接' : '本地可用 · 服务器离线')
+    : (state.conn?.online === false ? '重连中' : '实时同步');
   const left = h('span', { class: 'app-status-left' },
     `办公室 · ${syncText} · ${tasks.length} 个会话 · ${active.length} 个活跃 · ${pending} 个待处理`,
   );
@@ -1779,15 +1784,16 @@ function setConn(online, text) {
  * 定时回读一次 bootstrap，连上后自动恢复成设备数量。
  */
 async function refreshLinkState() {
-  if (state.bootstrap?.mode !== 'client' || state.conn?.online !== false) return;
+  if (state.bootstrap?.mode !== 'client') return;
   try {
-    const data = await apiPublic('/api/bootstrap');
-    if (data?.server?.connected) {
-      state.bootstrap = { ...state.bootstrap, ...data };
-      setConn(true, '已连接');
-    }
+    const data = await apiPublic('/api/health');
+    state.server = data?.server || null;
+    // 本地始终可用；服务器只是同步端。连不上时显示离线并继续后台重连。
+    if (state.server?.connected) setConn(true, '服务器已连接');
+    else setConn(true, '本地可用 · 服务器离线');
   } catch {
-    /* 还没连上就保持现状 */
+    state.server = { connected: false, lastError: '本机内核不可达' };
+    setConn(false, '本机内核不可达');
   }
 }
 
@@ -2090,7 +2096,7 @@ function upsertChatMessage(message) {
 
 function inlineText(text) {
   const fragment = document.createDocumentFragment();
-  const pattern = /(\*\*[^*]+\*\*|`[^`\n]+`)/g;
+  const pattern = /(\*\*[^*\n]+\*\*|`[^`\n]+`|\[[^\]\n]+\]\(https?:\/\/[^\s)]+\))/g;
   let last = 0;
   let match;
   while ((match = pattern.exec(text))) {
@@ -2100,10 +2106,22 @@ function inlineText(text) {
       const strong = document.createElement('strong');
       strong.textContent = token.slice(2, -2);
       fragment.append(strong);
-    } else {
+    } else if (token.startsWith('`')) {
       const code = document.createElement('code');
       code.textContent = token.slice(1, -1);
       fragment.append(code);
+    } else {
+      const linkMatch = token.match(/^\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)$/);
+      if (linkMatch) {
+        const anchor = document.createElement('a');
+        anchor.href = linkMatch[2];
+        anchor.textContent = linkMatch[1];
+        anchor.target = '_blank';
+        anchor.rel = 'noopener noreferrer';
+        fragment.append(anchor);
+      } else {
+        fragment.append(document.createTextNode(token));
+      }
     }
     last = pattern.lastIndex;
   }
@@ -2116,24 +2134,85 @@ function richText(text) {
   const parts = String(text || '').split('```');
   parts.forEach((part, index) => {
     if (index % 2 === 1) {
+      const langMatch = part.match(/^([a-zA-Z0-9_+-]+)\r?\n/);
+      const lang = langMatch ? langMatch[1] : '';
+      const raw = (langMatch ? part.slice(langMatch[0].length) : part.replace(/^\r?\n/, '')).replace(/\r?\n$/, '');
+      const wrap = document.createElement('div');
+      wrap.className = 'md-code-wrap';
+      const head = document.createElement('div');
+      head.className = 'md-code-head';
+      const label = document.createElement('span');
+      label.textContent = lang || 'code';
+      const copyBtn = document.createElement('button');
+      copyBtn.type = 'button';
+      copyBtn.className = 'md-code-copy';
+      copyBtn.textContent = '复制';
+      copyBtn.addEventListener('click', async () => {
+        const ok = await copy(raw);
+        copyBtn.textContent = ok ? '已复制' : '失败';
+        setTimeout(() => { copyBtn.textContent = '复制'; }, 1400);
+      });
+      head.append(label, copyBtn);
       const pre = document.createElement('pre');
       pre.className = 'md-code';
       const code = document.createElement('code');
-      code.textContent = part.replace(/^[a-zA-Z0-9_-]+\n/, '').replace(/\n$/, '');
+      code.textContent = raw;
       pre.append(code);
-      fragment.append(pre);
+      wrap.append(head, pre);
+      fragment.append(wrap);
       return;
     }
+    let blankRun = 0;
     for (const line of part.split('\n')) {
       if (!line.trim()) {
-        fragment.append(document.createElement('br'));
+        blankRun += 1;
+        if (blankRun === 1) {
+          const spacer = document.createElement('div');
+          spacer.className = 'md-gap';
+          fragment.append(spacer);
+        }
+        continue;
+      }
+      blankRun = 0;
+      const heading = line.match(/^\s*(#{1,3})\s+(.*)$/);
+      if (heading) {
+        const hEl = document.createElement(`h${heading[1].length + 1}`);
+        hEl.className = `md-h md-h${heading[1].length}`;
+        hEl.append(inlineText(heading[2]));
+        fragment.append(hEl);
+        continue;
+      }
+      if (/^\s*[-*_]{3,}\s*$/.test(line)) {
+        fragment.append(document.createElement('hr'));
+        continue;
+      }
+      const quote = line.match(/^\s*>\s?(.*)$/);
+      if (quote) {
+        const qEl = document.createElement('div');
+        qEl.className = 'md-quote';
+        qEl.append(inlineText(quote[1]));
+        fragment.append(qEl);
+        continue;
+      }
+      const ordered = line.match(/^\s*(\d+\.)\s+(.*)$/);
+      if (ordered) {
+        const row = document.createElement('div');
+        row.className = 'md-li md-ol';
+        const num = document.createElement('span');
+        num.className = 'md-ol-num';
+        num.textContent = ordered[1];
+        row.append(num, inlineText(ordered[2]));
+        fragment.append(row);
         continue;
       }
       const bullet = line.match(/^\s*[-*]\s+(.*)$/);
       const row = document.createElement('div');
       if (bullet) {
         row.className = 'md-li';
-        row.append(document.createTextNode('• '), inlineText(bullet[1]));
+        const dot = document.createElement('span');
+        dot.className = 'md-li-dot';
+        dot.textContent = '•';
+        row.append(dot, inlineText(bullet[1]));
       } else {
         row.className = 'md-p';
         row.append(inlineText(line));
@@ -2772,9 +2851,10 @@ function chatNodes() {
     ), 'state:activity', state.chat.activity));
   }
   if (state.chat.streaming) {
-    nodes.push(keyed(h('div', { class: 'chat-msg assistant' },
-      h('div', { class: 'chat-bubble streaming' }, state.chat.streaming),
-    ), 'state:streaming', 'streaming'));
+    const streamBubble = h('div', { class: 'chat-bubble streaming' });
+    streamBubble.dataset.raw = state.chat.streaming;
+    streamBubble.append(richText(state.chat.streaming));
+    nodes.push(keyed(h('div', { class: 'chat-msg assistant' }, streamBubble), 'state:streaming', 'streaming'));
   }
   if (chatBusy() && !state.chat.streaming && !state.chat.activity && !state.chat.approvals.length) {
     nodes.push(keyed(h('div', { class: 'chat-msg assistant' },
@@ -2910,7 +2990,10 @@ function renderChatList(options = {}) {
     } else if ((cached?.node || existing) && key === 'state:streaming') {
       node = cached?.node?.isConnected ? cached.node : existing;
       const bubble = node?.querySelector('.chat-bubble');
-      if (bubble) bubble.textContent = state.chat.streaming;
+      if (bubble && bubble.dataset.raw !== state.chat.streaming) {
+        bubble.dataset.raw = state.chat.streaming;
+        bubble.replaceChildren(richText(state.chat.streaming));
+      }
     } else if ((cached?.node || existing) && key === 'state:activity') {
       node = cached?.node?.isConnected ? cached.node : existing;
       const text = node?.querySelector('.chat-activity-text');
@@ -2954,7 +3037,10 @@ function updateStreamingBubble() {
     bubble = h('div', { class: 'chat-bubble streaming' });
     list.append(h('div', { class: 'chat-msg assistant' }, bubble));
   }
-  if (bubble.textContent !== state.chat.streaming) bubble.textContent = state.chat.streaming;
+  if (bubble.dataset.raw !== state.chat.streaming) {
+    bubble.dataset.raw = state.chat.streaming;
+    bubble.replaceChildren(richText(state.chat.streaming));
+  }
   if (nearBottom) list.scrollTop = list.scrollHeight;
 }
 
@@ -5231,8 +5317,8 @@ async function toggleVoiceDemo() {
 function queueVoiceSpeech(text) {
   const value = String(text || '').trim();
   if (!value || state.voice.muted) return;
-  // 中控台在前台时由中控台自己播放，主窗口不重复出声。
-  if (state.voice.status?.consoleActive) return;
+  // 中控台打开时由中控台自己播放，主窗口不重复出声。
+  if (state.voice.status?.consoleOpen) return;
   state.voice.queue.push(value);
   if (!state.voice.playing) void playNextVoice();
 }
@@ -5296,8 +5382,23 @@ async function playNextVoice() {
       if (state.voice.queue.length) void playNextVoice();
       else finishVoicePlayback();
     }
-  } catch {
+  } catch (err) {
     state.voice.playing = false;
+    if (typeof speechSynthesis !== 'undefined') {
+      try {
+        await new Promise((resolve) => {
+          const utterance = new SpeechSynthesisUtterance(text);
+          utterance.lang = 'zh-CN';
+          utterance.onend = resolve;
+          utterance.onerror = resolve;
+          speechSynthesis.speak(utterance);
+        });
+        if (generation !== (state.voice.generation || 0)) return;
+        if (state.voice.queue.length) void playNextVoice();
+        else finishVoicePlayback();
+        return;
+      } catch { /* fall through */ }
+    }
     if (state.voice.queue.length) void playNextVoice();
     else finishVoicePlayback();
   }
@@ -5377,6 +5478,15 @@ async function previewVoice(voice) {
   } catch (err) {
     state.voice.phase = state.voice.status?.enabled ? 'listening' : 'idle';
     updateVoiceOrb();
+    if (typeof speechSynthesis !== 'undefined') {
+      try {
+        const utterance = new SpeechSynthesisUtterance('你好，我是坚果。现在的声音你听得清楚吗？');
+        utterance.lang = 'zh-CN';
+        speechSynthesis.speak(utterance);
+        toast('Edge TTS 不可用，已切换系统语音试听');
+        return;
+      } catch { /* fall through */ }
+    }
     toast(err.message || '试听失败', true);
   }
 }

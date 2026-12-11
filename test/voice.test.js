@@ -80,6 +80,18 @@ test('唤醒词：唤醒词和命令在同一句', () => {
   assert.deepEqual(sent, ['打开浏览器']);
 });
 
+test('噪音过滤：短音、纯标点、句中出现唤醒词和重复幻听不发送', () => {
+  const sent = [];
+  const engine = fakeEngine();
+  const service = new VoiceService({ core: fakeCore({ autoSpeak: false }, sent), engine });
+  service.handleText('嗯');
+  service.handleText('。。。');
+  service.handleText('今天坚果怎么样');
+  service.handleText('坚果你好');
+  service.handleText('坚果你好');
+  assert.deepEqual(sent, ['你好']);
+});
+
 test('语音测试模式：识别到内容只展示，不自动送进对话', () => {
   const sent = [];
   const engine = fakeEngine();

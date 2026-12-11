@@ -244,10 +244,10 @@ function createVad(sherpa) {
   return new sherpa.Vad({
     sileroVad: {
       model: vadModel,
-      threshold: 0.5,
-      // 0.45s 让整句尽快收尾；按键说话再留长一点，避免正常换气被切成两段。
-      minSilenceDuration: mode === 'ptt' ? 0.6 : 0.45,
-      minSpeechDuration: 0.15,
+      threshold: 0.6,
+      // 稍微提高起止门槛，过滤空调、键盘、电视等短噪声。
+      minSilenceDuration: mode === 'ptt' ? 0.55 : 0.65,
+      minSpeechDuration: 0.3,
       windowSize: 512,
       maxSpeechDuration: 30,
     },

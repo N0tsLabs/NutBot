@@ -57,11 +57,10 @@ export function parseWake(text, wakeWord = '坚果') {
     }
   }
   for (const word of expanded) {
-    const index = value.indexOf(word);
-    if (index < 0) continue;
-    const rest = `${value.slice(0, index)} ${value.slice(index + word.length)}`
-      .replace(/[，。！？、,.!?]/g, ' ')
-      .replace(/\s+/g, ' ')
+    // 只认句首唤醒词，避免背景声里随机出现「小豆」就误触发。
+    if (!value.startsWith(word)) continue;
+    const rest = value.slice(word.length)
+      .replace(/^[，。！？、,.!?\s]+/, '')
       .trim();
     return { woke: true, command: rest };
   }
@@ -79,6 +78,19 @@ function looksLikeEcho(text, spoken) {
   let overlap = 0;
   for (const char of left) if (set.has(char)) overlap += 1;
   return overlap / Math.max(left.length, right.length) > 0.72;
+}
+
+/** 过滤 VAD 切出来的短噪音、纯标点和常见 ASR 幻听。 */
+function isUsableSpeech(text, allowShort = false) {
+  const value = String(text || '').trim();
+  if (!value) return false;
+  if (!/[\u4e00-\u9fa5a-zA-Z0-9]/.test(value)) return false;
+  const compact = value.replace(/[\s，。！？、,.!?~～…：:；;“”"'（）()【】\[\]-]/g, '');
+  if (!compact) return false;
+  if (!allowShort && compact.length < 2) return false;
+  if (/^(谢谢|感谢|字幕|点赞|订阅|转发|关注|啊啊|嗯嗯|哦哦|喂喂|好的|ok|okay)$/i.test(compact)) return false;
+  if (compact.length > 120) return false;
+  return true;
 }
 
 const WAKE_WINDOW_MS = 8000;
@@ -228,6 +240,8 @@ export class VoiceService {
     this.speechQueue = [];
     this.partial = '';
     this.partialAt = 0;
+    this.lastSentText = '';
+    this.lastSentAt = 0;
     this.phase = 'idle';
     this.conversationUntil = 0;
     if (this.conversationTimer) clearTimeout(this.conversationTimer);
@@ -489,12 +503,13 @@ export class VoiceService {
     if (config.chatEnabled !== true) return;
     // 回声保护要在 directChat 之前：否则 AI 会把扬声器里自己的回复再发一遍。
     if (this.isEcho(spoken)) return;
+    if (!isUsableSpeech(spoken, this.pttActive)) return;
     const now = Date.now();
     if (config.directChat === true) {
       // 中控台是主动对话界面：听到什么就发什么，不再要求唤醒词。
       const wake = parseWake(spoken, config.wakeWord);
       const command = wake.woke ? wake.command : spoken;
-      if (!command) {
+      if (!command || !isUsableSpeech(command, true)) {
         this.phase = 'listening';
         this.emitState();
         return;
@@ -502,14 +517,14 @@ export class VoiceService {
       this.pttActive = false;
       this.awaitingUntil = 0;
       this.armConversation(120_000);
-      this.send(command);
+      this.send(command, { allowShort: true });
       return;
     }
     if (this.pttActive) {
       this.pttActive = false;
       this.awaitingUntil = 0;
       this.armConversation(120_000);
-      this.send(spoken);
+      this.send(spoken, { allowShort: true });
       return;
     }
     if (!config.enabled) return;
@@ -517,7 +532,7 @@ export class VoiceService {
     if (wake.woke) {
       this.armConversation(120_000);
       this.awaitingUntil = now + WAKE_WINDOW_MS;
-      if (wake.command) this.send(wake.command);
+      if (wake.command && isUsableSpeech(wake.command)) this.send(wake.command);
       else {
         this.phase = 'listening';
         this.emitState();
@@ -526,13 +541,19 @@ export class VoiceService {
     }
     if (now < this.awaitingUntil || now < this.conversationUntil) {
       this.awaitingUntil = 0;
-      this.send(spoken);
+      if (isUsableSpeech(spoken)) this.send(spoken);
     }
   }
 
-  send(text) {
+  send(text, options = {}) {
     const value = String(text || '').trim();
     if (!value) return;
+    if (!isUsableSpeech(value, Boolean(options.allowShort))) return;
+    const now = Date.now();
+    // 同一句噪音/幻听在短时间内重复出现时只处理一次。
+    if (value === this.lastSentText && now - this.lastSentAt < 15_000) return;
+    this.lastSentText = value;
+    this.lastSentAt = now;
     // 用户插话：先停朗读和当前模型回合，再开新的一轮。
     this.interrupt();
     const chat = this.core?.chat;
@@ -569,7 +590,8 @@ export class VoiceService {
 
   onChatEvent(event) {
     const config = this.config();
-    if (config.consoleOnly === true && !this.consoleActive) return;
+    // 朗读只要求中控台窗口打开；失焦时也应该继续把回复读完。
+    if (config.consoleOnly === true && !this.consoleOpen) return;
     // 语音与对话解耦：只有显式打开「送入对话」时才自动朗读回复。
     if (config.chatEnabled !== true) return;
     if (!config.enabled || config.autoSpeak === false) return;

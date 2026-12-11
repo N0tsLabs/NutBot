@@ -127,13 +127,13 @@ export class HarnessCore {  /**
    * 客户端模式由服务器当大脑；其余模式（单机 / 局域网 / 服务器本机）本机就是大脑。
    */
   get brain() {
-    return this.mode === 'client' ? 'server' : 'local';
+    // 本地优先：无论是否连接服务器，本机都能独立运行；服务器只负责同步。
+    return 'local';
   }
 
-  /** 大脑是否可用；客户端模式下取决于与服务器的通道。 */
+  /** 本机大脑是否可用；服务器离线不影响本地对话。 */
   get brainReachable() {
-    if (this.mode !== 'client') return true;
-    return Boolean(this.serverLink?.connected);
+    return Boolean(this.initialized);
   }
 
   invalidateMcpCache() {

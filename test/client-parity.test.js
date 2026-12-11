@@ -1,7 +1,7 @@
 /**
- * 客户端模式契约：
- * 凡是“同一个大脑”的数据，客户端读写都必须落到服务器。
- * 这组测试专门防止再出现“界面显示删了/改了，服务器其实没动”的问题。
+ * 本地优先契约：
+ * 服务器只负责同步。服务器离线时，客户端仍然可以独立读写本地数据；
+ * 服务器恢复后，本地增量必须自动同步回服务器。
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -12,9 +12,9 @@ import { startHarness } from '../src/harness/server.js';
 import { createLogger } from '../src/core/logger.js';
 
 const silent = createLogger('test', { level: 'silent' });
-const PASSWORD = 'client-parity-password';
+const PASSWORD = 'local-first-password';
 
-async function waitFor(fn, { timeout = 30_000, interval = 120 } = {}) {
+async function waitFor(fn, { timeout = 60_000, interval = 150 } = {}) {
   const started = Date.now();
   for (;;) {
     const value = await fn();
@@ -39,9 +39,9 @@ async function call(base, path, options = {}) {
   return { status: response.status, data };
 }
 
-test('client 模式：共享状态必须落到服务器', { timeout: 120_000 }, async (t) => {
-  const serverHome = mkdtempSync(join(tmpdir(), 'n0ts-parity-server-'));
-  const clientHome = mkdtempSync(join(tmpdir(), 'n0ts-parity-client-'));
+test('client 本地优先：服务器离线可读写，恢复后自动补齐同步', { timeout: 180_000 }, async (t) => {
+  const serverHome = mkdtempSync(join(tmpdir(), 'n0ts-local-first-server-'));
+  const clientHome = mkdtempSync(join(tmpdir(), 'n0ts-local-first-client-'));
   let server = null;
   let client = null;
   t.after(async () => {
@@ -54,16 +54,16 @@ test('client 模式：共享状态必须落到服务器', { timeout: 120_000 }, 
   server = await startHarness({
     home: serverHome,
     port: 0,
-    host: '127.0.0.1',
+    host: '0.0.0.0',
     logger: silent,
     password: PASSWORD,
-    init: { mode: 'server', password: PASSWORD, name: '测试', deviceName: '服务器' },
+    init: { mode: 'server', password: PASSWORD, name: '坚果', deviceName: '服务器' },
     lock: false,
   });
+  const serverPort = server.port;
   client = await startHarness({ home: clientHome, port: 0, host: '127.0.0.1', logger: silent, lock: false });
-  const serverBase = `http://127.0.0.1:${server.port}`;
+  const serverBase = `http://127.0.0.1:${serverPort}`;
   const clientBase = `http://127.0.0.1:${client.port}`;
-  const serverToken = server.core.settings.uiToken;
 
   const joined = await call(clientBase, '/api/server/join', {
     method: 'POST',
@@ -73,199 +73,92 @@ test('client 模式：共享状态必须落到服务器', { timeout: 120_000 }, 
   const clientToken = joined.data.uiToken;
   await waitFor(() => client.core.serverLink.connected);
 
-  // 没带本机 token 的请求不能借客户端代理绕过鉴权。
-  const unauthorized = await call(clientBase, '/api/goal');
-  assert.equal(unauthorized.status, 401);
-
-  /* ---------------------------- 目标 / 计划 ---------------------------- */
-  const goal = await call(clientBase, '/api/goal', {
-    method: 'POST',
-    token: clientToken,
-    body: { action: 'create', objective: '客户端设置的目标', maxRounds: 1 },
-  });
-  assert.equal(goal.status, 200, JSON.stringify(goal.data));
-  assert.equal(server.core.state.get('chat/goal')?.objective, '客户端设置的目标');
-  const goalRead = await call(clientBase, '/api/goal', { token: clientToken });
-  assert.equal(goalRead.data.goal.objective, '客户端设置的目标');
-  await call(clientBase, '/api/goal', { method: 'POST', token: clientToken, body: { action: 'clear' } });
-  assert.equal(server.core.state.get('chat/goal'), null);
-
-  const plan = await call(clientBase, '/api/plan', { method: 'POST', token: clientToken, body: { planMode: true } });
-  assert.equal(plan.status, 200);
-  assert.equal(server.core.state.get('chat/planMode'), true);
-  assert.equal((await call(clientBase, '/api/plan', { token: clientToken })).data.planMode, true);
-  await call(clientBase, '/api/plan', { method: 'POST', token: clientToken, body: { planMode: false } });
-
-  /* --------------------------- 共享配置 / 助理 --------------------------- */
-  const configRead = await call(clientBase, '/api/config', { token: clientToken });
-  assert.equal(configRead.status, 200, JSON.stringify(configRead.data));
-  assert.equal(configRead.data.local.mode, 'client');
+  // 服务器下线：客户端仍应能正常读写本地数据。
+  await server.close();
+  server = null;
+  await waitFor(() => !client.core.serverLink.connected, { timeout: 20_000 });
 
   const configWrite = await call(clientBase, '/api/config', {
     method: 'PUT',
     token: clientToken,
-    body: {
-      workspace: '/tmp/parity-work',
-      autoApprove: true,
-      policy: { defaultMode: 'allowlist' },
-    },
+    body: { workspace: '/tmp/local-first', autoApprove: true },
   });
   assert.equal(configWrite.status, 200, JSON.stringify(configWrite.data));
-  assert.equal(server.core.state.get('config/workspace'), '/tmp/parity-work');
-  assert.equal(server.core.state.get('config/autoApprove'), true);
-  assert.equal(server.core.state.policy().defaultMode, 'allowlist');
-  assert.equal(configWrite.data.local.mode, 'client');
-  assert.equal(configWrite.data.workspace, '/tmp/parity-work');
+  assert.equal(client.core.state.get('config/workspace'), '/tmp/local-first');
 
-  const harnessWrite = await call(clientBase, '/api/harness', {
-    method: 'PUT',
+  const goal = await call(clientBase, '/api/goal', {
+    method: 'POST',
     token: clientToken,
-    body: { name: '共享助理名', persona: { tone: '更简短' } },
+    body: { action: 'create', objective: '离线也能用的目标', maxRounds: 1 },
   });
-  assert.equal(harnessWrite.status, 200, JSON.stringify(harnessWrite.data));
-  assert.equal(server.core.state.profile().name, '共享助理名');
-  const harnessRead = await call(clientBase, '/api/harness', { token: clientToken });
-  assert.equal(harnessRead.data.harness.profile.name, '共享助理名');
+  assert.equal(goal.status, 200, JSON.stringify(goal.data));
+  assert.equal(client.core.state.get('chat/goal')?.objective, '离线也能用的目标');
 
-  /* ------------------------------- 记忆 ------------------------------- */
   const memory = await call(clientBase, '/api/memory', {
     method: 'POST',
     token: clientToken,
-    body: { key: 'profile/parity', value: '同一份记忆', tags: ['parity'] },
+    body: { key: 'profile/local-first', value: '离线写入的记忆', tags: ['local-first'] },
   });
   assert.equal(memory.status, 200, JSON.stringify(memory.data));
-  assert.equal(server.core.memory.get('profile/parity')?.value, '同一份记忆');
-  const memoryRead = await call(clientBase, '/api/memory?key=profile%2Fparity', { token: clientToken });
-  assert.equal(memoryRead.data.entry.value, '同一份记忆');
+  assert.equal(client.core.memory.get('profile/local-first')?.value, '离线写入的记忆');
 
-  /* --------------------------- 文件历史 / 事件 --------------------------- */
-  const beforeSha = (await server.core.blobs.put(Buffer.from('before text'))).sha;
-  const afterSha = (await server.core.blobs.put(Buffer.from('after text'))).sha;
-  const historyRecord = server.core.fileHistory.record({
-    path: join(serverHome, 'parity.txt'),
-    before: { sha: beforeSha, size: 11, exists: true },
-    after: { sha: afterSha, size: 10, exists: true },
-    tool: 'write_file',
-    mode: 'write',
-  });
-  const historyList = await call(clientBase, '/api/history', { token: clientToken });
-  assert.equal(historyList.status, 200, JSON.stringify(historyList.data));
-  assert.ok(
-    historyList.data.items.some((item) => item.id === historyRecord.id),
-    '客户端应该看到主机上的文件历史',
-  );
-  const historyDiff = await call(clientBase, `/api/history/${historyRecord.id}`, { token: clientToken });
-  assert.equal(historyDiff.status, 200, JSON.stringify(historyDiff.data));
-  assert.equal(historyDiff.data.before, 'before text');
-  assert.equal(historyDiff.data.after, 'after text');
-
-  /* ---------------------------- 技能 / 定时 ---------------------------- */
-  const skill = await call(clientBase, '/api/skills', {
-    method: 'PUT',
-    token: clientToken,
-    body: { name: 'parity-skill', description: 'x', executor: 'shell', body: 'echo hi' },
-  });
-  assert.equal(skill.status, 200, JSON.stringify(skill.data));
-  assert.ok(server.core.state.skills().some((item) => item.name === 'parity-skill'));
-
-  const schedule = await call(clientBase, '/api/schedules', {
-    method: 'POST',
-    token: clientToken,
-    body: { name: 'parity-schedule', cron: '0 * * * *', executor: 'shell', command: 'echo hi' },
-  });
-  assert.equal(schedule.status, 200, JSON.stringify(schedule.data));
-  const scheduleId = schedule.data.schedule.id;
-  assert.ok(server.core.scheduler.list().some((item) => item.id === scheduleId));
-  await call(clientBase, `/api/schedules/${scheduleId}`, { method: 'DELETE', token: clientToken });
-  assert.ok(!server.core.scheduler.list().some((item) => item.id === scheduleId));
-
-  /* ------------------------------ MCP / 渠道 ------------------------------ */
-  const mcp = await call(clientBase, '/api/mcp', {
-    method: 'PUT',
-    token: clientToken,
-    body: { name: 'parity-mcp', transport: 'stdio', command: 'node', args: [], enabled: false },
-  });
-  assert.equal(mcp.status, 200, JSON.stringify(mcp.data));
-  assert.ok(server.core.state.mcpServers().some((item) => item.name === 'parity-mcp'));
-  await call(clientBase, '/api/mcp?name=parity-mcp', { method: 'DELETE', token: clientToken });
-  assert.ok(!server.core.state.mcpServers().some((item) => item.name === 'parity-mcp'));
-
-  const channel = await call(clientBase, '/api/channels', {
-    method: 'PUT',
-    token: clientToken,
-    body: { name: 'parity-hook', transport: 'webhook', secret: 'x', allow: ['u1'] },
-  });
-  assert.equal(channel.status, 200, JSON.stringify(channel.data));
-  assert.ok(server.core.state.channels().some((item) => item.name === 'parity-hook'));
-  await call(clientBase, '/api/channels?name=parity-hook', { method: 'DELETE', token: clientToken });
-  assert.ok(!server.core.state.channels().some((item) => item.name === 'parity-hook'));
-
-  /* ------------------------------- 模型 ------------------------------- */
   const provider = await call(clientBase, '/api/models', {
     method: 'PUT',
     token: clientToken,
     body: {
       provider: {
-        id: 'parity_provider',
-        name: 'Parity',
+        id: 'local_first_provider',
+        name: 'Local First',
         kind: 'openai',
         baseURL: 'http://127.0.0.1:9/v1',
-        apiKey: 'sk-parity',
-        models: [{ id: 'parity-model', name: 'Parity Model' }],
+        apiKey: 'sk-local-first',
+        models: [{ id: 'local-first-model', name: 'Local First Model' }],
       },
-      makeDefault: { model: 'parity-model' },
+      makeDefault: { model: 'local-first-model' },
     },
   });
   assert.equal(provider.status, 200, JSON.stringify(provider.data));
-  assert.ok(server.core.state.models().providers.parity_provider);
-  const defaultModel = await call(clientBase, '/api/models/default', {
-    method: 'POST',
-    token: clientToken,
-    body: { provider: 'parity_provider', model: 'parity-model' },
-  });
-  assert.equal(defaultModel.status, 200, JSON.stringify(defaultModel.data));
-  assert.deepEqual(server.core.state.models().default, { provider: 'parity_provider', model: 'parity-model' });
-  await call(clientBase, '/api/models?provider=parity_provider', { method: 'DELETE', token: clientToken });
+  assert.ok(client.core.state.models().providers.local_first_provider);
 
-  /* ---------------------------- 会话 / 对话 ---------------------------- */
   const created = await call(clientBase, '/api/sessions', {
     method: 'POST',
     token: clientToken,
-    body: { title: '客户端会话', objective: '验证同一份会话' },
+    body: { title: '离线会话', objective: '服务器恢复后应该同步' },
   });
   assert.equal(created.status, 200, JSON.stringify(created.data));
   const sid = created.data.session.id;
-  assert.ok(server.core.sessions.get(sid), '会话应创建在服务器上');
+  assert.ok(client.core.sessions.get(sid));
 
-  server.core.sessions.chat(sid).append({
-    id: 'parity-msg',
-    role: 'assistant',
+  const audit = client.core.audit.tail(200);
+  assert.ok(audit.some((entry) => entry.action === 'api.put' && entry.target === '/api/config'), '配置写入应留审计日志');
+  assert.ok(audit.some((entry) => entry.action === 'api.post' && entry.target === '/api/memory'), '记忆写入应留审计日志');
+  assert.ok(audit.some((entry) => entry.action === 'api.put' && entry.target === '/api/models'), '模型配置应留审计日志');
+  assert.ok(audit.some((entry) => entry.action === 'api.post' && entry.target === '/api/sessions'), '会话创建应留审计日志');
+
+  client.core.chat.append({
+    id: 'local-first-message',
+    role: 'user',
     kind: 'text',
-    text: '这条消息在服务器上',
+    text: '离线期间写的对话',
     at: new Date().toISOString(),
   });
-  const messages = await call(clientBase, `/api/chat/messages?sid=${sid}`, { token: clientToken });
-  assert.ok(messages.data.messages.some((message) => message.text === '这条消息在服务器上'));
 
-  const archived = await call(clientBase, '/api/sessions/bulk', {
-    method: 'POST',
-    token: clientToken,
-    body: { action: 'archive', ids: [sid] },
+  // 服务器恢复：不需要用户重开软件，后台自动重连并补齐本地增量。
+  server = await startHarness({
+    home: serverHome,
+    port: serverPort,
+    host: '0.0.0.0',
+    logger: silent,
+    lock: false,
   });
-  assert.equal(archived.data.changed, 1);
-  assert.equal(server.core.sessions.get(sid).archived, true);
-  const unarchived = await call(clientBase, '/api/sessions/bulk', {
-    method: 'POST',
-    token: clientToken,
-    body: { action: 'unarchive', ids: [sid] },
-  });
-  assert.equal(unarchived.data.changed, 1);
-  assert.equal(server.core.sessions.get(sid).archived, false);
-  const removed = await call(clientBase, '/api/sessions/bulk', {
-    method: 'POST',
-    token: clientToken,
-    body: { action: 'delete', ids: [sid] },
-  });
-  assert.equal(removed.data.changed, 1);
-  assert.equal(server.core.sessions.get(sid), null);
+  await waitFor(() => client.core.serverLink.connected, { timeout: 90_000 });
+  await waitFor(() => server.core.state.get('config/workspace') === '/tmp/local-first', { timeout: 90_000 });
+  await waitFor(() => server.core.state.get('chat/goal')?.objective === '离线也能用的目标', { timeout: 90_000 });
+  await waitFor(() => server.core.memory.get('profile/local-first')?.value === '离线写入的记忆', { timeout: 90_000 });
+  await waitFor(() => server.core.state.models().providers.local_first_provider, { timeout: 90_000 });
+  await waitFor(() => server.core.sessions.get(sid), { timeout: 90_000 });
+  await waitFor(
+    () => server.core.chat.messages(200).messages.some((message) => message.id === 'local-first-message'),
+    { timeout: 90_000 },
+  );
 });

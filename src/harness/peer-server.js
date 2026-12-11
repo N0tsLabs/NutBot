@@ -134,10 +134,21 @@ export class PeerServer {
       // 对端日志已经压缩、游标追不上时，会把物化快照推过来。
       if (body?.snapshot) accepted += this.memory.ingestSnapshot(body.snapshot).accepted;
       if (ops.length) accepted += this.memory.ingest(ops).accepted;
+      const incomingCount = ops.length + (body?.snapshot ? 1 : 0);
+      if (incomingCount || accepted) {
+        this.logger?.info?.('同步接收', {
+          from: deviceId,
+          since,
+          incomingOps: ops.length,
+          snapshot: Boolean(body?.snapshot),
+          accepted,
+        });
+      }
       const slice = this.memory.since(since, 300);
       if (slice.needSnapshot) {
         // 不能把 lastSeq 直接跳到 baseSeq 让对端“假装追上”；必须把快照一起带回去。
         const snapshot = this.memory.snapshot();
+        this.logger?.info?.('同步下发快照', { to: deviceId, since, latestSeq: snapshot.latestSeq, accepted });
         sendJson(res, 200, {
           ok: true,
           version: VERSION,
@@ -151,6 +162,16 @@ export class PeerServer {
         return true;
       }
       const lastSeq = slice.ops.length ? slice.ops[slice.ops.length - 1].seq : Math.max(since, this.memory.oplog.baseSeq);
+      if (slice.ops.length || slice.hasMore) {
+        this.logger?.info?.('同步下发', {
+          to: deviceId,
+          since,
+          outgoingOps: slice.ops.length,
+          lastSeq,
+          latestSeq: this.memory.oplog.latestSeq,
+          hasMore: Boolean(slice.hasMore),
+        });
+      }
       sendJson(res, 200, {
         ok: true,
         version: VERSION,

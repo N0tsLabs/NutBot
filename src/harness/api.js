@@ -6,9 +6,9 @@
  *   /peer/*  设备之间，HMAC 签名。
  * 两边共用一个端口，但鉴权模型完全独立。
  */
-import { createReadStream, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
+import { createReadStream, existsSync, mkdirSync, readFileSync, readdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { basename, dirname, extname, join, normalize, resolve, sep } from 'node:path';
-import { homedir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { createGzip } from 'node:zlib';
 import { execFile } from 'node:child_process';
@@ -240,67 +240,10 @@ export function createApi(core) {
     ['GET', '/api/events', 'admin', events],
   ];
 
-  /**
-   * 客户端模式下的服务器权威接口。
-   * 这些数据属于「同一个大脑」：客户端只做界面，读写都必须落到服务器；
-   * 否则客户端会在本地改一份、服务器不知道，看起来就像“点了没反应/过一会又变回去”。
-   */
-  const CLIENT_SERVER_PATHS = [
-    '/api/harness',
-    '/api/goal',
-    '/api/plan',
-    '/api/memory',
-    '/api/skills',
-    '/api/schedules',
-    '/api/mcp',
-    '/api/channels',
-    '/api/models',
-    '/api/team',
-    '/api/workers',
-    '/api/gateway',
-    '/api/live',
-    '/api/approvals',
-    '/api/audit',
-    '/api/usage',
-    '/api/briefs',
-    '/api/roundtable',
-    '/api/permissions',
-    '/api/backup',
-    '/api/security',
-    '/api/history',
-  ];
-  const isClientServerPath = (pathname) => {
-    // 渠道入站是给外部 webhook 的公开地址，不能要求本机 UI token。
-    if (pathname.startsWith('/api/channels/') && pathname.endsWith('/inbound')) return false;
-    // 初始化只发生在本机第一次启动，不能转发给服务器。
-    if (pathname === '/api/harness/init') return false;
-    return CLIENT_SERVER_PATHS.some((prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`));
-  };
-
+  // 服务器只负责同步，不再作为 UI 的实时数据源。
+  // 本地先读/先写，PeerManager 在后台把增量推到服务器。
   async function handle(req, res, url, rawBody) {
     if (!url.pathname.startsWith('/api/')) return false;
-
-    // 客户端：共享状态默认代理到服务器。比每个 handler 各写一遍可靠得多。
-    if (core.mode === 'client' && isClientServerPath(url.pathname) && req.headers['x-n0ts-local'] !== '1') {
-      try {
-        assertInitialized(core);
-        const token = extractToken(req, url);
-        if (!core.settings.uiToken || !safeEqual(token, core.settings.uiToken)) {
-          throw unauthorized('本机访问令牌无效');
-        }
-        const body = shouldParseBody(req, url) && rawBody?.length ? parseJson(rawBody) : undefined;
-        const result = await proxyChat(core, req.method, `${url.pathname}${url.search}`, body);
-        sendJson(res, 200, result ?? { ok: true });
-      } catch (err) {
-        if (!res.headersSent) {
-          sendJson(res, err.status || 500, {
-            ok: false,
-            error: { code: err.code || 'internal', message: err.message || '内部错误' },
-          });
-        }
-      }
-      return true;
-    }
 
     // 状态变更接口只接受 JSON。浏览器跨站表单/简单请求无法伪造 application/json
     // （会触发 CORS 预检），可以挡住针对未初始化实例的 CSRF 式接管。
@@ -320,6 +263,7 @@ export function createApi(core) {
       if (method !== req.method) continue;
       const params = matchPath(pattern, url.pathname);
       if (!params) continue;
+      const startedAt = Date.now();
 
       try {
         const token = extractToken(req, url);
@@ -336,6 +280,27 @@ export function createApi(core) {
         const body = shouldParseBody(req, url) && rawBody?.length ? parseJson(rawBody) : {};
         const result = await handler({ req, res, url, params, body, rawBody, core });
         if (result === HANDLED) return true;
+        const status = (result && typeof result === 'object' && 'status' in result) ? result.status : 200;
+        const elapsedMs = Date.now() - startedAt;
+        if (req.method !== 'GET') {
+          const noisy = url.pathname === '/api/voice/console'
+            || url.pathname === '/api/voice/spoken'
+            || url.pathname === '/api/voice/arm'
+            || url.pathname === '/api/voice/ptt';
+          if (!noisy) {
+            core.logger?.info?.('API 变更', { method: req.method, path: url.pathname, status, ms: elapsedMs });
+            try {
+              core.audit?.append({
+                actor: 'local',
+                action: `api.${req.method.toLowerCase()}`,
+                target: url.pathname,
+                detail: { status, ms: elapsedMs },
+              });
+            } catch { /* 审计失败不影响请求 */ }
+          }
+        } else {
+          core.logger?.debug?.('API 请求', { method: req.method, path: url.pathname, status, ms: elapsedMs });
+        }
         if (result && typeof result === 'object' && 'status' in result && 'body' in result) {
           sendJson(res, result.status, result.body);
         } else {
@@ -343,13 +308,27 @@ export function createApi(core) {
         }
         return true;
       } catch (err) {
+        const status = err.status || 500;
         if (!res.headersSent) {
-          sendJson(res, err.status || 500, {
+          sendJson(res, status, {
             ok: false,
             error: { code: err.code || 'internal', message: err.message || '内部错误' },
           });
         }
-        if ((err.status || 500) >= 500) core.logger?.error?.('API 失败', { path: url.pathname, error: err.message });
+        const detail = { method: req.method, path: url.pathname, status, error: err.message, ms: Date.now() - startedAt };
+        if (status >= 500) core.logger?.error?.('API 失败', detail);
+        else core.logger?.warn?.('API 请求失败', detail);
+        if (req.method !== 'GET' && url.pathname !== '/api/voice/console') {
+          try {
+            core.audit?.append({
+              actor: 'local',
+              action: `api.${req.method.toLowerCase()}.failed`,
+              target: url.pathname,
+              ok: false,
+              detail: { status, error: err.message },
+            });
+          } catch { /* ignore */ }
+        }
         return true;
       }
     }
@@ -371,6 +350,16 @@ function health({ core }) {
     version: VERSION,
     initialized: core.initialized,
     uptimeSec: Math.floor(process.uptime()),
+    mode: core.mode,
+    brainReachable: core.brainReachable,
+    server: core.mode === 'client'
+      ? {
+          url: core.settings?.serverUrl || '',
+          connected: Boolean(core.serverLink?.connected),
+          lastError: core.serverLink?.lastError || '',
+          attempt: Number(core.serverLink?.attempt) || 0,
+        }
+      : null,
   };
 }
 
@@ -696,19 +685,7 @@ function sharedConfig(core) {
 
 async function getConfig({ core }) {
   assertInitialized(core);
-  const local = localConfig(core);
-  if (core.mode === 'client') {
-    const remote = await proxyChat(core, 'GET', '/api/config');
-    return {
-      ...remote,
-      ...local,
-      // 工作区是跟着服务器上的任务走的，不用客户端本地路径覆盖。
-      workspace: remote.workspace,
-      workspaceDefault: remote.workspaceDefault,
-      workspaceIsDefault: remote.workspaceIsDefault,
-    };
-  }
-  return { ok: true, ...sharedConfig(core), ...local };
+  return { ok: true, ...sharedConfig(core), ...localConfig(core) };
 }
 
 function applySharedConfig(core, body) {
@@ -786,27 +763,6 @@ async function updateConfig({ core, body }) {
       if (!['go', 'go-plus', 'go-teams'].includes(plan)) throw badRequest('Go 套餐只能是 go / go-plus / go-teams');
       core.state.set('ui/goPlan', plan);
     }
-  }
-
-  // 客户端：人格、策略、工作区、主动聊天这些共享配置写到服务器；主题留在本机。
-  if (core.mode === 'client') {
-    const shared = {};
-    for (const key of ['policy', 'agent', 'workspace', 'autoApprove', 'proactive', 'balanceNotify', 'briefs', 'balance', 'eventRules']) {
-      if (input[key] !== undefined) shared[key] = input[key];
-    }
-    const remote = Object.keys(shared).length
-      ? await proxyChat(core, 'PUT', '/api/config', shared)
-      : await proxyChat(core, 'GET', '/api/config');
-    core.kick();
-    const local = localConfig(core);
-    return {
-      ok: true,
-      ...remote,
-      ...local,
-      workspace: remote.workspace,
-      workspaceDefault: remote.workspaceDefault,
-      workspaceIsDefault: remote.workspaceIsDefault,
-    };
   }
 
   applySharedConfig(core, input);
@@ -903,16 +859,7 @@ async function listTasks({ core, url }) {
   // 服务器广播时会带 local=1：只要本机任务，避免「客户端 → 服务器 → 客户端」的递归。
   const localOnly = url.searchParams.get('local') === '1';
 
-  // 客户端：向服务器要整个集群的任务（服务器会并行问每台在线设备）。
-  if (core.mode === 'client' && !localOnly) {
-    try {
-      const result = await core.rpc('*', 'GET', `/api/tasks?limit=${limit}${query}`);
-      return { ok: true, tasks: result.tasks || [], stats: core.tasks.stats(), devices: result.devices || [] };
-    } catch (err) {
-      core.logger?.warn?.('从服务器拉取任务失败，展示本地记录', { error: err.message });
-    }
-  }
-
+  // 本地优先：任务列表直接读本机记录，后台同步负责把服务器/其他设备的任务合并进来。
   const local = core.tasks.list({ limit, status: url.searchParams.get('status') || undefined });
   const localTasks = local.map((task) => ({ ...task, deviceId: core.deviceId, deviceName: core.settings.device.name, remote: false }));
   if (core.mode === 'client' || core.mode === 'server' || localOnly) {
@@ -1452,23 +1399,11 @@ async function mcpCall({ core, body }) {
  * 客户端模式下，对话回合在服务器（大脑）上跑。
  * 这里把请求原样转发过去，本机只负责界面与设备执行。
  */
-async function proxyChat(core, method, path, body) {
-  if (!core.brainReachable) {
-    throw new N0tsError('服务器暂时不可达，无法对话', { code: 'brain_offline', status: 503 });
-  }
-  return core.rpc(core.settings.serverId, method, path, body);
-}
-
 function chatMessages({ core, url }) {
   assertInitialized(core);
   const limit = Math.min(Math.max(Number(url.searchParams.get('limit')) || 80, 1), 200);
   const before = url.searchParams.get('before') || '';
   const sid = url.searchParams.get('sid') || 'main';
-  if (core.mode === 'client') {
-    // 客户端只做代理：任务、对话、办公室数据都以服务器为准，手机端和电脑端才会看到同一份。
-    const query = url.searchParams.toString();
-    return proxyChat(core, 'GET', `/api/chat/messages${query ? `?${query}` : ''}`);
-  }
   if (sid !== 'main' && !core.sessions.get(sid)) throw notFound('会话不存在');
   return { ok: true, sessionId: sid, ...core.sessions.chat(sid).messages(limit, { before }) };
 }
@@ -1514,7 +1449,6 @@ function postPlanMode({ core, body }) {
 
 async function chatCompact({ core }) {
   assertInitialized(core);
-  if (core.mode === 'client') return proxyChat(core, 'POST', '/api/chat/compact', {});
   const result = await core.chat.compactNow();
   core.audit.append({ actor: 'local', action: 'chat.compact', target: String(result.covered) });
   return { ok: true, ...result };
@@ -1522,7 +1456,6 @@ async function chatCompact({ core }) {
 
 function chatClear({ core, body }) {
   assertInitialized(core);
-  if (core.mode === 'client') return proxyChat(core, 'POST', '/api/chat/clear', body || {});
   const sid = String(body?.sid || 'main');
   const marker = core.sessions.chat(sid).clear();
   core.audit.append({ actor: 'local', action: 'chat.clear', target: `${sid}:${marker.clearedAt}` });
@@ -1537,7 +1470,7 @@ function phoneConnect({ core }) {
   assertInitialized(core);
   const lan = String(core.endpoint?.() || '').replace(/\/+$/, '');
   const server = core.mode === 'client'
-    ? String(core.settings.serverUrl || '').replace(/\/+$/, '')
+    ? ''
     : String(core.settings.publicUrl || '').replace(/\/+$/, '');
   return {
     ok: true,
@@ -1629,21 +1562,6 @@ async function phonePanel({ core, body }) {
   const phone = core.phone.assertPhone(body?.phoneId, body?.token);
   core.phone.touch(phone);
   const action = String(body?.action || 'overview');
-
-  // 客户端模式的手机通知也必须看服务器上的审批/消息，否则本机内核什么都看不到。
-  if (core.mode === 'client') {
-    if (action === 'approvals') return proxyChat(core, 'GET', '/api/approvals');
-    if (action === 'messages') {
-      const sid = String(body?.sid || 'main');
-      const limit = Math.min(Math.max(Number(body?.limit) || 60, 1), 200);
-      return proxyChat(core, 'GET', `/api/chat/messages?sid=${encodeURIComponent(sid)}&limit=${limit}`);
-    }
-    if (action === 'send') {
-      const text = String(body?.text || '').trim();
-      if (!text) throw badRequest('消息不能为空');
-      return proxyChat(core, 'POST', '/api/chat/messages', { text, sid: String(body?.sid || 'main') });
-    }
-  }
 
   if (action === 'overview') {
     const models = core.state.models();
@@ -1833,11 +1751,6 @@ async function phonePanel({ core, body }) {
   if (action === 'approve') {
     const approved = Boolean(body?.approved);
     const scope = body?.scope === 'session' ? 'session' : 'once';
-    if (core.mode === 'client') {
-      const result = await proxyChat(core, 'POST', '/api/chat/approve', { id: body?.id, approve: approved, scope });
-      core.audit.append({ actor: 'phone', action: 'phone.approve', target: String(body?.id), ok: approved });
-      return { ok: true, approved, scope, sessionId: result?.sessionId || 'main' };
-    }
     const sid = core.sessions?.approve?.(body?.id, approved, scope) || '';
     if (!sid) core.chat.approve(body?.id, approved, scope);
     core.audit.append({ actor: 'phone', action: 'phone.approve', target: String(body?.id), ok: approved });
@@ -1907,7 +1820,6 @@ function listApprovalsApi({ core }) {
 
 async function listSessionsApi({ core }) {
   assertInitialized(core);
-  if (core.mode === 'client') return proxyChat(core, 'GET', '/api/sessions');
   core.sessions?.maybeExpireDecisions?.();
   const data = core.sessions.list();
   const opencodeReady = Boolean(core.opencode?.available?.());
@@ -1969,7 +1881,6 @@ async function listSessionsApi({ core }) {
 
 async function createSessionApi({ core, body }) {
   assertInitialized(core);
-  if (core.mode === 'client') return proxyChat(core, 'POST', '/api/sessions', body || {});
   const session = core.sessions.createTask({
     title: body?.title,
     objective: body?.objective,
@@ -1990,7 +1901,6 @@ async function createSessionApi({ core, body }) {
 
 async function updateSessionApi({ core, body }) {
   assertInitialized(core);
-  if (core.mode === 'client') return proxyChat(core, 'POST', '/api/sessions/update', body || {});
   const sid = String(body?.sid || '');
   if (!sid || !core.sessions.get(sid)) throw notFound('会话不存在');
   const action = String(body?.action || 'update');
@@ -2068,8 +1978,6 @@ async function updateSessionApi({ core, body }) {
 /** 批量归档 / 还原 / 彻底删除。 */
 async function bulkSessionsApi({ core, body }) {
   assertInitialized(core);
-  // 客户端模式下会话在服务器上；不代理会变成“本地删了 0 个，界面刷新后还在”。
-  if (core.mode === 'client') return proxyChat(core, 'POST', '/api/sessions/bulk', body || {});
   const ids = (Array.isArray(body?.ids) ? body.ids : []).map(String).filter((sid) => sid && sid !== 'main');
   const action = String(body?.action || '');
   let changed = 0;
@@ -2135,24 +2043,6 @@ function taskAttachments(core, sid, body) {
 
 async function chatSend({ core, body }) {
   assertInitialized(core);
-  if (core.mode === 'client') {
-    try {
-      return await proxyChat(core, 'POST', '/api/chat/messages', body || {});
-    } catch (err) {
-      const payload = body || {};
-      const hasContent = Boolean(String(payload.text || '').trim() || payload.images?.length || payload.files?.length);
-      if (!isOfflineError(err) || !core.outbox || !hasContent) throw err;
-      const item = core.outbox.add(payload);
-      core.events.emit('outbox.updated', { count: core.outbox.count() });
-      return {
-        ok: true,
-        queued: true,
-        outboxId: item.id,
-        queuedAt: item.createdAt,
-        count: core.outbox.count(),
-      };
-    }
-  }
   const sid = String(body?.sid || 'main');
   if (body?.interrupt) await interruptChat(core, sid);
   if (sid !== 'main') {
@@ -2199,7 +2089,6 @@ function deleteOutboxItem({ core, params }) {
 
 function chatStop({ core, body }) {
   assertInitialized(core);
-  if (core.mode === 'client') return proxyChat(core, 'POST', '/api/chat/stop', body || {});
   const sid = String(body?.sid || 'main');
   const stopped = core.sessions.stop(sid);
   if (stopped) return { ok: true, stopped: true };
@@ -2216,7 +2105,6 @@ function chatStop({ core, body }) {
 
 function chatApprove({ core, body }) {
   assertInitialized(core);
-  if (core.mode === 'client') return proxyChat(core, 'POST', '/api/chat/approve', body || {});
   const id = String(body?.id || '');
   if (!id) throw badRequest('缺少批准 ID');
   const scope = body?.scope === 'session' ? 'session' : 'once';
@@ -2471,6 +2359,31 @@ async function voiceTest({ core, body }) {
 }
 
 const voiceTtsCache = new Map();
+let edgeTtsBrokenUntil = 0;
+
+/** Edge TTS 失败时的本机兜底：Windows SAPI 生成 WAV，保证控制台一定有声音。 */
+async function systemTtsWav(text, rate) {
+  if (process.platform !== 'win32') return null;
+  const file = join(tmpdir(), `n0ts-tts-${Date.now()}-${Math.random().toString(36).slice(2)}.wav`);
+  const b64 = Buffer.from(String(text || ''), 'utf8').toString('base64');
+  const sapiRate = Math.max(-10, Math.min(10, Math.round(Number(rate || 0) / 10)));
+  const safePath = file.replace(/'/g, "''");
+  const script = [
+    'Add-Type -AssemblyName System.Speech;',
+    '$s = New-Object System.Speech.Synthesis.SpeechSynthesizer;',
+    `$s.Rate = ${sapiRate};`,
+    `$s.SetOutputToWaveFile('${safePath}');`,
+    `$s.Speak([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${b64}')));`,
+    '$s.Dispose();',
+  ].join(' ');
+  await execFileAsync('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', script], {
+    timeout: 20_000,
+    windowsHide: true,
+  });
+  const buffer = readFileSync(file);
+  try { unlinkSync(file); } catch { /* ignore */ }
+  return buffer.length ? buffer : null;
+}
 
 /** 用 Edge 神经语音合成一段 MP3，直接返回音频给网页播放。 */
 async function voiceTts({ core, body, res }) {
@@ -2483,10 +2396,18 @@ async function voiceTts({ core, body, res }) {
     : (config.edgeVoice || 'zh-CN-XiaoxiaoNeural');
   const rate = Math.max(-50, Math.min(50, Number(body?.rate ?? config.edgeRate) || 0));
   const key = `${voice}|${rate}|${text}`;
-  let buffer = voiceTtsCache.get(key);
+  let cached = voiceTtsCache.get(key);
+  let buffer = cached?.buffer || null;
+  let contentType = cached?.type || 'audio/mpeg';
+  if (!buffer && Date.now() < edgeTtsBrokenUntil) {
+    const fallback = await systemTtsWav(text, rate).catch(() => null);
+    if (fallback) {
+      buffer = fallback;
+      contentType = 'audio/wav';
+      voiceTtsCache.set(key, { buffer, type: contentType });
+    }
+  }
   if (!buffer) {
-    // 桌面端装了 msedge-tts 才能合成；Android 内置 Node 没有 node_modules，
-    // 这里用动态 import，缺依赖时回一个可读错误，而不是让整个内核启动失败。
     let ttsModule;
     try {
       ttsModule = await import('msedge-tts');
@@ -2518,16 +2439,26 @@ async function voiceTts({ core, body, res }) {
       });
       buffer = Buffer.concat(chunks);
       if (!buffer.length) throw new Error('语音合成没有返回音频');
-      voiceTtsCache.set(key, buffer);
+      contentType = 'audio/mpeg';
+      voiceTtsCache.set(key, { buffer, type: contentType });
       if (voiceTtsCache.size > 40) voiceTtsCache.delete(voiceTtsCache.keys().next().value);
     } catch (err) {
-      throw new N0tsError(`语音合成失败：${err.message}`, { code: 'voice_tts_failed', status: 502 });
+      // Edge TTS 不可用时用本机 SAPI 兜底，避免整个语音助手直接失声。
+      edgeTtsBrokenUntil = Date.now() + 5 * 60_000;
+      const fallback = await systemTtsWav(text, rate).catch(() => null);
+      if (!fallback) {
+        throw new N0tsError(`语音合成失败：${err.message}`, { code: 'voice_tts_failed', status: 502 });
+      }
+      buffer = fallback;
+      contentType = 'audio/wav';
+      voiceTtsCache.set(key, { buffer, type: contentType });
+      if (voiceTtsCache.size > 40) voiceTtsCache.delete(voiceTtsCache.keys().next().value);
     } finally {
       try { tts.close(); } catch { /* ignore */ }
     }
   }
   res.writeHead(200, {
-    'content-type': 'audio/mpeg',
+    'content-type': contentType,
     'content-length': buffer.length,
     'cache-control': 'private, max-age=86400',
   });
@@ -3076,7 +3007,6 @@ function listWorkersApi({ core, url }) {
 
 function gatewayStatusApi({ core }) {
   assertInitialized(core);
-  if (core.mode === 'client') return proxyChat(core, 'GET', '/api/gateway');
   const status = core.gateway?.status?.() || { running: false };
   return {
     ok: true,
@@ -3087,7 +3017,6 @@ function gatewayStatusApi({ core }) {
 
 function updateWorkerApi({ core, body }) {
   assertInitialized(core);
-  if (core.mode === 'client') return proxyChat(core, 'POST', '/api/workers', body || {});
   if (!core.workers) throw notFound('执行引擎服务还没准备好');
   const id = String(body?.id || body?.worker || '').trim();
   const def = workerDefinition(id);
@@ -3109,7 +3038,6 @@ function updateWorkerApi({ core, body }) {
 /** 正在干活的任务与参与者；侧边栏/任务现场用。 */
 function liveApi({ core }) {
   assertInitialized(core);
-  if (core.mode === 'client') return proxyChat(core, 'GET', '/api/live');
   const data = core.sessions.list();
   const all = data.allTasks || [];
   const workerFor = (session) => {

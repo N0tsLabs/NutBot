@@ -432,22 +432,38 @@ export class HarnessState {
   /* ------------------------------- 模型 ------------------------------- */
 
   models() {
-    const stored = this.get('config/models', {}) || {};
-    return {
-      default: stored.default || null,
-      providers: stored.providers || {},
-      updatedAt: stored.updatedAt || null,
-    };
+    const legacy = this.get('config/models', {}) || {};
+    const providers = { ...(legacy.providers || {}) };
+    for (const key of this.keys('config/model/provider/')) {
+      const provider = this.get(key, null);
+      const id = key.slice('config/model/provider/'.length);
+      if (provider && id) providers[id] = provider.id ? provider : { ...provider, id };
+    }
+    const def = this.get('config/model/default', legacy.default || null);
+    const updatedAt = [legacy.updatedAt, ...Object.values(providers).map((item) => item?.updatedAt)]
+      .filter(Boolean)
+      .sort()
+      .pop() || null;
+    return { default: def || null, providers, updatedAt };
   }
 
   setModels(next) {
-    const value = {
-      default: next.default || null,
-      providers: next.providers || {},
-      updatedAt: new Date().toISOString(),
-    };
-    this.set('config/models', value);
-    return value;
+    const current = this.models();
+    const providers = next.providers || {};
+    // 每个供应商独立 key：A/B 同时离线新增不同供应商时不会互相覆盖。
+    for (const [id, provider] of Object.entries(providers)) {
+      const stored = provider.id ? provider : { ...provider, id };
+      if (JSON.stringify(current.providers[id]) === JSON.stringify(stored)) continue;
+      this.set(`config/model/provider/${id}`, stored);
+    }
+    for (const id of Object.keys(current.providers)) {
+      if (!Object.prototype.hasOwnProperty.call(providers, id)) this.remove(`config/model/provider/${id}`);
+    }
+    const def = next.default || null;
+    if (JSON.stringify(current.default) !== JSON.stringify(def)) this.set('config/model/default', def);
+    // 旧版单块 config/models 会在第一次写入时迁移掉，避免它继续参与同步冲突。
+    if (this.get('config/models', null) !== null) this.remove('config/models');
+    return this.models();
   }
 
   /* ------------------------------- 配置 ------------------------------- */

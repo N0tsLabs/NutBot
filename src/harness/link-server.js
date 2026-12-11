@@ -252,6 +252,7 @@ export class LinkServer {
         this.channels.delete(deviceId);
         this.markOffline(deviceId);
         this.save();
+        this.logger?.info?.('设备离线', { deviceId, name: this.links.get(deviceId)?.name || '' });
       }
     };
     req.on('close', cleanup);

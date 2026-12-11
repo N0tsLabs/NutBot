@@ -11,6 +11,12 @@
     || localStorage.getItem('n0ts.token')
     || new URLSearchParams(location.search).get('token')
     || '';
+  var urlToken = new URLSearchParams(location.search).get('token');
+  if (urlToken) {
+    TOKEN = urlToken;
+    try { localStorage.setItem('n0ts.token', urlToken); } catch { /* ignore */ }
+    try { history.replaceState(null, '', location.pathname + location.hash); } catch { /* ignore */ }
+  }
   var desktop = window.n0tsDesktop || null;
 
   async function api(path, options) {
@@ -89,6 +95,7 @@
     micSpectrum: [],
     speakPulse: 0,
     lastMicAt: 0,
+    voiceThinkTimer: null,
     feed: [],
     feedLive: '',
     feedNote: '',
@@ -179,7 +186,7 @@
     var next = theme === 'light' ? 'light' : 'dark';
     document.documentElement.dataset.theme = next;
     var meta = document.querySelector('meta[name="theme-color"]');
-    if (meta) meta.setAttribute('content', next === 'light' ? '#f1f1f3' : '#0a0a0c');
+    if (meta) meta.setAttribute('content', next === 'light' ? '#f3f6fa' : '#050a0f');
     var icon = document.getElementById('themeIcon');
     if (icon) icon.innerHTML = '<use href="#' + (next === 'light' ? 'i-sun' : 'i-moon') + '"/>';
     if (persist) {
@@ -436,11 +443,14 @@
         renderFeed();
         if (!state.feed.length) void loadChat();
       }
-      setPhase('listening');
-    } else if (state.phase !== 'speaking' || !state.typing) {
+      // 语音引擎回到 listening 时，不要打断正在进行的 AI 回合。
+      if (voice.ptt || (state.phase !== 'thinking' && state.phase !== 'speaking' && state.phase !== 'loading')) {
+        setPhase('listening');
+      }
+    } else if (state.phase !== 'thinking' && state.phase !== 'speaking' && state.phase !== 'loading') {
       setPhase('idle');
     }
-    if (!voice.enabled) {
+    if (!voice.enabled && state.phase !== 'thinking' && state.phase !== 'speaking') {
       setPhase('idle');
       els.sub.textContent = '监听已暂停，点一下小球恢复';
     } else if (phase === 'listening') {
@@ -563,6 +573,7 @@
 
   async function startVoice() {
     if (!TOKEN) return toast('请从坚果助手软件内打开中控台');
+    reportConsolePresence(true, true);
     if (state.voice?.ptt) {
       await stopVoice();
       return;
@@ -594,37 +605,108 @@
   }
 
   var consoleTtsAudio = null;
+  var systemVoiceNotified = false;
+  var audioUnlocked = false;
+  var ttsQueue = [];
+  var ttsPlaying = false;
+  var ttsGeneration = 0;
+  var ttsServerBroken = false;
 
-  function speakLocalTest(text) {
+  function unlockAudio() {
+    if (audioUnlocked) return;
+    audioUnlocked = true;
+    try {
+      var AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (!AudioCtx) return;
+      var ctx = new AudioCtx();
+      ctx.resume().catch(function () {});
+      var buffer = ctx.createBuffer(1, 1, 22050);
+      var source = ctx.createBufferSource();
+      source.buffer = buffer;
+      source.connect(ctx.destination);
+      source.start(0);
+      setTimeout(function () { ctx.close().catch(function () {}); }, 200);
+    } catch { /* ignore */ }
+  }
+
+  function speakSystem(text, test, onDone) {
     if (!('speechSynthesis' in window)) {
-      toast('浏览器不能播放语音，请在坚果助手客户端内试听');
-      return;
+      if (onDone) onDone();
+      return false;
     }
     try {
-      window.speechSynthesis.cancel();
-      var utterance = new SpeechSynthesisUtterance(text);
+      var utterance = new SpeechSynthesisUtterance(String(text || ''));
       utterance.lang = 'zh-CN';
       utterance.rate = 1;
-      utterance.onend = function () { toast('系统语音试听结束（浏览器预览）'); };
+      var voices = window.speechSynthesis.getVoices ? window.speechSynthesis.getVoices() : [];
+      var voice = voices.find(function (item) { return /^zh([-_]CN)?/i.test(item.lang || ''); });
+      if (voice) utterance.voice = voice;
+      var finished = false;
+      var finish = function () {
+        if (finished) return;
+        finished = true;
+        if (onDone) onDone();
+        if (!ttsPlaying && state.phase === 'speaking') {
+          setPhase(state.voice?.running ? 'listening' : 'idle');
+        }
+      };
+      utterance.onend = finish;
+      utterance.onerror = function () {
+        finish();
+        if (test) toast('系统语音播放失败');
+      };
       window.speechSynthesis.speak(utterance);
-      toast('浏览器预览：已使用系统语音试听');
+      return true;
     } catch {
-      toast('试听失败，请在客户端内重试');
+      if (onDone) onDone();
+      return false;
     }
   }
 
-  async function playConsoleSpeech(text, options) {
-    var value = String(text || '').trim();
-    var test = Boolean(options && options.test);
-    if (!value) return;
+  function cleanupTtsAudio() {
+    if (!consoleTtsAudio) return;
+    try { consoleTtsAudio.pause(); } catch { /* ignore */ }
+    try { URL.revokeObjectURL(consoleTtsAudio.src); } catch { /* ignore */ }
+    consoleTtsAudio = null;
+  }
+
+  function finishTtsItem(generation) {
+    if (generation !== ttsGeneration) return;
+    ttsPlaying = false;
+    if (!ttsQueue.length && state.phase === 'speaking') {
+      setPhase(state.voice?.running ? 'listening' : 'idle');
+    }
+    pumpTts();
+  }
+
+  function useSystemVoice(value, test, generation) {
+    var used = speakSystem(value, test, function () { finishTtsItem(generation); });
+    if (!used) {
+      finishTtsItem(generation);
+      toast('语音播放失败，请检查系统音频输出');
+      return;
+    }
+    if (test) toast('已使用系统语音试听');
+    else if (!systemVoiceNotified) {
+      systemVoiceNotified = true;
+      toast('Edge TTS 不可用，已切换系统语音');
+    }
+  }
+
+  async function playTtsItem(item, generation) {
+    var value = item.text;
     if (!TOKEN) {
-      if (test) speakLocalTest(value);
+      useSystemVoice(value, item.test, generation);
+      if (item.test) toast('浏览器预览：已使用系统语音试听');
+      return;
+    }
+    if (ttsServerBroken) {
+      useSystemVoice(value, item.test, generation);
       return;
     }
     var controller = new AbortController();
     var watchdog = setTimeout(function () { controller.abort(); }, 20000);
     try {
-      stopConsoleSpeech();
       var response = await fetch('/api/voice/tts', {
         method: 'POST',
         headers: {
@@ -638,35 +720,54 @@
           rate: state.voice?.edgeRate ?? 8,
         }),
       });
-      if (!response.ok) throw new Error('语音合成失败（HTTP ' + response.status + '）');
+      if (!response.ok) {
+        if (response.status === 502) ttsServerBroken = true;
+        throw new Error('语音合成失败（HTTP ' + response.status + '）');
+      }
       var blob = await response.blob();
       var url = URL.createObjectURL(blob);
       consoleTtsAudio = new Audio(url);
-      consoleTtsAudio.onplaying = function () { if (test) toast('正在播放试听语音…'); };
+      consoleTtsAudio.onplaying = function () { if (item.test) toast('正在播放试听语音…'); };
       consoleTtsAudio.onended = function () {
-        stopConsoleSpeech();
-        if (state.phase === 'speaking') setPhase(state.voice?.running ? 'listening' : 'idle');
+        cleanupTtsAudio();
+        finishTtsItem(generation);
       };
       consoleTtsAudio.onerror = function () {
-        stopConsoleSpeech();
-        if (test) toast('语音播放失败');
+        cleanupTtsAudio();
+        useSystemVoice(value, item.test, generation);
       };
       await consoleTtsAudio.play();
-      if (test) toast('正在播放试听语音…');
     } catch (err) {
-      stopConsoleSpeech();
-      if (test) toast(err.name === 'AbortError' ? '语音合成超时，请检查网络或 TTS 服务' : (err.message || '语音播放失败'));
-      if (state.phase === 'speaking') setPhase(state.voice?.running ? 'listening' : 'idle');
+      cleanupTtsAudio();
+      useSystemVoice(value, item.test, generation);
     } finally {
       clearTimeout(watchdog);
     }
   }
 
+  function pumpTts() {
+    if (ttsPlaying || !ttsQueue.length) return;
+    var item = ttsQueue.shift();
+    ttsPlaying = true;
+    var generation = ++ttsGeneration;
+    void playTtsItem(item, generation);
+  }
+
+  function playConsoleSpeech(text, options) {
+    var value = String(text || '').trim();
+    if (!value) return;
+    var test = Boolean(options && options.test);
+    if (test) stopConsoleSpeech();
+    ttsQueue.push({ text: value, test: test });
+    pumpTts();
+  }
+
   function stopConsoleSpeech() {
-    if (!consoleTtsAudio) return;
-    try { consoleTtsAudio.pause(); } catch { /* ignore */ }
-    try { URL.revokeObjectURL(consoleTtsAudio.src); } catch { /* ignore */ }
-    consoleTtsAudio = null;
+    ttsGeneration += 1;
+    ttsQueue = [];
+    ttsPlaying = false;
+    cleanupTtsAudio();
+    try { window.speechSynthesis?.cancel?.(); } catch { /* ignore */ }
   }
 
   async function stopConversation() {
@@ -695,6 +796,7 @@
   }
 
   function onOrb() {
+    unlockAudio();
     if (state.phase === 'speaking' || state.phase === 'thinking') {
       stopConversation();
       return;
@@ -1263,6 +1365,36 @@
     if (apEmpty) apEmpty.hidden = approvals > 0;
     var taskEmpty = $('#taskEmpty');
     if (taskEmpty) taskEmpty.hidden = groups.length > 0;
+    renderFloatingLiveCard(groups);
+  }
+
+  function renderFloatingLiveCard(groups) {
+    var card = $('#floatingLiveCard');
+    var list = $('#flcList');
+    if (!card || !list) return;
+    var active = (groups || []).filter(function (g) { return g.active; });
+    var approvals = DECK.approvals || [];
+    var total = active.length + approvals.length;
+    card.classList.toggle('has-items', total > 0);
+    setText('#flcCount', String(total));
+    if (!total) { list.textContent = ''; return; }
+    list.textContent = '';
+    approvals.slice(0, 2).forEach(function (item) {
+      var btn = make('button', 'flc-row warn');
+      btn.type = 'button';
+      btn.appendChild(make('em', 'flc-tag', '审批'));
+      btn.appendChild(make('span', '', approvalTitle(item)));
+      btn.addEventListener('click', function () { showApprovalTransmission(item); });
+      list.appendChild(btn);
+    });
+    active.slice(0, 3).forEach(function (group) {
+      var btn = make('button', 'flc-row');
+      btn.type = 'button';
+      btn.appendChild(make('em', 'flc-tag', statusLabel(group.status)));
+      btn.appendChild(make('span', '', group.title || '运行中任务'));
+      btn.addEventListener('click', function () { setLayout('dense', true); });
+      list.appendChild(btn);
+    });
   }
 
   function statusLabel(status) {
@@ -1606,17 +1738,29 @@
         state.lastAiText = lastAssistant.text;
         els.aiLine.textContent = lastAssistant.text;
       }
-      state.feed = messages
+      var grouped = [];
+      messages
         .filter(function (message) { return message.kind === 'text'; })
-        .slice(-12)
-        .map(function (message) {
+        .forEach(function (message) {
           var fallback = message.images?.length ? '（图片）' : (message.files?.length ? '（文件）' : '');
-          return {
+          var text = String(message.text || fallback || '');
+          var last = grouped[grouped.length - 1];
+          if (message.role === 'assistant' && last && last.role === 'assistant'
+            && message.runId && last.runId === message.runId) {
+            last.text = (last.text + ' ' + text).trim();
+            last.id = message.id || last.id;
+            return;
+          }
+          grouped.push({
             id: message.id,
             role: message.role === 'user' ? 'user' : 'assistant',
-            text: String(message.text || fallback || ''),
-          };
+            text: text,
+            runId: message.runId || '',
+          });
         });
+      state.feed = grouped.slice(-12).map(function (message) {
+        return { id: message.id, role: message.role, text: message.text };
+      });
       state.feedLive = '';
       state.feedNote = '';
       state.feedStreaming = '';
@@ -1760,6 +1904,22 @@
         setUserLine(payload.text, true);
         state.feedLive = payload.text;
         renderFeed();
+        // 说完立刻给出「正在思考」反馈；run.start 到了会接管，超时则退回监听。
+        if (state.voice?.chatEnabled && state.voice?.consoleActive) {
+          state.feedNote = 'AI 正在思考…';
+          state.feedNoteSince = Date.now();
+          setPhase('thinking');
+          renderFeed();
+          clearTimeout(state.voiceThinkTimer);
+          state.voiceThinkTimer = setTimeout(function () {
+            if (state.phase === 'thinking' && !state.stream) {
+              state.feedNote = '';
+              state.feedNoteSince = 0;
+              renderFeed();
+              setPhase(state.voice?.running ? 'listening' : 'idle');
+            }
+          }, 6000);
+        }
       }
       return;
     }
@@ -1773,6 +1933,7 @@
     }
     var sid = payload.sessionId || 'main';
     if (payload.type === 'run.start' && sid === 'main') {
+      clearTimeout(state.voiceThinkTimer);
       state.stream = '';
       state.lastAiText = '';
       state.feedLive = '';
@@ -1791,6 +1952,7 @@
       return;
     }
     if (payload.type === 'delta' && sid === 'main') {
+      clearTimeout(state.voiceThinkTimer);
       state.stream += payload.text || '';
       state.feedNote = '';
       state.feedNoteSince = 0;
@@ -1848,47 +2010,50 @@
         renderFeed();
       }
       if (message.role === 'assistant' && sid === 'main') {
-        feedPush(message);
+        var piece = String(message.text || '').trim();
+        if (!piece) return;
+        // chat.js 会按句推送多条 assistant message；这里累加成一条完整回复。
+        var accumulated = state.feedStreaming
+          ? state.feedStreaming + (/[。！？!?；;：:]$/.test(state.feedStreaming) ? '' : ' ') + piece
+          : piece;
+        state.feedStreaming = accumulated;
+        state.lastAiText = accumulated;
         state.feedNote = '';
         state.feedNoteSince = 0;
-        state.feedStreaming = '';
+        clearInterval(typeTimer);
+        state.typing = false;
+        els.speech.classList.remove('typing');
+        els.aiLine.textContent = accumulated;
+        state.speakPulse = 0.55 + Math.random() * 0.45;
+        if (!message.compact) {
+          feedPush(Object.assign({}, message, { text: accumulated }));
+          state.feedStreaming = '';
+        }
         renderFeed();
-        var streamed = state.stream;
-        var alreadyStreamed = Boolean(streamed && streamed.trim());
-        state.lastAiText = message.text || '';
-        state.stream = '';
-        if (state.voice?.speaking) {
-          clearInterval(typeTimer);
-          state.typing = false;
-          els.speech.classList.remove('typing');
-          els.aiLine.textContent = state.lastAiText;
-          setPhase('speaking');
-          return;
-        }
-        if (alreadyStreamed && streamed.trim() === state.lastAiText.trim()) {
-          clearInterval(typeTimer);
-          state.typing = false;
-          els.speech.classList.remove('typing');
-          els.aiLine.textContent = state.lastAiText;
-          setPhase('speaking');
-          state.idleTimer = setTimeout(function () {
-            if (!state.voice?.speaking && state.phase === 'speaking') {
-              setPhase(state.voice?.running ? 'listening' : 'idle');
-            }
-          }, 1200);
-          return;
-        }
-        typeOut(state.lastAiText, function () {
-          state.idleTimer = setTimeout(function () {
-            if (!state.voice?.speaking && (state.phase === 'speaking' || state.phase === 'thinking')) {
-              setPhase(state.voice?.running ? 'listening' : 'idle');
-            }
-          }, 900);
-        });
+        setPhase('speaking');
+        state.idleTimer = setTimeout(function () {
+          if (!state.voice?.speaking && state.phase === 'speaking') {
+            setPhase(state.voice?.running ? 'listening' : 'idle');
+          }
+        }, 1200);
+      }
+      return;
+    }
+    if (payload.type === 'message.updated' && payload.message) {
+      var updated = payload.message;
+      if (updated.role === 'assistant' && sid === 'main' && updated.text) {
+        state.feedStreaming = String(updated.text);
+        state.lastAiText = state.feedStreaming;
+        els.aiLine.textContent = state.feedStreaming;
+        state.feedNote = '';
+        state.feedNoteSince = 0;
+        renderFeed();
+        setPhase('speaking');
       }
       return;
     }
     if (payload.type === 'run.end' && sid === 'main') {
+      clearTimeout(state.voiceThinkTimer);
       if (state.opsRun) {
         state.opsRun.done = true;
         state.opsRun.endedAt = Date.now();
@@ -1902,8 +2067,30 @@
       renderOps();
       updateDrawerLabel();
       setText('#orbCaptionText', 'VOICE LINK');
+      // 本轮若执行了工具操作且有文本汇报，右侧滑出一条操作结果摘要卡片。
+      var runId = payload.runId || state.opsRun?.runId;
+      var runOps = runId ? state.ops.filter(function (op) { return op.runId === runId && !op.historical; }) : [];
+      if (runOps.length && state.lastAiText && !state.browserOpen) {
+        var preview = state.lastAiText.replace(/\s+/g, ' ').trim().slice(0, 140);
+        showTransmission({
+          channel: 'ACTION REPORT',
+          tag: runOps.length + ' TOOLS DONE',
+          title: assistantLabel() + ' 操作汇报',
+          body: preview + (state.lastAiText.length > 140 ? '…' : ''),
+          meta: runOps.slice(0, 3).map(function (op) { return '/' + op.name + (op.ms ? ' ' + op.ms + 'ms' : ''); }),
+          action: '查看详细步骤',
+          info: 'RESULT CARD',
+          autoDismiss: true,
+          dismissMs: 14000,
+          onPrimary: function () { openDrawer('ops'); },
+        });
+      }
       state.feedNote = '';
       state.feedNoteSince = 0;
+      if (state.feedStreaming.trim()) {
+        feedPush({ id: 'run-' + (payload.runId || Date.now()), role: 'assistant', text: state.feedStreaming.trim() });
+        state.feedStreaming = '';
+      }
       renderFeed();
       if (!state.voice?.speaking) {
         clearTimeout(state.idleTimer);
@@ -2093,7 +2280,10 @@
         historical: false
       });
       if (state.ops.length > 60) state.ops = state.ops.slice(-60);
-      if (!state.opsSuppressed && !state.browserOpen) openDrawer('ops');
+      if (!state.opsSuppressed) {
+        if (/browser|navigate|web|click|scroll|snapshot/i.test(String(name))) openDrawer('browser');
+        else if (!state.browserOpen) openDrawer('ops');
+      }
     }
     renderOps();
   }
@@ -2562,6 +2752,7 @@
     state.sheetOpen = true;
     overlay.classList.add('show');
     overlay.setAttribute('aria-hidden', 'false');
+    renderOrbStylePicker();
     syncVoiceSettings();
     void refreshVoice().then(function () { void loadVoiceDevices(); });
     void refreshConsoleUI();
@@ -2677,6 +2868,27 @@
     }
   }
 
+  async function refreshServerHealth() {
+    try {
+      var h = await api('/api/health');
+      state.server = h.server || null;
+      if (h.mode === 'client') {
+        if (h.server?.connected) {
+          setText('#footerLink', '● 服务器已连接');
+          setText('#footerStatus', '本地优先 · 已同步');
+        } else {
+          setText('#footerLink', '● 服务器离线 · 本地可用');
+          setText('#footerStatus', '后台重连中');
+        }
+      } else {
+        setText('#footerLink', '● 本地模式');
+        setText('#footerStatus', '中控台');
+      }
+    } catch {
+      setText('#footerLink', '● 本机内核不可达');
+    }
+  }
+
   async function init() {
     setPhase('idle');
     renderActivity();
@@ -2685,6 +2897,13 @@
     void reportConsolePresence(true, document.hasFocus());
     window.addEventListener('focus', function () { reportConsolePresence(true, true); });
     window.addEventListener('blur', function () { reportConsolePresence(true, false); });
+    document.addEventListener('visibilitychange', function () {
+      reportConsolePresence(true, !document.hidden && document.hasFocus());
+    });
+    document.addEventListener('pointerdown', function () {
+      unlockAudio();
+      reportConsolePresence(true, true);
+    }, true);
     window.addEventListener('beforeunload', function () { reportConsolePresence(false, false); });
     if (TOKEN) {
       connectEvents();
@@ -2697,6 +2916,8 @@
     }
     void refreshConsoleUI();
     void loadBrowser();
+    void refreshServerHealth();
+    setInterval(function () { if (TOKEN) void refreshServerHealth(); }, 8000);
     setInterval(function () {
       if (!TOKEN) return;
       void loadLive();
@@ -2724,18 +2945,129 @@
     };
   }
 
-/* ---------------- 语音小球 Canvas ---------------- */
+/* ---------------- 语音小球 Canvas（默认 Swarm 蜂群 + 自由切换内核，无边缘裁切） ---------------- */
+  var ORB_KEY = 'n0ts.deck.orb';
+  var ORB_STYLES = [
+    { id: 'swarm',   name: '蜂群动态连线球', desc: '默认 · 粒子动态结网' },
+    { id: 'neural',  name: '贾维斯神经蛛网', desc: '3D 突触脉冲核' },
+    { id: 'reactor', name: '方舟反应堆',     desc: '旋转分段能量环' },
+    { id: 'globe',   name: '全息经纬扫描球', desc: '激光切片扫描' },
+    { id: 'ribbon',  name: '全息声浪丝带',   desc: 'F.R.I.D.A.Y 声纹' },
+    { id: 'classic', name: '以太流光球',     desc: '经典流体光球' }
+  ];
+  var currentOrbStyle = localStorage.getItem(ORB_KEY) || 'swarm';
+  if (!ORB_STYLES.some(function (o) { return o.id === currentOrbStyle; })) currentOrbStyle = 'swarm';
+
+  function renderOrbStylePicker() {
+    var box = $('#orbStyleGrid');
+    if (!box) return;
+    box.textContent = '';
+    ORB_STYLES.forEach(function (item) {
+      var btn = make('button', 'orb-opt' + (currentOrbStyle === item.id ? ' selected' : ''));
+      btn.type = 'button';
+      btn.dataset.orbId = item.id;
+      var cvs = make('canvas');
+      cvs.width = 168;
+      cvs.height = 168;
+      var mctx = cvs.getContext('2d');
+      if (mctx) {
+        mctx.setTransform(2, 0, 0, 2, 0, 0);
+        renderOrbOn(mctx, 84, 84, item.id, performance.now(), state.phase, Math.max(0.32, state.amp || 0.32));
+      }
+      btn.appendChild(cvs);
+      btn.appendChild(make('b', '', item.name));
+      btn.appendChild(make('small', '', item.desc));
+      btn.addEventListener('click', function () {
+        currentOrbStyle = item.id;
+        localStorage.setItem(ORB_KEY, item.id);
+        $$('#orbStyleGrid .orb-opt').forEach(function (opt) {
+          opt.classList.toggle('selected', opt.dataset.orbId === item.id);
+        });
+        toast('已切换语音球：' + item.name);
+      });
+      box.appendChild(btn);
+    });
+  }
+
+  var eqBox = $('#orbEq');
+  var eqBars = [];
+  if (eqBox) {
+    eqBox.textContent = '';
+    for (var eqIdx = 0; eqIdx < 24; eqIdx++) {
+      var b = document.createElement('i');
+      eqBox.appendChild(b);
+      eqBars.push(b);
+    }
+  }
+
+  var SWARM_PTS = (function () {
+    var pts = [], n = 82, g = Math.PI * (3 - Math.sqrt(5));
+    for (var i = 0; i < n; i++) {
+      var y = 1 - (i / (n - 1)) * 2;
+      var r = Math.sqrt(1 - y * y);
+      var th = g * i;
+      pts.push([Math.cos(th) * r, y, Math.sin(th) * r, i]);
+    }
+    return pts;
+  })();
+
+  // 预计算邻近点连线，避免每帧做 82×82 的 O(n²) 循环。
+  var SWARM_EDGES = (function () {
+    var edges = [];
+    for (var a = 0; a < SWARM_PTS.length; a++) {
+      for (var b = a + 1; b < SWARM_PTS.length; b++) {
+        var dx = SWARM_PTS[a][0] - SWARM_PTS[b][0];
+        var dy = SWARM_PTS[a][1] - SWARM_PTS[b][1];
+        var dz = SWARM_PTS[a][2] - SWARM_PTS[b][2];
+        if (dx * dx + dy * dy + dz * dz < 0.36) edges.push([a, b]);
+      }
+    }
+    return edges;
+  })();
+
+  var WEB_DATA = (function () {
+    var nodes = [], count = 34;
+    for (var i = 0; i < count; i++) {
+      var phi = Math.acos(1 - 2 * (i + 0.5) / count);
+      var th = Math.PI * (1 + Math.sqrt(5)) * i;
+      var rad = 0.74 + ((i * 19) % 7) * 0.04;
+      nodes.push([Math.sin(phi) * Math.cos(th) * rad, Math.cos(phi) * rad, Math.sin(phi) * Math.sin(th) * rad]);
+    }
+    var edges = [];
+    for (var a = 0; a < nodes.length; a++) {
+      for (var b = a + 1; b < nodes.length; b++) {
+        var dx = nodes[a][0] - nodes[b][0], dy = nodes[a][1] - nodes[b][1], dz = nodes[a][2] - nodes[b][2];
+        if (dx * dx + dy * dy + dz * dz < 0.56) edges.push([a, b]);
+      }
+    }
+    return { nodes: nodes, edges: edges };
+  })();
+
+  function proj3(x, y, z, rx, ry, cx, cy, scale) {
+    var x1 = x * Math.cos(ry) - z * Math.sin(ry);
+    var z1 = x * Math.sin(ry) + z * Math.cos(ry);
+    var y2 = y * Math.cos(rx) - z1 * Math.sin(rx);
+    var z2 = y * Math.sin(rx) + z1 * Math.cos(rx);
+    var p = 2.4 / (2.7 - z2);
+    return [cx + x1 * scale * p, cy + y2 * scale * p, z2];
+  }
+
+  function rgbaRgb(rgb, a) {
+    return 'rgba(' + rgb[0] + ',' + rgb[1] + ',' + rgb[2] + ',' + clamp(a, 0, 1).toFixed(3) + ')';
+  }
+
+  var orbWrapEl = $('#orbWrap');
   var canvas = $('#orb');
-  var ctx2d = canvas.getContext('2d');
+  var ctx2d = canvas.getContext('2d', { alpha: true, desynchronized: true });
   var cw = 0, ch = 0, orbR = 0;
 
   var BLOBS = [
-    { base: 0.0, speed: 0.36, orbit: 0.20, size: 0.46, color: '255,255,255' },
-    { base: 2.1, speed: -0.24, orbit: 0.28, size: 0.38, color: '208,208,214' },
-    { base: 4.2, speed: 0.18, orbit: 0.16, size: 0.34, color: '242,242,246' },
-    { base: 1.2, speed: -0.31, orbit: 0.24, size: 0.30, color: '150,150,158' },
-    { base: 3.4, speed: 0.22, orbit: 0.12, size: 0.30, color: '226,226,232' },
-    { base: 5.1, speed: -0.14, orbit: 0.26, size: 0.26, color: '108,108,116' }
+    { base: 0.0, speed: 0.36, orbit: 0.20, size: 0.46, color: '56,189,248' },
+    { base: 2.1, speed: -0.24, orbit: 0.28, size: 0.38, color: '6,182,212' },
+    { base: 4.2, speed: 0.18, orbit: 0.16, size: 0.34, color: '165,243,252' },
+    { base: 1.2, speed: -0.31, orbit: 0.24, size: 0.30, color: '14,165,233' },
+    { base: 3.4, speed: 0.22, orbit: 0.12, size: 0.30, color: '186,230,253' },
+    { base: 5.1, speed: -0.14, orbit: 0.26, size: 0.26, color: '2,132,199' }
   ];
 
   var BAR_COUNT = 88;
@@ -2744,188 +3076,282 @@
   function resizeOrb() {
     var rect = canvas.getBoundingClientRect();
     if (!rect.width || !rect.height) return;
-    var dpr = Math.min(window.devicePixelRatio || 1, 2);
-    canvas.width = Math.round(rect.width * dpr);
-    canvas.height = Math.round(rect.height * dpr);
+    var w = Math.round(rect.width);
+    var h = Math.round(rect.height);
+    if (Math.abs(w - cw) < 1 && Math.abs(h - ch) < 1) return;
+    var dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+    canvas.width = Math.round(w * dpr);
+    canvas.height = Math.round(h * dpr);
     ctx2d.setTransform(dpr, 0, 0, dpr, 0, 0);
-    cw = rect.width;
-    ch = rect.height;
+    cw = w;
+    ch = h;
   }
 
-  if (typeof ResizeObserver !== 'undefined') {
-    new ResizeObserver(resizeOrb).observe(canvas);
+  var resizeScheduled = false;
+  function scheduleResizeOrb() {
+    if (resizeScheduled) return;
+    resizeScheduled = true;
+    requestAnimationFrame(function () {
+      resizeScheduled = false;
+      resizeOrb();
+    });
   }
-  window.addEventListener('resize', resizeOrb);
+
+  if (typeof ResizeObserver !== 'undefined' && orbWrapEl) {
+    new ResizeObserver(scheduleResizeOrb).observe(orbWrapEl);
+  }
+  window.addEventListener('resize', scheduleResizeOrb);
   resizeOrb();
+
+  function renderOrbOn(ctx, w, h, styleId, now, phase, ampVal) {
+    if (!w || !h) return;
+    var t = now / 1000;
+    var light = document.documentElement.dataset.theme === 'light';
+    var cx = w / 2, cy = h / 2;
+    var base = Math.min(w, h);
+    // 球体视觉半径控制在画布的 21.5%，确保最外层辉光在到达画布边界前已平滑归零，绝不裁切。
+    var breathe = 1 + Math.sin(t * 1.1) * 0.014 + ampVal * 0.03;
+    var R = base * 0.24 * breathe;
+    var P = light
+      ? { c1: [2, 132, 199], c2: [14, 165, 233], c3: [3, 105, 161], core: '#ffffff' }
+      : { c1: [6, 182, 212], c2: [56, 189, 248], c3: [186, 230, 253], core: '#ffffff' };
+
+    var speed = phase === 'thinking' || phase === 'loading' ? 2.25
+      : phase === 'speaking' ? 1.55
+      : phase === 'listening' ? 1.4
+      : 0.62;
+
+    ctx.clearRect(0, 0, w, h);
+
+    // 4 阶无边框平滑渐隐辉光
+    var maxHalo = base * 0.47;
+    var halo = ctx.createRadialGradient(cx, cy, R * 0.22, cx, cy, maxHalo);
+    halo.addColorStop(0, rgbaRgb(P.c2, 0.18 + ampVal * 0.22));
+    halo.addColorStop(0.38, rgbaRgb(P.c1, 0.08 + ampVal * 0.08));
+    halo.addColorStop(0.72, rgbaRgb(P.c1, 0.016));
+    halo.addColorStop(1, rgbaRgb(P.c1, 0));
+    ctx.fillStyle = halo;
+    ctx.beginPath();
+    ctx.arc(cx, cy, maxHalo, 0, Math.PI * 2);
+    ctx.fill();
+
+    var useMic = phase === 'listening' && state.micSpectrum.length && (Date.now() - state.lastMicAt < 700);
+    var micBins = state.micSpectrum;
+
+    if (styleId === 'swarm') {
+      var spread = phase === 'thinking' || phase === 'loading' ? 0.74
+        : phase === 'idle' ? 0.96
+        : 1.0 + ampVal * 0.30;
+      var ry = t * 0.52 * speed;
+      var rx = Math.sin(t * 0.36) * 0.32;
+      var pts = SWARM_PTS.map(function (p, idx) {
+        var bin = useMic ? (micBins[idx % micBins.length] || 0) : ampVal;
+        var ripple = (phase === 'listening' || phase === 'speaking')
+          ? Math.sin(t * 6.5 + p[3] * 0.35) * (0.06 + bin * 0.16)
+          : Math.sin(t * 2.5 + p[3]) * 0.04;
+        var rad = spread + ripple;
+        return proj3(p[0] * rad, p[1] * rad, p[2] * rad, rx, ry, cx, cy, R);
+      });
+      var maxDist = R * (phase === 'thinking' || phase === 'loading' ? 0.45 : 0.50);
+      var maxD2 = maxDist * maxDist;
+      for (var e = 0; e < SWARM_EDGES.length; e++) {
+        var i = SWARM_EDGES[e][0], j = SWARM_EDGES[e][1];
+        var dx = pts[i][0] - pts[j][0], dy = pts[i][1] - pts[j][1];
+        var d2 = dx * dx + dy * dy;
+        if (d2 < maxD2) {
+          var strength = 1 - Math.sqrt(d2) / maxDist;
+          ctx.beginPath();
+          ctx.moveTo(pts[i][0], pts[i][1]);
+          ctx.lineTo(pts[j][0], pts[j][1]);
+          ctx.strokeStyle = rgbaRgb(phase === 'thinking' || phase === 'loading' ? P.c3 : P.c2, strength * (0.42 + ampVal * 0.36));
+          ctx.lineWidth = 0.8 + strength * 0.95;
+          ctx.stroke();
+        }
+      }
+      pts.forEach(function (pt) {
+        var zFade = Math.max(0.22, (pt[2] + 1.1) * 0.48);
+        ctx.fillStyle = rgbaRgb(pt[2] > 0.25 ? P.c3 : P.c1, zFade);
+        ctx.beginPath();
+        ctx.arc(pt[0], pt[1], (1.7 + (pt[2] + 1) * 1.15) * (1 + ampVal * 0.18), 0, Math.PI * 2);
+        ctx.fill();
+      });
+      if (phase === 'thinking' || phase === 'loading') {
+        ctx.save(); ctx.translate(cx, cy);
+        ctx.rotate(t * 2.6);
+        ctx.beginPath(); ctx.arc(0, 0, R * 1.24, 0, Math.PI * 0.65);
+        ctx.strokeStyle = rgbaRgb(P.c3, 0.85); ctx.lineWidth = 2.4; ctx.lineCap = 'round'; ctx.stroke();
+        ctx.rotate(-t * 4.2);
+        ctx.beginPath(); ctx.arc(0, 0, R * 1.38, Math.PI * 0.3, Math.PI * 0.9);
+        ctx.strokeStyle = rgbaRgb(P.c1, 0.55); ctx.lineWidth = 1.6; ctx.stroke();
+        ctx.restore();
+      }
+      if (phase === 'listening' || phase === 'speaking') {
+        for (var rIdx = 0; rIdx < 2; rIdx++) {
+          var prog = ((t * (phase === 'speaking' ? 1.1 : 0.8) + rIdx * 0.5) % 1);
+          var rr = R * (1.06 + prog * (0.55 + ampVal * 0.22));
+          ctx.beginPath();
+          ctx.arc(cx, cy, rr, 0, Math.PI * 2);
+          ctx.strokeStyle = rgbaRgb(P.c2, (1 - prog) * (0.34 + ampVal * 0.24));
+          ctx.lineWidth = 1.5;
+          ctx.stroke();
+        }
+      }
+    } else if (styleId === 'neural') {
+      var ry1 = t * 0.55 * speed, rx1 = Math.sin(t * 0.4) * 0.35;
+      var pNodes = WEB_DATA.nodes.map(function (n) {
+        var wv = 1 + Math.sin(n[1] * 5 + t * 5) * ampVal * 0.14;
+        return proj3(n[0] * wv, n[1] * wv, n[2] * wv, rx1, ry1, cx, cy, R * 1.06);
+      });
+      WEB_DATA.edges.forEach(function (edge, idx) {
+        var a = pNodes[edge[0]], b = pNodes[edge[1]];
+        var pulse = Math.sin(t * 5.2 + idx * 0.55) > (1.05 - ampVal * 0.95);
+        ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]);
+        ctx.strokeStyle = pulse ? rgbaRgb(P.c3, 0.92) : rgbaRgb(P.c1, 0.28);
+        ctx.lineWidth = pulse ? 2 : 1.1; ctx.stroke();
+      });
+      pNodes.forEach(function (pt) {
+        ctx.fillStyle = rgbaRgb(P.c3, Math.max(0.25, (pt[2] + 1) * 0.45));
+        ctx.beginPath(); ctx.arc(pt[0], pt[1], 2 + (pt[2] + 1) * 1.3, 0, Math.PI * 2); ctx.fill();
+      });
+    } else if (styleId === 'reactor') {
+      var coreR = ctx.createRadialGradient(cx, cy, 0, cx, cy, R * 0.6);
+      coreR.addColorStop(0, P.core); coreR.addColorStop(0.5, rgbaRgb(P.c2, 0.85)); coreR.addColorStop(1, rgbaRgb(P.c1, 0));
+      ctx.fillStyle = coreR; ctx.beginPath(); ctx.arc(cx, cy, R * 0.6 * (1 + ampVal * 0.16), 0, Math.PI * 2); ctx.fill();
+      ctx.save(); ctx.translate(cx, cy);
+      [1.0, 1.18, 1.36].forEach(function (rr, idx) {
+        ctx.save(); ctx.rotate(t * (idx % 2 ? -0.75 : 0.6) * speed);
+        for (var s = 0; s < 3; s++) {
+          ctx.beginPath();
+          ctx.arc(0, 0, R * rr, s * (Math.PI * 2 / 3) + 0.18, (s + 1) * (Math.PI * 2 / 3) - 0.18);
+          ctx.strokeStyle = rgbaRgb(idx === 1 ? P.c3 : P.c1, 0.45 + ampVal * 0.45);
+          ctx.lineWidth = idx === 1 ? 3 : 1.8; ctx.stroke();
+        }
+        ctx.restore();
+      });
+      ctx.restore();
+    } else if (styleId === 'globe') {
+      var ry3 = t * 0.5 * speed;
+      for (var lat = -3; lat <= 3; lat++) {
+        var yy = lat * 0.28, rr3 = Math.sqrt(1 - yy * yy);
+        ctx.beginPath();
+        for (var s = 0; s <= 36; s++) {
+          var a = (s / 36) * Math.PI * 2;
+          var p = proj3(Math.cos(a) * rr3, yy, Math.sin(a) * rr3, 0.28, ry3, cx, cy, R * 1.12);
+          if (s === 0) ctx.moveTo(p[0], p[1]); else ctx.lineTo(p[0], p[1]);
+        }
+        ctx.strokeStyle = rgbaRgb(P.c1, lat === 0 ? 0.72 : 0.3); ctx.lineWidth = 1.2; ctx.stroke();
+      }
+      var sy = Math.sin(t * 2.1 * speed) * 0.85, sr = Math.sqrt(Math.max(0.05, 1 - sy * sy));
+      ctx.beginPath();
+      for (var s2 = 0; s2 <= 36; s2++) {
+        var a2 = (s2 / 36) * Math.PI * 2;
+        var p2 = proj3(Math.cos(a2) * sr, sy, Math.sin(a2) * sr, 0.28, ry3, cx, cy, R * 1.15);
+        if (s2 === 0) ctx.moveTo(p2[0], p2[1]); else ctx.lineTo(p2[0], p2[1]);
+      }
+      ctx.strokeStyle = rgbaRgb(P.c3, 0.95); ctx.lineWidth = 2.6; ctx.stroke();
+    } else if (styleId === 'ribbon') {
+      ctx.beginPath(); ctx.arc(cx, cy, R * 1.22, 0, Math.PI * 2);
+      ctx.strokeStyle = rgbaRgb(P.c1, 0.35); ctx.lineWidth = 1.6; ctx.stroke();
+      ctx.save(); ctx.beginPath(); ctx.arc(cx, cy, R * 1.2, 0, Math.PI * 2); ctx.clip();
+      for (var wv = 0; wv < 5; wv++) {
+        ctx.beginPath();
+        for (var x = -R * 1.2; x <= R * 1.2; x += 3) {
+          var env = Math.pow(Math.cos((x / (R * 1.2)) * (Math.PI / 2)), 1.4);
+          var y = Math.sin(x * (0.045 + wv * 0.012) + t * (3.6 + wv * 0.8) * speed + wv) * env * R * (0.2 + ampVal * 0.62);
+          if (x === -R * 1.2) ctx.moveTo(cx + x, cy + y); else ctx.lineTo(cx + x, cy + y);
+        }
+        ctx.strokeStyle = rgbaRgb(wv === 0 ? P.c3 : P.c2, 0.85 - wv * 0.13); ctx.lineWidth = wv === 0 ? 3 : 1.5; ctx.stroke();
+      }
+      ctx.restore();
+    } else {
+      // classic 升级为浅蓝流光球
+      ctx.save();
+      ctx.beginPath(); ctx.arc(cx, cy, R, 0, Math.PI * 2); ctx.clip();
+      var core = ctx.createRadialGradient(cx - R * 0.30, cy - R * 0.34, R * 0.06, cx, cy, R);
+      core.addColorStop(0, '#ffffff');
+      core.addColorStop(0.28, light ? '#7dd3fc' : '#bae6fd');
+      core.addColorStop(0.66, light ? '#0284c7' : '#06b6d4');
+      core.addColorStop(1, light ? '#0369a1' : '#0b141d');
+      ctx.fillStyle = core;
+      ctx.fillRect(cx - R, cy - R, R * 2, R * 2);
+      ctx.globalCompositeOperation = 'lighter';
+      var boost = 0.10 + ampVal * 0.16;
+      for (var b = 0; b < BLOBS.length; b++) {
+        var blob = BLOBS[b];
+        var spd = blob.speed * (phase === 'listening' ? 1.9 : phase === 'speaking' ? 1.5 : 1);
+        var a = blob.base + t * spd;
+        var bx = cx + Math.cos(a) * R * blob.orbit;
+        var by = cy + Math.sin(a * 1.27 + blob.base) * R * blob.orbit * 0.82;
+        var br = R * blob.size * (0.86 + ampVal * 0.26);
+        var bg = ctx.createRadialGradient(bx, by, 0, bx, by, br);
+        bg.addColorStop(0, 'rgba(' + blob.color + ',' + (boost + 0.10).toFixed(3) + ')');
+        bg.addColorStop(0.55, 'rgba(' + blob.color + ',' + (boost * 0.55).toFixed(3) + ')');
+        bg.addColorStop(1, 'rgba(' + blob.color + ',0)');
+        ctx.fillStyle = bg;
+        ctx.beginPath(); ctx.arc(bx, by, br, 0, Math.PI * 2); ctx.fill();
+      }
+      ctx.restore();
+    }
+  }
 
   function drawOrb(now) {
     if (!cw || !ch) return;
     var t = now / 1000;
-    var light = document.documentElement.dataset.theme === 'light';
-    var cx = cw / 2;
-    var cy = ch / 2;
-    var base = Math.min(cw, ch);
-
-    var mic = Math.max(0, Math.min(1, state.micLevel || 0));
-    var speak = Math.max(0, Math.min(1, state.speakPulse || 0));
+    var mic = clamp(state.micLevel || 0, 0, 1);
+    var speak = clamp(state.speakPulse || 0, 0, 1);
     var target = state.phase === 'listening' ? Math.min(1, 0.35 + mic * 1.7)
       : state.phase === 'speaking' ? Math.min(1, 0.5 + speak * 1.1)
-      : state.phase === 'thinking' || state.phase === 'loading' ? 0.34
+      : state.phase === 'thinking' || state.phase === 'loading' ? 0.36
       : 0.14;
-    state.amp = lerp(state.amp, target, 0.09);
+    state.amp = lerp(state.amp, target, 0.1);
     state.speakPulse = lerp(speak, 0.08, 0.06);
 
-    var breathe = 1 + Math.sin(t * 1.05) * 0.012 + state.amp * 0.025;
-    var R = base * 0.295 * breathe;
-    orbR = R;
+    orbR = Math.min(cw, ch) * 0.24;
+    renderOrbOn(ctx2d, cw, ch, currentOrbStyle, now, state.phase, state.amp);
 
-    ctx2d.clearRect(0, 0, cw, ch);
-
-    /* 外发光 */
-    var glow = ctx2d.createRadialGradient(cx, cy, R * 0.55, cx, cy, R * 2.15);
-    glow.addColorStop(0, 'rgba(255,255,255,' + (0.16 + state.amp * 0.20).toFixed(3) + ')');
-    glow.addColorStop(0.45, 'rgba(255,255,255,0.045)');
-    glow.addColorStop(1, 'rgba(255,255,255,0)');
-    ctx2d.fillStyle = glow;
-    ctx2d.beginPath();
-    ctx2d.arc(cx, cy, R * 2.15, 0, Math.PI * 2);
-    ctx2d.fill();
-
-    /* 球体 */
-    ctx2d.save();
-    ctx2d.beginPath();
-    ctx2d.arc(cx, cy, R, 0, Math.PI * 2);
-    ctx2d.clip();
-
-    var core = ctx2d.createRadialGradient(cx - R * 0.30, cy - R * 0.34, R * 0.06, cx, cy, R);
-    core.addColorStop(0, '#ffffff');
-    core.addColorStop(0.20, light ? '#f4f4f6' : '#ececef');
-    core.addColorStop(0.48, light ? '#c9c9cf' : '#c2c2c9');
-    core.addColorStop(0.78, light ? '#86868f' : '#74747d');
-    core.addColorStop(1, light ? '#313136' : '#18181d');
-    ctx2d.fillStyle = core;
-    ctx2d.fillRect(cx - R, cy - R, R * 2, R * 2);
-
-    ctx2d.globalCompositeOperation = 'lighter';
-    var boost = 0.10 + state.amp * 0.16;
-    for (var b = 0; b < BLOBS.length; b++) {
-      var blob = BLOBS[b];
-      var speed = blob.speed * (state.phase === 'listening' ? 1.9 : state.phase === 'speaking' ? 1.5 : 1);
-      var a = blob.base + t * speed;
-      var bx = cx + Math.cos(a) * R * blob.orbit;
-      var by = cy + Math.sin(a * 1.27 + blob.base) * R * blob.orbit * 0.82;
-      var br = R * blob.size * (0.86 + state.amp * 0.26);
-      var bg = ctx2d.createRadialGradient(bx, by, 0, bx, by, br);
-      bg.addColorStop(0, 'rgba(' + blob.color + ',' + (boost + 0.10).toFixed(3) + ')');
-      bg.addColorStop(0.55, 'rgba(' + blob.color + ',' + (boost * 0.55).toFixed(3) + ')');
-      bg.addColorStop(1, 'rgba(' + blob.color + ',0)');
-      ctx2d.fillStyle = bg;
-      ctx2d.beginPath();
-      ctx2d.arc(bx, by, br, 0, Math.PI * 2);
-      ctx2d.fill();
-    }
-    ctx2d.globalCompositeOperation = 'source-over';
-
-    /* 球体边缘暗角 */
-    var edge = ctx2d.createRadialGradient(cx, cy, R * 0.55, cx, cy, R);
-    edge.addColorStop(0, 'rgba(0,0,0,0)');
-    edge.addColorStop(0.82, light ? 'rgba(0,0,0,0.05)' : 'rgba(0,0,0,0.10)');
-    edge.addColorStop(1, light ? 'rgba(0,0,0,0.28)' : 'rgba(0,0,0,0.55)');
-    ctx2d.fillStyle = edge;
-    ctx2d.fillRect(cx - R, cy - R, R * 2, R * 2);
-    ctx2d.restore();
-
-    /* 高光 */
-    ctx2d.save();
-    ctx2d.beginPath();
-    ctx2d.arc(cx, cy, R, 0, Math.PI * 2);
-    ctx2d.clip();
-    var spec = ctx2d.createRadialGradient(cx - R * 0.34, cy - R * 0.42, 0, cx - R * 0.34, cy - R * 0.42, R * 0.92);
-    spec.addColorStop(0, 'rgba(255,255,255,0.46)');
-    spec.addColorStop(0.30, 'rgba(255,255,255,0.07)');
-    spec.addColorStop(1, 'rgba(255,255,255,0)');
-    ctx2d.fillStyle = spec;
-    ctx2d.fillRect(cx - R, cy - R, R * 2, R * 2);
-    ctx2d.restore();
-
-    /* 环形频谱：监听时用真实麦克风频谱，回复时用打字/朗读脉冲 */
-    var inner = R * 1.10;
-    var hotspot = (t * 1.7) % (Math.PI * 2);
-    var useMic = state.phase === 'listening' && state.micSpectrum.length && (Date.now() - state.lastMicAt < 700);
-    var micBins = state.micSpectrum;
-    var pulse = 0.35 + (state.speakPulse || 0) * 0.75;
-    for (var i = 0; i < BAR_COUNT; i++) {
-      var tgt;
-      if (state.phase === 'listening') {
-        if (useMic) {
-          var pos = (i / BAR_COUNT) * micBins.length;
-          var idx = Math.floor(pos) % micBins.length;
-          var nextIdx = (idx + 1) % micBins.length;
-          var frac = pos - Math.floor(pos);
-          var binVal = (micBins[idx] || 0) * (1 - frac) + (micBins[nextIdx] || 0) * frac;
-          tgt = 0.10 + binVal * 0.95;
-        } else {
-          tgt = 0.08 + mic * 0.85;
+    // 24 段实时语音 EQ 动效
+    if (eqBars.length) {
+      var useMic = state.phase === 'listening' && state.micSpectrum.length && (Date.now() - state.lastMicAt < 700);
+      for (var i = 0; i < eqBars.length; i++) {
+        var h = 4;
+        if (state.phase === 'listening') {
+          var v = useMic ? (state.micSpectrum[i % state.micSpectrum.length] || 0) : (0.25 + mic * 0.75) * Math.abs(Math.sin(t * 9 + i * 0.5));
+          h = 4 + clamp(v, 0, 1) * 18;
+        } else if (state.phase === 'speaking') {
+          var center = 1 - Math.abs(i - eqBars.length / 2) / (eqBars.length / 2);
+          h = 4 + Math.abs(Math.sin(t * 7.2 + i * 0.42)) * 18 * (0.4 + center * 0.7) * (0.45 + state.amp * 0.7);
+        } else if (state.phase === 'thinking' || state.phase === 'loading') {
+          h = 4 + Math.abs(Math.sin(t * 4 - i * 0.35)) * 7;
         }
-      } else if (state.phase === 'speaking') {
-        tgt = (0.14 + Math.abs(Math.sin(t * 5.4 + i * 0.52)) * 0.55 + Math.abs(Math.sin(t * 9.1 - i * 0.27)) * 0.27) * pulse;
-      } else if (state.phase === 'thinking') {
-        var ang = (i / BAR_COUNT) * Math.PI * 2;
-        var d = Math.abs(((ang - hotspot + Math.PI * 3) % (Math.PI * 2)) - Math.PI);
-        tgt = Math.exp(-d * d * 2.0) * 0.9 + 0.05;
-      } else {
-        tgt = 0.06 + Math.abs(Math.sin(t * 1.1 + i * 0.33)) * 0.05;
+        eqBars[i].style.height = h.toFixed(1) + 'px';
       }
-      levels[i] = lerp(levels[i], clamp(tgt, 0, 1), 0.22);
-
-      var level = levels[i];
-      var angle = (i / BAR_COUNT) * Math.PI * 2 - Math.PI / 2 + t * 0.045;
-      var len = 1.4 + level * state.amp * R * 0.52;
-      var x1 = cx + Math.cos(angle) * inner;
-      var y1 = cy + Math.sin(angle) * inner;
-      var x2 = cx + Math.cos(angle) * (inner + len);
-      var y2 = cy + Math.sin(angle) * (inner + len);
-      var alpha = 0.16 + level * 0.68;
-      ctx2d.strokeStyle = light
-        ? 'rgba(40,40,46,' + alpha.toFixed(3) + ')'
-        : 'rgba(238,238,243,' + alpha.toFixed(3) + ')';
-      ctx2d.lineWidth = 1.5;
-      ctx2d.lineCap = 'round';
-      ctx2d.beginPath();
-      ctx2d.moveTo(x1, y1);
-      ctx2d.lineTo(x2, y2);
-      ctx2d.stroke();
     }
 
-    /* 思考/加载：旋转弧光 */
-    if (state.phase === 'thinking' || state.phase === 'loading') {
-      var spin = t * 2.2;
-      ctx2d.save();
-      ctx2d.lineCap = 'round';
-      ctx2d.beginPath();
-      ctx2d.arc(cx, cy, R * 1.30, spin, spin + Math.PI * 0.62);
-      ctx2d.strokeStyle = light ? 'rgba(40,40,46,0.5)' : 'rgba(255,255,255,0.6)';
-      ctx2d.lineWidth = 2.4;
-      ctx2d.stroke();
-      ctx2d.beginPath();
-      ctx2d.arc(cx, cy, R * 1.39, spin + Math.PI, spin + Math.PI + Math.PI * 0.36);
-      ctx2d.strokeStyle = light ? 'rgba(40,40,46,0.22)' : 'rgba(255,255,255,0.26)';
-      ctx2d.lineWidth = 1.6;
-      ctx2d.stroke();
-      ctx2d.restore();
+    if (state.sheetOpen) {
+      $$('#orbStyleGrid canvas').forEach(function (mini) {
+        var btn = mini.closest('[data-orb-id]');
+        if (!btn) return;
+        var mctx = mini.getContext('2d');
+        if (!mctx) return;
+        mctx.setTransform(2, 0, 0, 2, 0, 0);
+        renderOrbOn(mctx, 84, 84, btn.dataset.orbId, now, state.phase, Math.max(0.32, state.amp));
+      });
     }
-
-    /* 内圈细环 */
-    ctx2d.beginPath();
-    ctx2d.arc(cx, cy, R * 1.03, 0, Math.PI * 2);
-    ctx2d.strokeStyle = light ? 'rgba(40,40,46,0.16)' : 'rgba(255,255,255,0.18)';
-    ctx2d.lineWidth = 1;
-    ctx2d.stroke();
   }
 
+  renderOrbStylePicker();
+
+  var lastOrbFrame = 0;
+  var orbFocused = document.hasFocus();
+  window.addEventListener('focus', function () { orbFocused = true; });
+  window.addEventListener('blur', function () { orbFocused = false; });
   function loop(now) {
-    drawOrb(now);
     requestAnimationFrame(loop);
+    if (document.hidden || !orbFocused) return;
+    // 30fps 足够表现小球；把 CPU 留给界面和语音。
+    if (now - lastOrbFrame < 33) return;
+    lastOrbFrame = now;
+    drawOrb(now);
   }
   requestAnimationFrame(loop);
 

@@ -651,43 +651,43 @@
   }
 
   const DAY = {
-    wall: '#e6e6e6', wallLine: '#d7d7d7', floor: '#aeaeae', floorAlt: '#a6a6a6', floorLine: '#979797',
-    rug: '#c7c7c7', rugLine: '#afafaf', chair: '#505050', chairLight: '#606060',
-    desk: '#7b7b7b', deskLight: '#919191', deskDark: '#575757', frame: '#4c4c4c', monitor: '#242a26',
-    whiteboard: '#e4e4e4', plant: '#6f6f6f', plantDark: '#575757', pot: '#707070',
-    mug: '#838383', lamp: '#3d3d3d', lampShade: '#989898', paper: '#ebebeb',
+    wall: '#eaf1f8', wallLine: '#dae4f0', floor: '#d3dde8', floorAlt: '#cbd7e4', floorLine: '#b8c7d8',
+    rug: '#c7d9ea', rugLine: '#a6c1da', chair: '#334155', chairLight: '#475569',
+    desk: '#b08968', deskLight: '#c8a382', deskDark: '#8b684c', frame: '#1e293b', monitor: '#0f172a',
+    whiteboard: '#f8fafc', plant: '#16a34a', plantDark: '#15803d', pot: '#9a5b32',
+    mug: '#0284c7', lamp: '#334155', lampShade: '#fbbf24', paper: '#ffffff',
   };
   const NIGHT = {
-    wall: '#4a4741', wallLine: '#423f3a', floor: '#343434', floorAlt: '#2f2f2f', floorLine: '#282828',
-    rug: '#3b3b3b', rugLine: '#303030', chair: '#2f2f2f', chairLight: '#3a3a3a',
-    desk: '#464646', deskLight: '#545454', deskDark: '#2e2e2e', frame: '#2c2c2c', monitor: '#141816',
-    whiteboard: '#595959', plant: '#4d4d4d', plantDark: '#3b3b3b', pot: '#4c4c4c',
-    mug: '#5c5c5c', lamp: '#232323', lampShade: '#535353', paper: '#858585',
+    wall: '#12202e', wallLine: '#17283a', floor: '#0b141d', floorAlt: '#091119', floorLine: '#060c12',
+    rug: '#152637', rugLine: '#1d344a', chair: '#1e293b', chairLight: '#334155',
+    desk: '#2c4660', deskLight: '#3a5b7c', deskDark: '#1b2e42', frame: '#0f172a', monitor: '#050a0f',
+    whiteboard: '#1e293b', plant: '#10b981', plantDark: '#059669', pot: '#78350f',
+    mug: '#38bdf8', lamp: '#1e293b', lampShade: '#f59e0b', paper: '#cbd5e1',
   };
-  const SCR = { blue: '#adadad', warm: '#adadad', green: '#b6b6b6', dim: '#707070' };
-  const SHIRTS = ['#787878', '#747474', '#787878', '#747474', '#787878', '#747474', '#6d6d6d'];
-  const SKINS = ['#c3c3c3', '#b0b0b0', '#cfcfcf', '#a2a2a2'];
-  const HAIRS = ['#2e2a26', '#303030', '#25262a', '#373737'];
+  const SCR = { blue: '#38bdf8', warm: '#fbbf24', green: '#10b981', dim: '#475569' };
+  const SHIRTS = ['#0284c7', '#10b981', '#6366f1', '#f59e0b', '#06b6d4', '#ec4899', '#3b82f6'];
+  const SKINS = ['#f1c7a6', '#e0ae89', '#f6d5b8', '#c68f68'];
+  const HAIRS = ['#1e1b18', '#332924', '#0f172a', '#4a3728'];
 
   function palette() {
     const level = lightLevel();
     const result = {};
     for (const key of Object.keys(DAY)) result[key] = mix(NIGHT[key], DAY[key], level);
     const dusk = Math.max(0, 1 - Math.abs(level - 0.45) / 0.5);
-    result.wall = mix(result.wall, '#939393', dusk * 0.16);
-    result.floor = mix(result.floor, '#737373', dusk * 0.12);
+    result.wall = mix(result.wall, '#7c5c6b', dusk * 0.16);
+    result.floor = mix(result.floor, '#4e4152', dusk * 0.12);
     return result;
   }
 
   function skyState() {
     const hours = minutes / 60;
     if (hours >= 7 && hours < 17) {
-      return { top: '#ababab', bottom: '#e6e6e6', city: '#7e7e7e', light: '#e7e7e7', stars: false };
+      return { top: '#60a5fa', bottom: '#dbeafe', city: '#64748b', light: '#fef08a', stars: false };
     }
     if (hours >= 17 && hours < 19) {
-      return { top: '#595959', bottom: '#adadad', city: '#363636', light: '#c7c7c7', stars: false };
+      return { top: '#4338ca', bottom: '#fb923c', city: '#334155', light: '#fde047', stars: false };
     }
-    return { top: '#191919', bottom: '#303030', city: '#131313', light: '#ededed', stars: true };
+    return { top: '#050b14', bottom: '#0f2036', city: '#0b1420', light: '#e0f2fe', stars: true };
   }
 
   /* ------------------------------------------------------------------ *
@@ -1047,41 +1047,41 @@
     const headY = 36 + bob;
 
     const glow = ctx.createRadialGradient(cx, 78, 0, cx, 78, 26);
-    glow.addColorStop(0, 'rgba(201, 201, 201, .16)');
-    glow.addColorStop(1, 'rgba(201, 201, 201, 0)');
+    glow.addColorStop(0, 'rgba(56, 189, 248, .22)');
+    glow.addColorStop(1, 'rgba(56, 189, 248, 0)');
     ctx.fillStyle = glow;
     ctx.fillRect(cx - 26, 52, 52, 52);
 
     const pulse = (t / 1400) % 1;
-    ctx.globalAlpha = (1 - pulse) * 0.28;
-    circle(cx, 26, 3 + pulse * 9, '#b9b9b9');
+    ctx.globalAlpha = (1 - pulse) * 0.34;
+    circle(cx, 26, 3 + pulse * 9, '#38bdf8');
     ctx.globalAlpha = 1;
 
-    px(cx - 9, headY - 8, 18, 4, '#d7ddd8');
-    px(cx - 11, headY - 4, 22, 13, '#c7d0ca');
-    px(cx - 9, headY + 9, 18, 3, '#a5a5a5');
-    px(cx - 7, headY - 2, 14, 9, '#111816');
-    px(cx - 4, headY + 1, 2, 2, '#d0d0d0');
-    px(cx + 3, headY + 1, 2, 2, '#d0d0d0');
-    px(cx - 2, headY + 5, 5, 1, '#737373');
-    px(cx - 14, headY + 1, 3, 8, '#a5a5a5');
-    px(cx + 11, headY + 1, 3, 8, '#a5a5a5');
+    px(cx - 9, headY - 8, 18, 4, '#e0f2fe');
+    px(cx - 11, headY - 4, 22, 13, '#bae6fd');
+    px(cx - 9, headY + 9, 18, 3, '#7dd3fc');
+    px(cx - 7, headY - 2, 14, 9, '#081018');
+    px(cx - 4, headY + 1, 2, 2, '#38bdf8');
+    px(cx + 3, headY + 1, 2, 2, '#38bdf8');
+    px(cx - 2, headY + 5, 5, 1, '#06b6d4');
+    px(cx - 14, headY + 1, 3, 8, '#38bdf8');
+    px(cx + 11, headY + 1, 3, 8, '#38bdf8');
 
-    px(cx - 1, headY - 15, 2, 8, '#a5a5a5');
-    px(cx - 3, headY - 18, 4, 4, '#c3c3c3');
-    px(cx - 2, headY - 17, 2, 1, '#e4e4e4');
+    px(cx - 1, headY - 15, 2, 8, '#7dd3fc');
+    px(cx - 3, headY - 18, 4, 4, '#38bdf8');
+    px(cx - 2, headY - 17, 2, 1, '#ffffff');
 
-    px(cx - 9, headY + 13, 18, 14, '#c7d0ca');
-    px(cx - 7, headY + 15, 14, 10, '#3e3e3e');
-    px(cx - 3, headY + 17, 7, 2, '#d0d0d0');
-    px(cx - 3, headY + 21, 4, 1, '#737373');
-    px(cx - 13, headY + 15, 3, 9, '#a5a5a5');
-    px(cx + 10, headY + 15, 3, 9, '#a5a5a5');
-    px(cx - 13, headY + 24, 3, 2, '#888888');
-    px(cx + 10, headY + 24, 3, 2, '#888888');
+    px(cx - 9, headY + 13, 18, 14, '#bae6fd');
+    px(cx - 7, headY + 15, 14, 10, '#0f172a');
+    px(cx - 3, headY + 17, 7, 2, '#38bdf8');
+    px(cx - 3, headY + 21, 4, 1, '#10b981');
+    px(cx - 13, headY + 15, 3, 9, '#7dd3fc');
+    px(cx + 10, headY + 15, 3, 9, '#7dd3fc');
+    px(cx - 13, headY + 24, 3, 2, '#0284c7');
+    px(cx + 10, headY + 24, 3, 2, '#0284c7');
 
-    ctx.globalAlpha = 0.55;
-    px(cx - 10, 76, 20, 1, '#c9c9c9');
+    ctx.globalAlpha = 0.65;
+    px(cx - 10, 76, 20, 1, '#38bdf8');
     ctx.globalAlpha = 1;
   }
 
