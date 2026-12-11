@@ -547,6 +547,59 @@ test('插话：正在生成时先停止旧回合，再发新问题', () => {
   service.stop();
 });
 
+test('客户端模式：语音直接走本地对话，服务器离线也能回复', async () => {
+  const sent = [];
+  let rpcCalls = 0;
+  const core = {
+    mode: 'client',
+    settings: { serverId: 'dev_remote' },
+    rpc: () => {
+      rpcCalls += 1;
+      return Promise.reject(new Error('fetch failed'));
+    },
+    state: { voice: () => ({ enabled: true, chatEnabled: true, autoSpeak: false }) },
+    chat: {
+      active: null,
+      send: async ({ text }) => {
+        sent.push(text);
+        return { runId: 'run-local' };
+      },
+    },
+    events: { on() {}, off() {} },
+    paths: { dataDir: tmpdir() },
+  };
+  const service = new VoiceService({ core, engine: fakeEngine() });
+  await service.send('你好');
+  assert.deepEqual(sent, ['你好']);
+  assert.equal(rpcCalls, 0);
+  service.stop();
+});
+
+test('语音发送：上一轮还没停稳时自动重试，不会静默丢掉', async () => {
+  const sent = [];
+  let calls = 0;
+  const core = {
+    state: { voice: () => ({ enabled: true, chatEnabled: true, autoSpeak: false }) },
+    chat: {
+      active: { runId: 'old' },
+      stop() { this.active = null; },
+      async send({ text }) {
+        calls += 1;
+        if (calls === 1) throw new Error('另一个回合正在执行，请先完成或停止');
+        sent.push(text);
+        return { runId: 'run-2' };
+      },
+    },
+    events: { on() {}, off() {} },
+    paths: { dataDir: tmpdir() },
+  };
+  const service = new VoiceService({ core, engine: fakeEngine() });
+  await service.send('你好');
+  assert.equal(calls, 2);
+  assert.deepEqual(sent, ['你好']);
+  service.stop();
+});
+
 test('回声保护：朗读时忽略与朗读内容相近的识别结果', () => {
   const sent = [];
   const service = new VoiceService({ core: fakeCore({ autoSpeak: false, continuous: true }, sent), engine: fakeEngine() });

@@ -447,7 +447,9 @@ function feed(samples) {
 }
 
 function startAudio() {
-  const device = resolveWindowsDevice();
+  // 测试/回归用：N0TS_STT_WAV 指定一个 WAV，就把它当麦克风回放一遍。
+  const replayWav = process.env.N0TS_STT_WAV || '';
+  const device = replayWav ? 'file' : resolveWindowsDevice();
   if (!device) {
     fail('没有找到可用的麦克风，请在 Windows 声音设置里选择默认输入设备');
     return;
@@ -455,7 +457,18 @@ function startAudio() {
 
   audio = spawn(
     ffmpeg,
-    [
+    replayWav
+      ? [
+        '-hide_banner',
+        '-loglevel', 'error',
+        '-nostdin',
+        '-i', replayWav,
+        '-ac', '1',
+        '-ar', String(sampleRate),
+        '-f', 's16le',
+        '-',
+      ]
+      : [
       '-hide_banner',
       '-loglevel', 'error',
       '-nostdin',

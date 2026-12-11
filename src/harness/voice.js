@@ -472,7 +472,8 @@ export class VoiceService {
   handleEvent(event) {
     const config = this.config();
     if (!config.enabled && !this.pttActive) return;
-    if (config.consoleOnly === true && !this.consoleActive) return;
+    // 中控台限定模式：窗口失焦时忽略背景声，但用户按键说话是明确意图，必须放行。
+    if (config.consoleOnly === true && !this.consoleActive && !this.pttActive) return;
     // 语音先只做识别展示，不自动送进对话；独立语音页里可以安全地看识别率。
     // 即使不送对话，听到唤醒词时也让状态变成「正在听」，方便确认唤醒是否命中。
     if (config.chatEnabled !== true) {
@@ -499,7 +500,7 @@ export class VoiceService {
     const config = this.config();
     const spoken = String(text || '').trim();
     if (!spoken) return;
-    if (config.consoleOnly === true && !this.consoleActive) return;
+    if (config.consoleOnly === true && !this.consoleActive && !this.pttActive) return;
     if (config.chatEnabled !== true) return;
     // 回声保护要在 directChat 之前：否则 AI 会把扬声器里自己的回复再发一遍。
     if (this.isEcho(spoken)) return;
@@ -564,28 +565,48 @@ export class VoiceService {
     this.armConversation(120_000);
     this.emitState();
 
-    // 客户端模式下必须走服务器 RPC，和网页里打字发送完全同一条链路；
-    // 直接调本地 core.chat.send 只会跑本地会话，看起来像「没回复」。
-    const useServer = this.core?.mode === 'client'
-      && this.core?.settings?.serverId
-      && typeof this.core?.rpc === 'function';
-    const payload = { sid: 'main', text: value, interrupt: true };
-    const request = useServer
-      ? this.core.rpc(this.core.settings.serverId, 'POST', '/api/chat/messages', payload)
-      : chat?.send?.({ text: value });
+    // 本地优先：语音和网页输入走同一条本地链路。
+    // 服务器只负责后台同步，不能当成交互入口——否则离线时说「你好」只会卡在重连上。
+    const payload = { text: value, interrupt: true };
+    const request = this.startLocalChat(chat, payload, 6);
 
-    Promise.resolve(request).then(() => {
-      // 服务端会通过 chat.event 推送 run.start / delta / message。
+    return Promise.resolve(request).then(() => {
+      // 本地回合结束后 chat.event 会推 run.start / delta / message，朗读由 onChatEvent 接。
     }).catch((err) => {
       this.lastError = `发送失败：${err?.message || err}`.slice(0, 300);
       this.phase = this.listening ? 'listening' : 'idle';
       this.emitState();
       try {
-        this.core?.logger?.error?.('语音发送失败', { error: this.lastError });
+        this.core?.logger?.error?.('语音发送失败', { error: this.lastError, text: value.slice(0, 120) });
       } catch {
         /* ignore */
       }
     });
+  }
+
+  /**
+   * 本地发送：上一轮还在收尾（abort 是异步的）时，chat.send 会报「执行中」。
+   * 这里短暂等待并重试，避免语音每次都撞在这个竞态上变成「不回复」。
+   */
+  startLocalChat(chat, payload, retries = 12) {
+    if (typeof chat?.send !== 'function') return Promise.reject(new Error('本地对话不可用'));
+    const attempt = (left) => {
+      let request;
+      try {
+        // 同步调用：和打字发送一样立刻进入 chat.send（用户消息马上落库）。
+        request = chat.send(payload);
+      } catch (err) {
+        request = Promise.reject(err);
+      }
+      return Promise.resolve(request).catch((err) => {
+        if (left <= 0) throw err;
+        const busy = /执行中|停止|conflict|busy/i.test(String(err?.message || err));
+        if (!busy) throw err;
+        try { chat.stop(); } catch { /* ignore */ }
+        return new Promise((resolve) => setTimeout(resolve, 250)).then(() => attempt(left - 1));
+      });
+    };
+    return attempt(retries);
   }
 
   onChatEvent(event) {
@@ -594,13 +615,21 @@ export class VoiceService {
     if (config.consoleOnly === true && !this.consoleOpen) return;
     // 语音与对话解耦：只有显式打开「送入对话」时才自动朗读回复。
     if (config.chatEnabled !== true) return;
-    if (!config.enabled || config.autoSpeak === false) return;
-    if (event.type === 'message' && event.message?.role === 'assistant' && event.message.kind === 'text') {
-      const text = String(event.message.text || '').trim();
-      if (!text || text === '已停止。') return;
-      if (config.ttsProvider === 'edge') this.speakClient(text);
-      else this.speak(text);
+    if (!config.enabled) return;
+    if (event.type !== 'message' || event.message?.role !== 'assistant' || event.message.kind !== 'text') return;
+    const text = String(event.message.text || '').trim();
+    if (text === '已停止。') return;
+    if (config.autoSpeak === false) {
+      // 关闭自动朗读时也要把「思考中」收回来，否则界面会一直停在 thinking。
+      if (this.phase === 'thinking') {
+        this.phase = this.listening ? 'listening' : 'idle';
+        this.emitState();
+      }
+      return;
     }
+    if (!text) return;
+    if (config.ttsProvider === 'edge') this.speakClient(text);
+    else this.speak(text);
   }
 
   speakClient(text) {
