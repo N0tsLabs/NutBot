@@ -213,14 +213,22 @@ function ensureNotificationShortcut() {
   }
 }
 
+/** 开机自启只对打包版生效，并显式固定成当前 exe，避免把 electron.exe 写进注册表。 */
+function applyAutoLaunch(enabled) {
+  if (!app.isPackaged) return app.getLoginItemSettings().openAtLogin;
+  app.setLoginItemSettings({ openAtLogin: Boolean(enabled), path: process.execPath });
+  return app.getLoginItemSettings().openAtLogin;
+}
+
 async function bootstrap() {
   ensureNotificationShortcut();
-  // 首次安装默认开启开机自启；用户手动关掉后不再强行打开。
+  // 开发模式（electron .）绝不能写注册表：否则开机启动的是没有 N0TS_HOME 的 electron.exe，
+  // 数据目录变成仓库根目录，看起来就是「模型全空」。
   try {
     mkdirSync(join(APP_HOME, 'electron'), { recursive: true });
     const marker = join(APP_HOME, 'electron', 'auto-launch.initialized');
-    if (!existsSync(marker)) {
-      app.setLoginItemSettings({ openAtLogin: true });
+    if (app.isPackaged && !existsSync(marker)) {
+      applyAutoLaunch(true);
       writeFileSync(marker, '1');
     }
   } catch {
@@ -985,7 +993,7 @@ function buildTrayMenu() {
       type: 'checkbox',
       checked: app.getLoginItemSettings().openAtLogin,
       click: (item) => {
-        app.setLoginItemSettings({ openAtLogin: item.checked });
+        applyAutoLaunch(item.checked);
       },
     },
     { type: 'separator' },
@@ -1357,7 +1365,7 @@ function applyConsoleSettings(patch = {}) {
   if (patch.alwaysOnTop !== undefined) settings.alwaysOnTop = Boolean(patch.alwaysOnTop);
   if (patch.openOnStart !== undefined) settings.openOnStart = Boolean(patch.openOnStart);
   if (patch.autostart !== undefined) {
-    try { app.setLoginItemSettings({ openAtLogin: Boolean(patch.autostart) }); } catch { /* ignore */ }
+    try { applyAutoLaunch(Boolean(patch.autostart)); } catch { /* ignore */ }
   }
   saveConsoleSettings();
 
@@ -1423,8 +1431,7 @@ function wireIpc() {
     return result.canceled ? '' : result.filePaths[0] || '';
   });
   ipcMain.handle('n0ts:set-auto-launch', (_event, enabled) => {
-    app.setLoginItemSettings({ openAtLogin: Boolean(enabled) });
-    return app.getLoginItemSettings().openAtLogin;
+    return applyAutoLaunch(Boolean(enabled));
   });
   ipcMain.handle('n0ts:get-auto-launch', () => app.getLoginItemSettings().openAtLogin);
   ipcMain.handle('n0ts:notify', (_event, payload) => showNotification(payload || {}));
