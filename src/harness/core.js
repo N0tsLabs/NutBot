@@ -675,7 +675,8 @@ export class HarnessCore {  /**
       blobs: this.blobs,
       nonces: this.nonces,
       linkServer: this.linkServer,
-      localFetch: (path, method, body) => this.localFetch(path, method, body),
+      audit: this.audit,
+      localFetch: (path, method, body, options) => this.localFetch(path, method, body, options),
       onRekeyApplied: (applied) => {
         saveLocalSettings(this.settings, { home: this.home });
         this.refreshSecretKeys();
@@ -709,7 +710,7 @@ export class HarnessCore {  /**
         state: this.state,
         linksFile: this.paths.links,
         logger: this.logger.child('link'),
-        localFetch: (path, method, body) => this.localFetch(path, method, body),
+        localFetch: (path, method, body, options) => this.localFetch(path, method, body, options),
         // 设备重新上线：把为它排队的离线任务下发出去，并刷新远程 MCP 工具缓存。
         onDeviceOnline: (deviceId) => {
           this.invalidateMcpCache();
@@ -724,7 +725,7 @@ export class HarnessCore {  /**
     if (mode === 'client') {
       this.serverLink = new ServerLink({        settings,
         logger: this.logger.child('link'),
-        localFetch: (path, method, body) => this.localFetch(path, method, body),
+        localFetch: (path, method, body, options) => this.localFetch(path, method, body, options),
         onStatus: (connected, error) => this.events.emit('server.status', { connected, error }),
         // 服务器是大脑：它产生的对话事件原样转发给本机 UI。
         onChatEvent: (payload) => this.events.emit('chat.event', payload),
@@ -838,7 +839,9 @@ export class HarnessCore {  /**
   }
 
   /** 调用自己的 HTTP API（服务器/客户端中继用）。 */
-  async localFetch(path, method = 'GET', body) {
+  async localFetch(path, method = 'GET', body, options = {}) {
+    // actor 只由内核设置（远端设备 ID），用来把审计记在发起方名下。
+    const actor = String(options?.actor || '').trim();
     const response = await fetch(`http://127.0.0.1:${this.port}${path}`, {
       method,
       headers: {
@@ -846,6 +849,7 @@ export class HarnessCore {  /**
         // 内部转发（服务器 → 某台设备）必须在这台设备本地执行，
         // 不能又被 client 代理回服务器，否则设备级 RPC 会绕圈。
         'x-n0ts-local': '1',
+        ...(actor ? { 'x-n0ts-actor': actor } : {}),
         ...(body ? { 'content-type': 'application/json' } : {}),
       },
       body: body ? JSON.stringify(body) : undefined,
@@ -1077,7 +1081,8 @@ export class HarnessCore {  /**
       // 加密时连 method/path 都不交给中继：它只拿到一个信封。
       const result = sealed
         ? await this.linkServer.rpc(target, 'POST', '/peer/rpc', undefined, { enc: sealed, from: this.deviceId })
-        : await this.linkServer.rpc(target, method, path, body);
+        // 明文中继也带 from：目标设备把审计记在发起方名下，而不是冒充本机。
+        : await this.linkServer.rpc(target, method, path, body, { from: this.deviceId });
       return sealed ? this.openRpcResponse(target, result) : result;
     }
     if (this.mode === 'client') {

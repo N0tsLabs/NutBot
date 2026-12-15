@@ -11,6 +11,13 @@
 import { N0tsError } from '../core/errors.js';
 import { sleep } from '../core/ids.js';
 import { assertAndroidTransport } from '../core/transport.js';
+import { checkPeerRpc } from './peer-rpc-policy.js';
+
+/** 中继调用记在发起方名下；没有 from（服务器本机发起）就记成 peer。 */
+function actorOf(from) {
+  const value = String(from || '').trim().slice(0, 64);
+  return value ? `peer:${value}` : 'peer';
+}
 
 export class ServerLink {
   /**
@@ -158,7 +165,16 @@ export class ServerLink {
 
     let payload;
     try {
-      const result = await this.localFetch(message.path, message.method || 'GET', message.body);
+      // 服务器转发进来的调用也要过白名单：配对设备不是本机用户。
+      const method = String(message.method || 'GET').toUpperCase();
+      const allowed = checkPeerRpc(method, message.path);
+      if (!allowed.ok) {
+        this.logger?.warn?.('跨设备调用被拒绝', { from: message.from || '', method, path: String(message.path || '').slice(0, 200) });
+        throw new N0tsError(allowed.message, { code: allowed.code, status: 403 });
+      }
+      const result = await this.localFetch(message.path, method, message.body, {
+        actor: actorOf(message.from),
+      });
       payload = { id: message.id, ok: true, status: 200, body: result };
     } catch (err) {
       payload = {
@@ -198,7 +214,15 @@ export class ServerLink {
 
     let result;
     try {
-      const body = await this.localFetch(request.path, request.method || 'GET', request.body);
+      // 解密后才知道真实路径：白名单必须在这一层再校验一次，
+      // 服务器看不到明文，也负不了这个责。
+      const method = String(request?.method || 'GET').toUpperCase();
+      const allowed = checkPeerRpc(method, request?.path);
+      if (!allowed.ok) {
+        this.logger?.warn?.('跨设备调用被拒绝', { from, method, path: String(request?.path || '').slice(0, 200) });
+        throw new N0tsError(allowed.message, { code: allowed.code, status: 403 });
+      }
+      const body = await this.localFetch(request.path, method, request.body, { actor: actorOf(from) });
       result = { ok: true, status: 200, body };
     } catch (err) {
       result = {

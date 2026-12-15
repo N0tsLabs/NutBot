@@ -1,0 +1,39 @@
+/* 方案 05 · 声纹 —— 一条竖线声纹带；默认强调色暖橙 */
+
+:root {
+  --bg: #0c0b0a;
+  --surface: #151413;
+  --surface-2: #1b1a18;
+  --fg: #f0eeea;
+  --dim: #a09c95;
+  --faint: #6b675f;
+  --line: rgba(255, 255, 255, .07);
+  --line-2: rgba(255, 255, 255, .15);
+}
+html[data-theme="light"] {
+  --bg: #faf8f5;
+  --surface: #ffffff;
+  --surface-2: #f3f0eb;
+  --fg: #171614;
+  --dim: #625e57;
+  --faint: #9a958c;
+  --line: rgba(0, 0, 0, .07);
+  --line-2: rgba(0, 0, 0, .15);
+}
+html:not([data-accent]) { --accent: #f0a868; --accent-ink: #1c1006; --accent-soft: rgba(240, 168, 104, .12); }
+html[data-theme="light"]:not([data-accent]) { --accent: #b96a1e; --accent-ink: #ffffff; --accent-soft: rgba(185, 106, 30, .10); }
+
+.wv-strip { display: block; width: 100%; max-width: 760px; height: 34px; margin: 0 auto var(--s-2); }
+body.chat .orn-bg { display: none; }
+body.chat .empty .orn-hero { display: none; }
+
+.wv-canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
+.wv-time {
+  position: fixed; left: 50%; top: 22vh; transform: translateX(-50%); z-index: 1;
+  font-size: calc(var(--u) * 5); font-weight: 300; letter-spacing: -.02em; line-height: 1; color: var(--fg);
+}
+.wv-state {
+  position: fixed; left: 50%; top: calc(22vh + var(--u) * 6.2); transform: translateX(-50%); z-index: 1;
+  font-size: calc(var(--u) * 1.4); color: var(--dim);
+}
+.orn-deck.ask .wv-state { color: var(--accent); }

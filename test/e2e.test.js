@@ -5,7 +5,7 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { startHarness } from '../src/harness/server.js';
@@ -115,15 +115,17 @@ test('服务器中继只看到密文，目标设备照常执行并加密回传',
     return originalRpc(target, method, path, body, options);
   };
 
-  const result = await alice.core.rpc(bobId, 'POST', '/api/memory', {
-    key: 'fact/e2e_marker',
-    value: { text: 'TOP-SECRET-123', slot: 'e2e.marker' },
+  // 跨设备只放行白名单接口：用 device.exec 让 B 真正写一个文件。
+  const secretFile = join(homes.bob, 'secret.txt');
+  const result = await alice.core.rpc(bobId, 'POST', '/api/device/exec', {
+    tool: 'write_file',
+    args: { path: secretFile, content: 'TOP-SECRET-123' },
+    approved: true,
   });
   assert.equal(result.ok, true);
 
   // B 真的执行了（明文只在两端出现）
-  const stored = bob.core.memory.get('fact/e2e_marker');
-  assert.equal(stored?.value?.text, 'TOP-SECRET-123');
+  assert.equal(readFileSync(secretFile, 'utf8'), 'TOP-SECRET-123');
 
   // 服务器这一层只看到密文
   assert.equal(relayed.length, 1);
@@ -133,7 +135,7 @@ test('服务器中继只看到密文，目标设备照常执行并加密回传',
   assert.equal(hit.path, '/peer/rpc', '加密时中继只能看到一个固定占位路径');
   assert.equal(isEnvelope(hit.options?.enc), true);
   assert.equal(JSON.stringify(hit.options.enc).includes('TOP-SECRET-123'), false);
-  assert.equal(JSON.stringify(hit.options.enc).includes('/api/memory'), false);
+  assert.equal(JSON.stringify(hit.options.enc).includes('/api/device/exec'), false);
 
   // 失败也走密文：目标返回 404，发起方拿到解密后的错误
   await assert.rejects(

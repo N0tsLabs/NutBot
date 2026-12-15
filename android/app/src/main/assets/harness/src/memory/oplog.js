@@ -9,7 +9,7 @@
  * 每条记录带 `prev` / `hash` 组成哈希链，任何一行被悄悄改动都会在启动校验时暴露。
  * 日志过长时把「物化状态」写成快照并截断日志；晚加入的设备先拿快照再追增量。
  */
-import { chmodSync, closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, renameSync, writeFileSync } from 'node:fs';
+import { chmodSync, closeSync, existsSync, fstatSync, fsyncSync, ftruncateSync, mkdirSync, openSync, readFileSync, readSync, renameSync, writeFileSync, writeSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { sha256 } from '../core/ids.js';
 import { N0tsError } from '../core/errors.js';
@@ -97,25 +97,43 @@ export class OpLog {
       return this;
     }
 
-    const raw = readFileSync(this.file, 'utf8');
+    // 按字节扫描：中文记忆值让「字符数」和「字节偏移」不相等，截断必须用字节偏移。
+    // 遇到损坏行时不能只是 break —— 那样半行会永远留在文件里，下一次追加会粘在
+    // 它后面，重启后整行都读不出来（写入静默丢失）。这里记下损坏尾巴，恢复完
+    // 内存索引后真正截断。
+    const raw = readFileSync(this.file);
     let expectedPrev = null;
-    for (const line of raw.split('\n')) {
-      if (!line.trim()) continue;
+    let offset = 0;
+    let corrupt = null;
+    while (offset < raw.length) {
+      const newline = raw.indexOf(0x0a, offset);
+      const end = newline === -1 ? raw.length : newline;
+      const next = newline === -1 ? raw.length : newline + 1;
+      const line = raw.subarray(offset, end).toString('utf8');
+      if (!line.trim()) {
+        offset = next;
+        continue;
+      }
       let op;
       try {
         op = this.decode(JSON.parse(line));
       } catch (err) {
         if (err.code === 'vault_key_missing') throw err;
-        // 断电可能留下半行，丢弃并提示，不阻塞启动。
-        this.logger?.warn?.('记忆日志末行损坏，已截断', { file: this.file });
+        corrupt = { offset, tail: raw.subarray(offset) };
         break;
       }
-      if (!Number.isInteger(op.seq)) continue;
+      if (!Number.isInteger(op.seq)) {
+        offset = next;
+        continue;
+      }
       expectedPrev = this.verify(op, expectedPrev);
+      offset = next;
       if (op.seq <= this.baseSeq) continue;
       this.ops.push(op);
       this.sequence = Math.max(this.sequence, op.seq);
     }
+    if (corrupt) this.truncateCorruptTail(corrupt.offset, corrupt.tail);
+    else if (raw.length && raw[raw.length - 1] !== 0x0a) this.ensureTrailingNewline();
     try {
       if (existsSync(this.file)) chmodSync(this.file, 0o600);
       if (existsSync(this.snapshotFile)) chmodSync(this.snapshotFile, 0o600);
@@ -144,6 +162,54 @@ export class OpLog {
   }
 
   /**
+   * 把损坏的尾部另存为 `.corrupt-*` 备份，然后真正截断到最后一个完整行。
+   * 备份失败就不截断：宁可留着坏行等人工处理，也不能悄悄丢数据。
+   */
+  truncateCorruptTail(offset, tail) {
+    const backup = `${this.file}.corrupt-${Date.now()}`;
+    try {
+      writeFileSync(backup, tail, { mode: 0o600 });
+    } catch (err) {
+      this.logger?.warn?.('记忆日志末行损坏，但备份失败，暂不截断', {
+        file: this.file,
+        backup,
+        error: err.message,
+      });
+      return;
+    }
+    const fd = openSync(this.file, 'r+');
+    try {
+      ftruncateSync(fd, offset);
+      fsyncSync(fd);
+    } finally {
+      closeSync(fd);
+    }
+    this.logger?.warn?.('记忆日志末行损坏，已截断', { file: this.file, backup, bytes: tail.length });
+  }
+
+  /** 最后一行完整但缺换行符时补一个，否则下一次追加会和它粘成一行。 */
+  ensureTrailingNewline() {
+    const fd = openSync(this.file, 'a');
+    try {
+      writeSync(fd, '\n');
+      fsyncSync(fd);
+    } finally {
+      closeSync(fd);
+    }
+  }
+
+  /** 追加一行并 fsync：append() 返回成功之后，断电动摇不了这一行。 */
+  appendLine(text) {
+    const fd = openSync(this.file, 'a', 0o600);
+    try {
+      writeSync(fd, text);
+      fsyncSync(fd);
+    } finally {
+      closeSync(fd);
+    }
+  }
+
+  /**
    * 追加一条本地产生的操作。
    * @param {{ id: string, hlc: string, deviceId: string, kind: string, key: string, value?: any, tags?: string[] }} input
    */
@@ -167,7 +233,7 @@ export class OpLog {
     // 记忆日志里有模型 Key、设备名册和对话内容：默认用共享密钥加密；
     // 没有密钥的旧数据/测试实例仍按明文追加，启动时会被迁移。
     const record = this.keys.length ? this.encode(op) : op;
-    writeFileSync(this.file, `${JSON.stringify(record)}\n`, { encoding: 'utf8', flag: 'a', mode: 0o600 });
+    this.appendLine(`${JSON.stringify(record)}\n`);
     return op;
   }
 
@@ -199,12 +265,19 @@ export class OpLog {
     if (this.ops.length < forceAbove) return false;
     this.ensureDirs();
     const entries = exportEntries();
-    // 先写临时文件再改名：进程在压缩过程中被杀掉时，至少不会留下半个快照。
+    // 快照和日志都走「临时文件 + fsync + rename」：任何一步被杀掉，
+    // 磁盘上要么是旧文件、要么是完整的新文件，绝不会出现空日志/半截快照。
     const payload = { version: this.keys.length ? 2 : 1, seq: this.sequence, entries };
     const temp = `${this.snapshotFile}.tmp-${process.pid}`;
+    const tempLog = `${this.file}.tmp-${process.pid}`;
     writeFileSync(temp, JSON.stringify(this.encode(payload)), { encoding: 'utf8', mode: 0o600 });
+    fsyncPath(temp);
     renameSync(temp, this.snapshotFile);
-    writeFileSync(this.file, '', { encoding: 'utf8', mode: 0o600 });
+    // 日志替换必须用 rename：直接 writeFileSync(file, '') 在写到一半断电时
+    // 会留下一个被清空的日志，而快照里的 seq 已经前进 —— 数据永久丢失。
+    writeFileSync(tempLog, '', { mode: 0o600 });
+    fsyncPath(tempLog);
+    renameSync(tempLog, this.file);
     this.baseSeq = this.sequence;
     this.ops = [];
     this.snapshotEntries = entries;
@@ -221,6 +294,15 @@ export class OpLog {
       chainOk: this.chainOk,
       fileBytes: existsSync(this.file) ? fileBytes(this.file) : 0,
     };
+  }
+}
+
+function fsyncPath(file) {
+  const fd = openSync(file, 'r+');
+  try {
+    fsyncSync(fd);
+  } finally {
+    closeSync(fd);
   }
 }
 

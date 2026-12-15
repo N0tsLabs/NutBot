@@ -7,15 +7,16 @@
  * 这样即使把端口暴露在局域网，能做什么也由签名边界决定。
  */
 import { createLogger } from '../core/logger.js';
-import { N0tsError, badRequest, notFound } from '../core/errors.js';
+import { N0tsError, badRequest, forbidden, notFound } from '../core/errors.js';
 import { VERSION, currentEpoch, keyForEpoch } from '../core/config.js';
 import { verifySignature } from './pairing.js';
 import { sendJson } from './http.js';
+import { checkPeerRpc } from './peer-rpc-policy.js';
 import { REKEY_PATH, applyPushedPackage } from './rekey.js';
 
 export class PeerServer {
   /**
-   * @param {{ settings: any, state: any, memory: any, tasks: any, blobs?: any, nonces: any, logger?: any, linkServer?: any, localFetch?: Function, onRekeyApplied?: (applied: any) => void }} options
+   * @param {{ settings: any, state: any, memory: any, tasks: any, blobs?: any, nonces: any, logger?: any, linkServer?: any, localFetch?: Function, audit?: any, onRekeyApplied?: (applied: any) => void }} options
    */
   constructor(options) {
     this.settings = options.settings;
@@ -26,6 +27,7 @@ export class PeerServer {
     this.nonces = options.nonces;
     this.linkServer = options.linkServer || null;
     this.localFetch = options.localFetch || null;
+    this.audit = options.audit || null;
     this.onRekeyApplied = options.onRekeyApplied || null;
     this.logger = options.logger || createLogger('peer');
   }
@@ -195,11 +197,13 @@ export class PeerServer {
 
     if (path === '/peer/rpc' && req.method === 'POST') {
       const body = parseJson(rawBody);
+      const method = String(body?.method || 'GET').toUpperCase();
       // 服务器模式：支持 target 路由；局域网直连：只在本机执行。
       if (this.linkServer) {
         if (!body?.target) throw badRequest('缺少 target');
         if (body.enc) {
           // 端到端加密：服务器只转发密文，既不解密也不判断内容。
+          // 内容白名单由目标设备解密后再校验（见 link-client.handleEncryptedRpc）。
           const result = await this.linkServer.rpc(body.target, 'POST', '/peer/rpc', undefined, {
             enc: body.enc,
             from: body.from,
@@ -208,13 +212,16 @@ export class PeerServer {
           return true;
         }
         if (!body.path) throw badRequest('缺少 path');
-        const result = await this.linkServer.rpc(body.target, body.method || 'GET', body.path, body.body);
+        this.assertRpcAllowed(method, body.path, deviceId);
+        const result = await this.linkServer.rpc(body.target, method, body.path, body.body, { from: deviceId });
         sendJson(res, 200, result);
         return true;
       }
       if (!body?.path) throw badRequest('缺少 path');
+      this.assertRpcAllowed(method, body.path, deviceId);
       if (!this.localFetch) throw notFound('当前设备不支持中继');
-      const result = await this.localFetch(body.path, body.method || 'GET', body.body);
+      // 让本机 API 的审计知道这是远端设备发起的，别记成 actor: local。
+      const result = await this.localFetch(body.path, method, body.body, { actor: `peer:${deviceId}` });
       sendJson(res, 200, result);
       return true;
     }
@@ -277,6 +284,27 @@ export class PeerServer {
 
     sendJson(res, 404, { ok: false, error: { code: 'peer_not_found', message: `未知对端接口 ${req.method} ${path}` } });
     return true;
+  }
+
+  /**
+   * 中继白名单：配对设备不是本机用户，只能调用跨设备明确需要的接口。
+   * @param {string} method
+   * @param {string} path
+   * @param {string} from 发起方设备 ID（审计用）
+   */
+  assertRpcAllowed(method, path, from) {
+    const allowed = checkPeerRpc(method, path);
+    if (allowed.ok) return;
+    this.logger?.warn?.('跨设备调用被拒绝', { from, method, path: String(path).slice(0, 200), code: allowed.code });
+    // 越权尝试必须留痕：否则「谁试过调管理接口」在审计里完全看不见。
+    this.audit?.append?.({
+      actor: `peer:${from}`,
+      action: 'peer.rpc.denied',
+      target: String(path).slice(0, 200),
+      ok: false,
+      detail: { method, code: allowed.code, message: allowed.message },
+    });
+    throw forbidden(allowed.message, allowed.code);
   }
 
   refreshEndpoint(deviceId, req) {

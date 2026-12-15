@@ -1,0 +1,56 @@
+/* 方案 08 · 蓝图 —— 坐标网格、十字准星、尺寸标注、角标；默认强调色冰青 */
+
+:root {
+  --bg: #080b0e;
+  --surface: #10151a;
+  --surface-2: #161c22;
+  --fg: #e9f0f5;
+  --dim: #93a1ab;
+  --faint: #5b6a75;
+  --line: rgba(255, 255, 255, .07);
+  --line-2: rgba(255, 255, 255, .15);
+}
+html[data-theme="light"] {
+  --bg: #f5f8fa;
+  --surface: #ffffff;
+  --surface-2: #ecf1f4;
+  --fg: #11171c;
+  --dim: #55616a;
+  --faint: #93a0a9;
+  --line: rgba(0, 0, 0, .07);
+  --line-2: rgba(0, 0, 0, .15);
+}
+html:not([data-accent]) { --accent: #6fd3ff; --accent-ink: #04131c; --accent-soft: rgba(111, 211, 255, .12); }
+html[data-theme="light"]:not([data-accent]) { --accent: #0a84c4; --accent-ink: #ffffff; --accent-soft: rgba(10, 132, 196, .10); }
+
+.bp-bg { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+body.chat .empty .orn-hero { display: none; }
+
+/* 消息：四角角标，像图纸上的标注框 */
+body.chat .msg { position: relative; padding: var(--s-3) var(--s-4); }
+body.chat .msg::before, body.chat .msg::after {
+  content: ""; position: absolute; width: 9px; height: 9px; border: 1px solid var(--line-2);
+}
+body.chat .msg::before { left: 0; top: 0; border-right: 0; border-bottom: 0; }
+body.chat .msg::after { right: 0; bottom: 0; border-left: 0; border-top: 0; }
+body.chat .msg.user .msg-body { background: none; border: 0; padding: 0; max-width: none; text-align: right; }
+
+/* 工具行：一条带端点的尺寸线 */
+body.chat .tool { border-top: 0; position: relative; padding-left: 18px; }
+body.chat .tool::before { content: ""; position: absolute; left: 0; top: 50%; width: 12px; height: 1px; background: var(--faint); }
+body.chat .tool::after { content: ""; position: absolute; left: 0; top: calc(50% - 3px); width: 1px; height: 7px; background: var(--faint); }
+
+.bp-canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
+.bp-box {
+  position: fixed; left: 8vw; top: 13vh; z-index: 1;
+  padding: calc(var(--u) * .7) calc(var(--u) * 1.1);
+  border: 1px solid var(--line-2);
+}
+.bp-box::before, .bp-box::after {
+  content: ""; position: absolute; width: 10px; height: 10px; border: 1px solid var(--dim);
+}
+.bp-box::before { left: -1px; top: -1px; border-right: 0; border-bottom: 0; }
+.bp-box::after { right: -1px; bottom: -1px; border-left: 0; border-top: 0; }
+.bp-time { font-size: calc(var(--u) * 3.4); font-weight: 300; letter-spacing: -.01em; line-height: 1.1; }
+.bp-state { font-size: calc(var(--u) * 1.05); color: var(--dim); margin-top: .3em; }
+.orn-deck.ask .bp-state { color: var(--accent); }

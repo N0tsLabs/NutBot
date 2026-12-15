@@ -8,7 +8,7 @@ import { N0tsError } from '../core/errors.js';
 import { createHash } from 'node:crypto';
 import { peerRequest } from './pairing.js';
 import { editGoal, readGoal, setGoalStatus } from './goal.js';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { execFile } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { promisify } from 'node:util';
@@ -17,10 +17,12 @@ const execFileAsync = promisify(execFile);
 import { randomId } from '../core/ids.js';
 import { currentEpoch } from '../core/config.js';
 import { detectObstacle, isAppAllowed } from './phone-policy.js';
-import { isAbsolute, join, relative, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { compilePolicy, evaluatePolicy } from '../core/policy.js';
 import { MAX_ACTIVE_TASKS, MAX_CHILDREN_PER_AGENT, MAX_SUBAGENT_DEPTH, readSession } from './sessions.js';
 import { buildManualMemories } from '../memory/remember.js';
 import { TEAM_PRESETS } from './team.js';
+import { workerLabel } from './workers/registry.js';
 
 /**
  * 把一张本地图片发到聊天里：存成 blob，再追加一条带 images 的 assistant 消息。
@@ -134,6 +136,27 @@ function insideRoot(root, target) {
   return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
 }
 
+/**
+ * 解析路径的「真实落点」：存在就 realpath，不存在就逐级往上找到存在的父目录，
+ * 再把缺失的部分接回去。这样工作区里的符号链接 / junction 指向外部时，
+ * 不会被当成「工作区内的文件」而跳过审批。
+ */
+function realTarget(target) {
+  let full = resolve(String(target || ''));
+  const missing = [];
+  for (let depth = 0; depth < 40; depth += 1) {
+    try {
+      return join(realpathSync(full), ...missing);
+    } catch {
+      const parent = dirname(full);
+      if (parent === full) return full;
+      missing.unshift(basename(full));
+      full = parent;
+    }
+  }
+  return full;
+}
+
 export function createAssistantTools({ core, sessionId = 'main', workspace = '' }) {
   const deviceParam = {
     type: 'string',
@@ -141,6 +164,12 @@ export function createAssistantTools({ core, sessionId = 'main', workspace = '' 
   };
   const inTask = sessionId !== 'main';
   const boundDevice = inTask ? String(core.sessions?.get?.(sessionId)?.device || '') : '';
+  const availableWorkers = core.workers?.list?.().filter((worker) => worker.available) || [];
+  const externalWorkers = availableWorkers.filter((worker) => worker.id !== 'builtin');
+  const workerIds = externalWorkers.map((worker) => worker.id);
+  const workerHint = externalWorkers.length
+    ? `可用执行引擎：${externalWorkers.map((worker) => `${worker.id}（${worker.name}）`).join('、')}。`
+    : '当前没有检测到外部执行引擎，直接使用内置执行器。';
 
   const isLocalDevice = (name) => {
     const query = String(name || 'auto').trim();
@@ -152,15 +181,38 @@ export function createAssistantTools({ core, sessionId = 'main', workspace = '' 
       || query === core.deviceId
       || (deviceName && query === deviceName);
   };
+  const workspaceRoot = workspace
+    ? (() => {
+        try {
+          return realpathSync(resolve(workspace));
+        } catch {
+          return resolve(workspace);
+        }
+      })()
+    : '';
   const insideWorkspace = (target) => {
-    if (!workspace) return false;
-    const root = resolve(workspace);
-    const full = resolve(root, String(target || '.'));
-    const rel = relative(root, full);
+    if (!workspaceRoot) return false;
+    // 用真实落点判断：符号链接指向工作区外时必须照样走审批。
+    const full = realTarget(resolve(workspaceRoot, String(target || '.')));
+    const rel = relative(workspaceRoot, full);
     return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
   };
+  /** 命令内容本身也过策略：命中 deny 直接拦，未命中 allow（ask）转人工批准。 */
+  const commandDecision = (command) => evaluatePolicy(
+    compilePolicy(core.state?.policy?.() || {}),
+    { executor: 'shell', command: String(command || '') },
+  );
   const writeNeedsApproval = (args = {}) => !isLocalDevice(args.device) || !insideWorkspace(args.path);
-  const runNeedsApproval = (args = {}) => !isLocalDevice(args.device) || !insideWorkspace(args.cwd || workspace);
+  const runNeedsApproval = (args = {}) => {
+    const decision = commandDecision(args.command);
+    if (decision.decision === 'deny') {
+      // 注定被设备端拦下的命令，不必让用户再点一次批准。
+      throw new N0tsError(`被安全策略拦截：${decision.reason}`, { code: 'policy_denied', status: 403 });
+    }
+    if (!isLocalDevice(args.device)) return true;
+    if (decision.decision === 'ask') return true;
+    return !insideWorkspace(args.cwd || workspace);
+  };
   const taskRoot = String(core.state?.get?.('config/workspace', '') || '').trim()
     || join(core.appDir || process.cwd(), 'work');
   const taskWorkdirNeedsApproval = (args = {}) => Boolean(args.workdir) && !insideRoot(taskRoot, args.workdir);
@@ -185,9 +237,37 @@ export function createAssistantTools({ core, sessionId = 'main', workspace = '' 
       },
     },
 
+    list_workers: {
+      description:
+        '列出本机可用的执行引擎（内置、OpenCode、Claude Code、Codex、Gemini…）。'
+        + '需要把任务交给某个 CLI、或用户问「现在能用哪些引擎」时先看这里。',
+      approval: false,
+      parameters: { type: 'object', properties: {}, additionalProperties: false },
+      async run() {
+        const workers = core.workers?.list?.() || [];
+        return {
+          workers: workers.map((worker) => ({
+            id: worker.id,
+            name: worker.name,
+            vendor: worker.vendor,
+            installed: worker.installed,
+            enabled: worker.enabled,
+            available: worker.available,
+            version: worker.version,
+            builtin: worker.id === 'builtin',
+            capabilities: worker.capabilities,
+            note: worker.error,
+            installHint: worker.installHint,
+          })),
+          default: core.workers?.config?.().default || '',
+          hint: workerHint,
+        };
+      },
+    },
+
     list_team: {
       description:
-        '列出团队里的固定员工：名字、岗位、默认模型、当前任务数和适用场景。'
+        '列出团队里的固定员工：名字、岗位、默认模型、默认引擎、当前任务数和适用场景。'
         + '派任务前先看这里，选最合适的员工；不传 employee 时默认交给「通用执行」。',
       approval: false,
       parameters: { type: 'object', properties: {}, additionalProperties: false },
@@ -199,6 +279,9 @@ export function createAssistantTools({ core, sessionId = 'main', workspace = '' 
             name: employee.name,
             role: employee.role,
             model: employee.modelLabel || employee.model?.label || '跟随默认模型',
+            engine: employee.engine || 'auto',
+            engineLabel: employee.engineLabel || '自动',
+            engineReady: employee.engineReady !== false,
             whenToUse: employee.whenToUse,
             workload: employee.workload,
             builtin: employee.builtin,
@@ -229,6 +312,8 @@ export function createAssistantTools({ core, sessionId = 'main', workspace = '' 
           provider: { type: 'string', description: '默认模型的供应商 id，例如 deepseek / google / anthropic' },
           model: { type: 'string', description: '默认模型 id；和 provider 一起传' },
           modelLabel: { type: 'string', description: '模型显示名，可选' },
+          engine: { type: 'string', description: '默认执行引擎：auto / builtin / claude-code / codex / opencode…' },
+          engineModel: { type: 'string', description: '引擎内使用的模型名；留空由引擎自己选择' },
           tools: { type: 'array', items: { type: 'string' }, description: '允许使用的工具名；不传表示不限制' },
           maxRounds: { type: 'number', description: '默认最多轮次' },
           temperature: { type: 'number', description: '温度 0-1' },
@@ -249,6 +334,8 @@ export function createAssistantTools({ core, sessionId = 'main', workspace = '' 
             model: args.provider && args.model
               ? { provider: args.provider, model: args.model, label: args.modelLabel || args.model }
               : undefined,
+            engine: args.engine,
+            engineModel: args.engineModel,
             tools: args.tools,
             maxRounds: args.maxRounds,
             temperature: args.temperature,
@@ -265,7 +352,7 @@ export function createAssistantTools({ core, sessionId = 'main', workspace = '' 
         }
         if (action === 'update') {
           const patch = {};
-          for (const key of ['name', 'role', 'whenToUse', 'instructions', 'maxRounds', 'temperature']) {
+          for (const key of ['name', 'role', 'whenToUse', 'instructions', 'maxRounds', 'temperature', 'engine', 'engineModel']) {
             if (args[key] !== undefined) patch[key] = args[key];
           }
           if (args.provider && args.model) {
@@ -1090,9 +1177,7 @@ export function createAssistantTools({ core, sessionId = 'main', workspace = '' 
         + '只有当这件事预计要调很多次工具、需要写文件/跑命令、可能持续几分钟，'
         + '或者和当前话题无关时才用。一句话能答的不要开。'
         + '开完立刻返回，任务在后台自己跑；结果会通过会话事件回来，不要用 wait_tasks 阻塞当前对话。'
-        + (core.opencode?.available?.()
-          ? ' 代码/项目任务可以传 worker:"opencode"；不传就用内置执行器（同样支持读写/搜索/改文件/跑命令/跑测试）。'
-          : ' OpenCode 未安装或不可用，直接用内置执行器，不要传 worker。'),
+        + ` ${workerHint} 不传 worker 就用员工默认引擎或内置执行器。`,
       approval: taskWorkdirNeedsApproval,
       parameters: {
         type: 'object',
@@ -1101,7 +1186,12 @@ export function createAssistantTools({ core, sessionId = 'main', workspace = '' 
           objective: { type: 'string', description: '要做到什么，写清楚' },
           acceptance: { type: 'string', description: '怎么算做完（可验证的标准）' },
           workdir: { type: 'string', description: '任务的工作目录（可选；默认在软件 work/ 下）' },
-          worker: { type: 'string', enum: ['opencode'], description: '执行引擎；可选 opencode，不传用内置执行器（能力相同，只是实现不同）' },
+          worker: {
+            type: 'string',
+            description: `执行引擎；${workerIds.length ? `可用：${workerIds.join(' / ')}` : '当前没有外部引擎'}。不传用员工默认或内置。`,
+            ...(workerIds.length ? { enum: workerIds } : {}),
+          },
+          engine: { type: 'string', description: 'worker 的别名，二者传一个即可' },
           employee: { type: 'string', description: '执行员工的名字、岗位或 ID；不传就交给通用执行。派活前可用 list_team 看谁合适。' },
           device: { type: 'string', description: '绑定一台设备（名称或 ID）' },
           devices: { type: 'array', items: { type: 'string' }, description: '一次绑定多台设备，每台开一个任务并行做' },
@@ -1124,16 +1214,22 @@ export function createAssistantTools({ core, sessionId = 'main', workspace = '' 
             status: 429,
           });
         }
-        const wantsOpenCode = args.worker === 'opencode';
-        const opencodeReady = Boolean(core.opencode?.available?.());
-        const useOpenCode = wantsOpenCode && opencodeReady;
-        const note = wantsOpenCode && !opencodeReady ? '没有检测到可用的 OpenCode，已自动改用内置执行器' : '';
+        const requestedWorker = String(args.worker || args.engine || '').trim();
+        const requestedStatus = requestedWorker ? core.workers?.status?.(requestedWorker) : null;
+        const legacyReady = requestedWorker !== 'opencode' || core.opencode?.available?.() !== false;
+        const useWorker = requestedStatus?.available
+          ? requestedStatus.id
+          : (!core.workers && requestedWorker && legacyReady ? requestedWorker : '');
+        const note = requestedWorker && !useWorker
+          ? `${requestedStatus?.name || requestedWorker} 不可用${requestedStatus?.error ? `：${requestedStatus.error}` : ''}，已自动改用内置执行器`
+          : '';
         const makeInput = (device) => ({
           title: devices.length > 1 ? `${args.title} · ${device}`.slice(0, 40) : args.title,
           objective: args.objective,
           acceptance: args.acceptance,
           workdir: args.workdir || core.state?.get?.('config/workspace', '') || join(core.appDir || process.cwd(), 'work'),
-          worker: useOpenCode ? 'opencode' : '',
+          worker: useWorker || (requestedWorker ? 'builtin' : ''),
+          workerRequested: requestedWorker,
           employee: args.employee,
           device,
           maxRounds: args.maxRounds,
@@ -1239,6 +1335,11 @@ export function createAssistantTools({ core, sessionId = 'main', workspace = '' 
           acceptance: { type: 'string', description: '怎么算做完' },
           role: { type: 'string', description: '角色/员工提示，例如 调研 / 开发 / 测试 / 审查' },
           employee: { type: 'string', description: '执行员工的名字、岗位或 ID' },
+          worker: {
+            type: 'string',
+            description: `执行引擎；不传继承父任务。${workerIds.length ? `可用：${workerIds.join(' / ')}` : ''}`,
+            ...(workerIds.length ? { enum: workerIds } : {}),
+          },
           maxRounds: { type: 'number', description: '最多几轮，默认 12' },
           tasks: {
             type: 'array',
@@ -1251,6 +1352,7 @@ export function createAssistantTools({ core, sessionId = 'main', workspace = '' 
                 acceptance: { type: 'string' },
                 role: { type: 'string' },
                 employee: { type: 'string' },
+                worker: { type: 'string', description: '执行引擎；不传继承父任务' },
                 maxRounds: { type: 'number' },
               },
               required: ['objective'],
@@ -1268,7 +1370,7 @@ export function createAssistantTools({ core, sessionId = 'main', workspace = '' 
         }
         const inputs = Array.isArray(args.tasks) && args.tasks.length
           ? args.tasks
-          : [{ title: args.title, objective: args.objective, acceptance: args.acceptance, role: args.role, employee: args.employee, maxRounds: args.maxRounds }];
+          : [{ title: args.title, objective: args.objective, acceptance: args.acceptance, role: args.role, employee: args.employee, worker: args.worker, maxRounds: args.maxRounds }];
         if (inputs.length > MAX_CHILDREN_PER_AGENT) {
           throw new N0tsError(`一次最多开 ${MAX_CHILDREN_PER_AGENT} 个子 Agent`, { code: 'subagent_limit', status: 429 });
         }
@@ -1282,6 +1384,8 @@ export function createAssistantTools({ core, sessionId = 'main', workspace = '' 
             acceptance: item.acceptance,
             role: item.role,
             employee: item.employee,
+            worker: item.worker || item.engine || parent.worker || '',
+            workerRequested: item.worker || item.engine || parent.worker || '',
             maxRounds: Number(item.maxRounds) || 12,
             parentId: sessionId,
             workdir: parent.workdir,
@@ -1441,25 +1545,28 @@ export function createAssistantTools({ core, sessionId = 'main', workspace = '' 
       async run() {
         const { tasks } = core.sessions.list();
         const pending = core.sessions.pendingEvents(100);
-        const opencodeReady = Boolean(core.opencode?.available?.());
         return {
-          tasks: tasks.map((task) => ({
-            id: task.id,
-            title: task.title,
-            status: task.status,
-            owner: task.owner,
-            employeeId: task.employeeId,
-            employee: task.employeeName || task.roleName || '',
-            role: task.roleName || task.role || '',
-            model: task.modelLabel || task.model || '',
-            rounds: `${task.rounds}/${task.maxRounds}`,
-            last: task.lastLine,
-            device: task.device,
-            worker: task.worker === 'opencode' && opencodeReady ? 'opencode' : 'builtin',
-            workerRequested: task.worker || 'builtin',
-            autoApprove: task.autoApprove === true,
-            pendingEvents: pending.filter((event) => event.sessionId === task.id).length,
-          })),
+          tasks: tasks.map((task) => {
+            const ready = !task.worker || core.workers?.available?.(task.worker);
+            return {
+              id: task.id,
+              title: task.title,
+              status: task.status,
+              owner: task.owner,
+              employeeId: task.employeeId,
+              employee: task.employeeName || task.roleName || '',
+              role: task.roleName || task.role || '',
+              model: task.workerModel || task.modelLabel || task.model || '',
+              rounds: `${task.rounds}/${task.maxRounds}`,
+              last: task.lastLine,
+              device: task.device,
+              worker: ready ? (task.worker || 'builtin') : 'builtin',
+              workerRequested: task.workerRequested || task.worker || 'builtin',
+              workerLabel: ready ? (task.worker ? workerLabel(task.worker) : '内置') : '内置（引擎不可用）',
+              autoApprove: task.autoApprove === true,
+              pendingEvents: pending.filter((event) => event.sessionId === task.id).length,
+            };
+          }),
         };
       },
     },
@@ -1525,7 +1632,9 @@ export function createAssistantTools({ core, sessionId = 'main', workspace = '' 
             acceptance: task.acceptance,
             acceptanceChecks: task.acceptanceChecks || [],
             todos: core.state.get(`chat/todo/${task.id}`, []),
-            worker: task.worker === 'opencode' && core.opencode?.available?.() ? 'opencode' : 'builtin',
+            worker: task.worker && core.workers?.available?.(task.worker) ? task.worker : 'builtin',
+            workerLabel: task.worker && core.workers?.available?.(task.worker) ? workerLabel(task.worker) : '内置',
+            workerModel: task.workerModel || '',
             workerRequested: task.worker || 'builtin',
             workerSessionId: task.workerSessionId || '',
             autoApprove: task.autoApprove === true,

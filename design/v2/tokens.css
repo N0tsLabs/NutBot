@@ -1,0 +1,151 @@
+/* ==========================================================================
+   坚果助手 · 设计系统 v2（点阵）
+   原则：中性灰阶 + 一条强调色 + 三个状态点；细线、留白、无发光无渐变。
+   装饰只有一个：点阵。动效只有三件：文字解码、缓慢运动、需要拍板时的脉冲。
+   主题：data-theme = dark | light    强调色：data-accent = mono | cyan | amber
+   ========================================================================== */
+
+:root {
+  color-scheme: dark;
+
+  /* 中性色阶：没有色相，只有明度 */
+  --bg: #0b0b0c;
+  --bg-2: #0f0f10;
+  --surface: #141415;
+  --surface-2: #1a1a1c;
+  --line: rgba(255, 255, 255, .08);
+  --line-2: rgba(255, 255, 255, .16);
+  --fg: #ededed;
+  --dim: #9a9aa0;
+  --faint: #636369;
+  --ghost: #2e2e33;
+
+  /* 强调色：默认纯白，最克制 */
+  --accent: #f4f4f4;
+  --accent-ink: #0b0b0c;
+  --accent-soft: rgba(255, 255, 255, .08);
+
+  /* 状态点：只在必要时出现 */
+  --ok: #5fd08a;
+  --warn: #e3b341;
+  --bad: #f0736a;
+  --ok-soft: rgba(95, 208, 138, .12);
+  --warn-soft: rgba(227, 179, 65, .12);
+  --bad-soft: rgba(240, 115, 106, .12);
+
+  --sans: "Inter", "Segoe UI Variable Text", "Segoe UI", "PingFang SC", "Microsoft YaHei UI", system-ui, sans-serif;
+  --mono: "Cascadia Mono", "JetBrains Mono", "SF Mono", Consolas, "Microsoft YaHei UI", monospace;
+
+  /* 字阶：只有六档，禁止再出现 7.5px / 9.5px 这类尺寸 */
+  --t-11: 11px;
+  --t-12: 12px;
+  --t-13: 13px;
+  --t-15: 15px;
+  --t-20: 20px;
+  --t-28: 28px;
+
+  /* 间距 */
+  --s-1: 4px;
+  --s-2: 8px;
+  --s-3: 12px;
+  --s-4: 16px;
+  --s-5: 24px;
+  --s-6: 32px;
+  --s-7: 48px;
+
+  --radius-sm: 6px;
+  --radius: 8px;
+  --radius-lg: 12px;
+
+  --ease: cubic-bezier(.16, 1, .3, 1);
+  --ease-io: cubic-bezier(.65, 0, .35, 1);
+
+  /* 点阵 */
+  --dot: rgba(255, 255, 255, .9);
+}
+
+html[data-theme="light"] {
+  color-scheme: light;
+
+  --bg: #f6f6f4;
+  --bg-2: #f0f0ee;
+  --surface: #ffffff;
+  --surface-2: #f4f4f2;
+  --line: rgba(0, 0, 0, .08);
+  --line-2: rgba(0, 0, 0, .16);
+  --fg: #141416;
+  --dim: #5c5c63;
+  --faint: #8a8a92;
+  --ghost: #d9d9dd;
+
+  --accent: #141416;
+  --accent-ink: #ffffff;
+  --accent-soft: rgba(0, 0, 0, .06);
+
+  --ok: #1f9d57;
+  --warn: #b7791f;
+  --bad: #d6453d;
+  --ok-soft: rgba(31, 157, 87, .10);
+  --warn-soft: rgba(183, 121, 31, .10);
+  --bad-soft: rgba(214, 69, 61, .10);
+
+  --dot: rgba(20, 20, 22, .9);
+}
+
+/* 强调色：换色不换结构 */
+html[data-accent="cyan"] { --accent: #6fd3ff; --accent-ink: #04131c; --accent-soft: rgba(111, 211, 255, .12); }
+html[data-accent="amber"] { --accent: #f0a868; --accent-ink: #1c1006; --accent-soft: rgba(240, 168, 104, .12); }
+html[data-theme="light"][data-accent="cyan"] { --accent: #0a84c4; --accent-ink: #ffffff; --accent-soft: rgba(10, 132, 196, .10); }
+html[data-theme="light"][data-accent="amber"] { --accent: #b96a1e; --accent-ink: #ffffff; --accent-soft: rgba(185, 106, 30, .10); }
+
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+
+body {
+  background: var(--bg);
+  color: var(--fg);
+  font-family: var(--sans);
+  font-size: var(--t-13);
+  line-height: 1.6;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+[hidden] { display: none !important; }
+
+button, input, textarea, select { font: inherit; color: inherit; }
+button { cursor: pointer; background: none; border: 0; padding: 0; }
+button:disabled { cursor: not-allowed; opacity: .45; }
+:focus-visible { outline: 1px solid var(--accent); outline-offset: 2px; }
+::selection { background: var(--accent-soft); color: var(--fg); }
+
+* { scrollbar-width: thin; scrollbar-color: var(--ghost) transparent; }
+::-webkit-scrollbar { width: 8px; height: 8px; }
+::-webkit-scrollbar-thumb { background: var(--ghost); border-radius: 8px; }
+::-webkit-scrollbar-track { background: transparent; }
+
+.mono { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+.dim { color: var(--dim); }
+.faint { color: var(--faint); }
+.accent { color: var(--accent); }
+.nowrap { white-space: nowrap; }
+.truncate { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* 状态点 */
+.dot {
+  display: inline-block; width: 6px; height: 6px; border-radius: 50%;
+  background: var(--faint); flex: none;
+}
+.dot.ok { background: var(--ok); }
+.dot.warn { background: var(--warn); }
+.dot.bad { background: var(--bad); }
+.dot.live { background: var(--accent); animation: breathe 2.4s var(--ease-io) infinite; }
+
+@keyframes breathe { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: .35; transform: scale(.82); } }
+@keyframes blink { 0%, 49% { opacity: 1; } 50%, 100% { opacity: 0; } }
+@keyframes rise { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+
+@media (prefers-reduced-motion: reduce) {
+  .dot.live { animation: none; }
+  * { transition-duration: .01ms !important; animation-duration: .01ms !important; }
+}

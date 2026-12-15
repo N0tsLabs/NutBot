@@ -1,0 +1,51 @@
+/* 方案 01 · 墨线 —— 一根线承担全部动效；对话页去掉气泡，消息之间只用细线分隔 */
+
+:root {
+  --bg: #0a0a0a;
+  --surface: #121212;
+  --surface-2: #171717;
+  --fg: #ececec;
+  --dim: #9c9c9c;
+  --faint: #666666;
+  --line: rgba(255, 255, 255, .07);
+  --line-2: rgba(255, 255, 255, .15);
+}
+html[data-theme="light"] {
+  --bg: #fbfbf9;
+  --surface: #ffffff;
+  --surface-2: #f3f3f1;
+  --fg: #17171a;
+  --dim: #62626a;
+  --faint: #9a9aa2;
+  --line: rgba(0, 0, 0, .07);
+  --line-2: rgba(0, 0, 0, .15);
+}
+
+/* 状态线：贴在标题栏下面 */
+.ink-status { display: block; width: 100%; height: 26px; }
+body.chat .orn-bg { display: none; }
+body.chat .empty .orn-hero { display: none; }
+body.chat .empty { gap: var(--s-3); }
+
+/* 没有气泡：每条消息上面一条细线 */
+body.chat .msg { border-top: 1px solid var(--line); padding-top: var(--s-4); }
+body.chat .msg:first-child { border-top: 0; padding-top: 0; }
+body.chat .msg.user .msg-body {
+  background: none; border: 0; padding: 0; max-width: none;
+  color: var(--dim); text-align: right;
+}
+body.chat .msg.user { align-items: flex-end; }
+body.chat .msg.user .msg-head { flex-direction: row-reverse; }
+
+/* 中控台 */
+.ink-canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
+.ink-time {
+  position: fixed; left: 8vw; top: 15vh; z-index: 1;
+  font-size: calc(var(--u) * 7.2); font-weight: 300; letter-spacing: -.02em; line-height: 1;
+  color: var(--fg);
+}
+.ink-state {
+  position: fixed; left: 8.3vw; top: calc(15vh + var(--u) * 8.2); z-index: 1;
+  font-size: calc(var(--u) * 1.7); color: var(--dim); letter-spacing: .02em;
+}
+.ink-state.ask { color: var(--accent); }

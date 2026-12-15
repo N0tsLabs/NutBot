@@ -8,7 +8,7 @@ import { N0tsError } from '../core/errors.js';
 import { createHash } from 'node:crypto';
 import { peerRequest } from './pairing.js';
 import { editGoal, readGoal, setGoalStatus } from './goal.js';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { execFile } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { promisify } from 'node:util';
@@ -17,7 +17,8 @@ const execFileAsync = promisify(execFile);
 import { randomId } from '../core/ids.js';
 import { currentEpoch } from '../core/config.js';
 import { detectObstacle, isAppAllowed } from './phone-policy.js';
-import { isAbsolute, join, relative, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { compilePolicy, evaluatePolicy } from '../core/policy.js';
 import { MAX_ACTIVE_TASKS, MAX_CHILDREN_PER_AGENT, MAX_SUBAGENT_DEPTH, readSession } from './sessions.js';
 import { buildManualMemories } from '../memory/remember.js';
 import { TEAM_PRESETS } from './team.js';
@@ -135,6 +136,27 @@ function insideRoot(root, target) {
   return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
 }
 
+/**
+ * 解析路径的「真实落点」：存在就 realpath，不存在就逐级往上找到存在的父目录，
+ * 再把缺失的部分接回去。这样工作区里的符号链接 / junction 指向外部时，
+ * 不会被当成「工作区内的文件」而跳过审批。
+ */
+function realTarget(target) {
+  let full = resolve(String(target || ''));
+  const missing = [];
+  for (let depth = 0; depth < 40; depth += 1) {
+    try {
+      return join(realpathSync(full), ...missing);
+    } catch {
+      const parent = dirname(full);
+      if (parent === full) return full;
+      missing.unshift(basename(full));
+      full = parent;
+    }
+  }
+  return full;
+}
+
 export function createAssistantTools({ core, sessionId = 'main', workspace = '' }) {
   const deviceParam = {
     type: 'string',
@@ -159,15 +181,38 @@ export function createAssistantTools({ core, sessionId = 'main', workspace = '' 
       || query === core.deviceId
       || (deviceName && query === deviceName);
   };
+  const workspaceRoot = workspace
+    ? (() => {
+        try {
+          return realpathSync(resolve(workspace));
+        } catch {
+          return resolve(workspace);
+        }
+      })()
+    : '';
   const insideWorkspace = (target) => {
-    if (!workspace) return false;
-    const root = resolve(workspace);
-    const full = resolve(root, String(target || '.'));
-    const rel = relative(root, full);
+    if (!workspaceRoot) return false;
+    // 用真实落点判断：符号链接指向工作区外时必须照样走审批。
+    const full = realTarget(resolve(workspaceRoot, String(target || '.')));
+    const rel = relative(workspaceRoot, full);
     return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
   };
+  /** 命令内容本身也过策略：命中 deny 直接拦，未命中 allow（ask）转人工批准。 */
+  const commandDecision = (command) => evaluatePolicy(
+    compilePolicy(core.state?.policy?.() || {}),
+    { executor: 'shell', command: String(command || '') },
+  );
   const writeNeedsApproval = (args = {}) => !isLocalDevice(args.device) || !insideWorkspace(args.path);
-  const runNeedsApproval = (args = {}) => !isLocalDevice(args.device) || !insideWorkspace(args.cwd || workspace);
+  const runNeedsApproval = (args = {}) => {
+    const decision = commandDecision(args.command);
+    if (decision.decision === 'deny') {
+      // 注定被设备端拦下的命令，不必让用户再点一次批准。
+      throw new N0tsError(`被安全策略拦截：${decision.reason}`, { code: 'policy_denied', status: 403 });
+    }
+    if (!isLocalDevice(args.device)) return true;
+    if (decision.decision === 'ask') return true;
+    return !insideWorkspace(args.cwd || workspace);
+  };
   const taskRoot = String(core.state?.get?.('config/workspace', '') || '').trim()
     || join(core.appDir || process.cwd(), 'work');
   const taskWorkdirNeedsApproval = (args = {}) => Boolean(args.workdir) && !insideRoot(taskRoot, args.workdir);

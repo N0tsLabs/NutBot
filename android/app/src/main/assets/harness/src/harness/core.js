@@ -25,6 +25,8 @@ import { SessionService } from './session-service.js';
 import { TeamService } from './team.js';
 import { ModelRequestTracker } from './model-requests.js';
 import { OpenCodeWorker } from './opencode.js';
+import { WorkerService } from './workers/service.js';
+import { GatewayService } from './gateway.js';
 import { ensureMainSession } from './sessions.js';
 import { PhoneBridge } from './phone.js';
 
@@ -92,6 +94,9 @@ export class HarnessCore {  /**
     this.blobs = null;
     this.audit = null;
     this.chat = null;
+    this.gateway = null;
+    this.opencode = null;
+    this.workers = null;
     this.deviceTools = null;
     /** @type {{ available?: boolean, navigate?: Function, snapshot?: Function, click?: Function, fill?: Function, inspect?: Function, screenshot?: Function, status?: Function, close?: Function, back?: Function, forward?: Function, reload?: Function } | null} */
     this.builtinBrowser = null;
@@ -122,13 +127,13 @@ export class HarnessCore {  /**
    * 客户端模式由服务器当大脑；其余模式（单机 / 局域网 / 服务器本机）本机就是大脑。
    */
   get brain() {
-    return this.mode === 'client' ? 'server' : 'local';
+    // 本地优先：无论是否连接服务器，本机都能独立运行；服务器只负责同步。
+    return 'local';
   }
 
-  /** 大脑是否可用；客户端模式下取决于与服务器的通道。 */
+  /** 本机大脑是否可用；服务器离线不影响本地对话。 */
   get brainReachable() {
-    if (this.mode !== 'client') return true;
-    return Boolean(this.serverLink?.connected);
+    return Boolean(this.initialized);
   }
 
   invalidateMcpCache() {
@@ -576,8 +581,17 @@ export class HarnessCore {  /**
 
     // 设备本地执行能力（读写文件、命令），供本机工具和 /api/device/exec 使用。
     this.deviceTools = createDeviceTools({ core: this });
-    // 可选执行引擎：OpenCode 作为任务 Worker；主助理和会话管理仍由我们负责。
+    // 可选执行引擎：OpenCode / Claude Code / Codex…；主助理和会话管理仍由我们负责。
     this.opencode = new OpenCodeWorker({ core: this, logger: this.logger.child('opencode') });
+    this.workers = new WorkerService({ core: this, logger: this.logger.child('worker') });
+    // 本地模型网关：给 Kimi / DSH / Gemini / Qwen 这类外部 CLI 提供统一的
+    // OpenAI / Gemini 兼容入口，复用 NutBot 已配置的供应商。
+    if (this.mode !== 'client') {
+      this.gateway = new GatewayService({ core: this, logger: this.logger.child('gateway') });
+      await this.gateway.start().catch((err) => {
+        this.logger.warn?.('本地模型网关启动失败', { error: err.message });
+      });
+    }
 
     // MCP 客户端：把配置里的服务连上，工具并入对话工具表（异步，不拖慢启动）。
     this.mcp = new McpManager({ core: this, logger: this.logger.child('mcp') });
@@ -661,7 +675,8 @@ export class HarnessCore {  /**
       blobs: this.blobs,
       nonces: this.nonces,
       linkServer: this.linkServer,
-      localFetch: (path, method, body) => this.localFetch(path, method, body),
+      audit: this.audit,
+      localFetch: (path, method, body, options) => this.localFetch(path, method, body, options),
       onRekeyApplied: (applied) => {
         saveLocalSettings(this.settings, { home: this.home });
         this.refreshSecretKeys();
@@ -695,7 +710,7 @@ export class HarnessCore {  /**
         state: this.state,
         linksFile: this.paths.links,
         logger: this.logger.child('link'),
-        localFetch: (path, method, body) => this.localFetch(path, method, body),
+        localFetch: (path, method, body, options) => this.localFetch(path, method, body, options),
         // 设备重新上线：把为它排队的离线任务下发出去，并刷新远程 MCP 工具缓存。
         onDeviceOnline: (deviceId) => {
           this.invalidateMcpCache();
@@ -710,7 +725,7 @@ export class HarnessCore {  /**
     if (mode === 'client') {
       this.serverLink = new ServerLink({        settings,
         logger: this.logger.child('link'),
-        localFetch: (path, method, body) => this.localFetch(path, method, body),
+        localFetch: (path, method, body, options) => this.localFetch(path, method, body, options),
         onStatus: (connected, error) => this.events.emit('server.status', { connected, error }),
         // 服务器是大脑：它产生的对话事件原样转发给本机 UI。
         onChatEvent: (payload) => this.events.emit('chat.event', payload),
@@ -824,7 +839,9 @@ export class HarnessCore {  /**
   }
 
   /** 调用自己的 HTTP API（服务器/客户端中继用）。 */
-  async localFetch(path, method = 'GET', body) {
+  async localFetch(path, method = 'GET', body, options = {}) {
+    // actor 只由内核设置（远端设备 ID），用来把审计记在发起方名下。
+    const actor = String(options?.actor || '').trim();
     const response = await fetch(`http://127.0.0.1:${this.port}${path}`, {
       method,
       headers: {
@@ -832,6 +849,7 @@ export class HarnessCore {  /**
         // 内部转发（服务器 → 某台设备）必须在这台设备本地执行，
         // 不能又被 client 代理回服务器，否则设备级 RPC 会绕圈。
         'x-n0ts-local': '1',
+        ...(actor ? { 'x-n0ts-actor': actor } : {}),
         ...(body ? { 'content-type': 'application/json' } : {}),
       },
       body: body ? JSON.stringify(body) : undefined,
@@ -1063,7 +1081,8 @@ export class HarnessCore {  /**
       // 加密时连 method/path 都不交给中继：它只拿到一个信封。
       const result = sealed
         ? await this.linkServer.rpc(target, 'POST', '/peer/rpc', undefined, { enc: sealed, from: this.deviceId })
-        : await this.linkServer.rpc(target, method, path, body);
+        // 明文中继也带 from：目标设备把审计记在发起方名下，而不是冒充本机。
+        : await this.linkServer.rpc(target, method, path, body, { from: this.deviceId });
       return sealed ? this.openRpcResponse(target, result) : result;
     }
     if (this.mode === 'client') {
@@ -1334,6 +1353,7 @@ export class HarnessCore {  /**
         : null,
       devices: this.peers?.peers() || [],
       nearby: this.discovery?.peers() || [],
+      gateway: this.gateway?.status?.() || null,
       counts: { tasks: this.tasks?.stats() || null, memory: this.memory?.stats() || null },
       schedules: this.scheduler?.list().length || 0,
     };
@@ -1431,6 +1451,7 @@ export class HarnessCore {  /**
   }
 
   async close() {
+    this.gateway?.close();
     this.mcp?.close();
     this.channels?.stop();
     if (this.tidyTimer) clearTimeout(this.tidyTimer);

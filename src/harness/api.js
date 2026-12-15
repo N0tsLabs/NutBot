@@ -245,6 +245,10 @@ export function createApi(core) {
   async function handle(req, res, url, rawBody) {
     if (!url.pathname.startsWith('/api/')) return false;
 
+    // 在本机内核自己转发的请求上，actor 头标明真正的发起设备（见 core.localFetch），
+    // 这样审计里不会把远端调用记成「本机用户」。
+    const actor = auditActor(req);
+
     // 状态变更接口只接受 JSON。浏览器跨站表单/简单请求无法伪造 application/json
     // （会触发 CORS 预检），可以挡住针对未初始化实例的 CSRF 式接管。
     if (rawBody?.length && shouldRequireJson(req, url)) {
@@ -291,7 +295,7 @@ export function createApi(core) {
             core.logger?.info?.('API 变更', { method: req.method, path: url.pathname, status, ms: elapsedMs });
             try {
               core.audit?.append({
-                actor: 'local',
+                actor,
                 action: `api.${req.method.toLowerCase()}`,
                 target: url.pathname,
                 detail: { status, ms: elapsedMs },
@@ -321,7 +325,7 @@ export function createApi(core) {
         if (req.method !== 'GET' && url.pathname !== '/api/voice/console') {
           try {
             core.audit?.append({
-              actor: 'local',
+              actor,
               action: `api.${req.method.toLowerCase()}.failed`,
               target: url.pathname,
               ok: false,
@@ -2269,7 +2273,7 @@ async function qqRegisterStatus({ core, params }) {
   return { ok: true, ...publicQqSession(session), saved: Boolean(session.saved) };
 }
 
-async function deviceExec({ core, body }) {
+async function deviceExec({ core, body, req }) {
   assertInitialized(core);
   const tool = String(body?.tool || '');
   const handler = core.deviceTools?.[tool];
@@ -2277,6 +2281,8 @@ async function deviceExec({ core, body }) {
   const result = await handler.run(body?.args || {}, {
     approved: Boolean(body?.approved),
     ...(body?.context && typeof body.context === 'object' ? body.context : {}),
+    // 远端中继进来的调用按发起方记审计；本机直接调用则是 local。
+    actor: auditActor(req),
   });
   return { ok: true, result };
 }
@@ -3698,6 +3704,16 @@ export function serveStatic(req, res, pathname) {
 }
 
 /* -------------------------------- 工具 -------------------------------- */
+
+/**
+ * 这次 API 调用该记在谁名下。
+ * 只有内核自己转发的请求会带 `x-n0ts-actor`（见 core.localFetch），
+ * 普通本机请求没有这个头，仍然记成 local。
+ */
+function auditActor(req) {
+  const value = String(req?.headers?.['x-n0ts-actor'] || '').trim();
+  return value ? value.slice(0, 100) : 'local';
+}
 
 function matchPath(pattern, pathname) {
   const a = pattern.split('/').filter(Boolean);

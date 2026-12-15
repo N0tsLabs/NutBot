@@ -45,6 +45,12 @@ contextBridge.exposeInMainWorld('n0tsDesktop', {
   onNotifyChanged: (callback) => {
     ipcRenderer.on('n0ts:notify-changed', (_event, enabled) => callback(enabled));
   },
+  openConsole: () => ipcRenderer.invoke('n0ts:console-open'),
+  closeConsole: () => ipcRenderer.invoke('n0ts:console-close'),
+  consoleState: () => ipcRenderer.invoke('n0ts:console-state'),
+  applyConsole: (patch) => ipcRenderer.invoke('n0ts:console-apply', patch),
+  consoleBrowserFrame: () => ipcRenderer.invoke('n0ts:console-browser-frame'),
+  focusConsoleBrowser: () => ipcRenderer.invoke('n0ts:console-focus-browser'),
   builtinBrowser: {
     show: (bounds) => ipcRenderer.invoke('n0ts:builtin-browser:show', bounds),
     hide: () => ipcRenderer.invoke('n0ts:builtin-browser:hide'),

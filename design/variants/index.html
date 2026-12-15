@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>中控台与对话页 · 10 版方案</title>
+<link rel="stylesheet" href="core.css">
+<style>
+  body { overflow-y: auto; cursor: default; }
+  .wrap { max-width: 1480px; margin: 0 auto; padding: 56px 32px 96px; }
+  header.top { display: flex; align-items: flex-end; gap: 24px; margin-bottom: 8px; }
+  header.top h1 { margin: 0; font-size: 28px; font-weight: 500; letter-spacing: .01em; }
+  header.top p { margin: 0; color: var(--dim); font-size: 13px; flex: 1; }
+  .rule { height: 1px; background: var(--line); margin: 24px 0 32px; }
+  .hint { color: var(--faint); font-size: 12px; line-height: 1.8; margin: 0 0 32px; }
+  .hint kbd { font-family: var(--mono); color: var(--dim); border: 1px solid var(--line-2); border-radius: 4px; padding: 0 5px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(480px, 1fr)); gap: 48px 32px; }
+  .card { display: flex; flex-direction: column; gap: 12px; }
+  .card-head { display: flex; align-items: baseline; gap: 10px; }
+  .card-head .n { font-family: var(--mono); font-size: 12px; color: var(--faint); }
+  .card-head h2 { margin: 0; font-size: 17px; font-weight: 500; }
+  .card-head .tag { margin-left: auto; font-size: 11px; color: var(--faint); font-family: var(--mono); }
+  .card p { margin: 0; color: var(--dim); font-size: 13px; line-height: 1.7; min-height: 3.4em; }
+  .shots { display: grid; grid-template-columns: 1fr; gap: 8px; }
+  .shot { display: block; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; background: var(--surface); text-decoration: none; }
+  .shot img { display: block; width: 100%; aspect-ratio: 16 / 9; object-fit: cover; }
+  .shot span { display: flex; justify-content: space-between; padding: 7px 10px; font-family: var(--mono); font-size: 11px; color: var(--dim); border-top: 1px solid var(--line); }
+  .shot span i { font-style: normal; color: var(--faint); }
+  .shot:hover { border-color: var(--line-2); }
+  .links { display: flex; gap: 8px; }
+  .links a { text-decoration: none; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="top">
+    <h1>10 版方案</h1>
+    <p>每版都给了「对话页」和「中控台」两个页面。点截图或下面的链接打开可交互版本。</p>
+    <div class="seg">
+      <button data-theme-btn="dark">深色</button><button data-theme-btn="light">浅色</button>
+    </div>
+  </header>
+  <div class="rule"></div>
+  <p class="hint">
+    预览时：<kbd>1</kbd>–<kbd>6</kbd> 切状态（待命 / 聆听 / 思考 / 说话 / 执行 / 待确认）· <kbd>空格</kbd> 自动演示 · <kbd>M</kbd> 挂机 · <kbd>T</kbd> 换强调色 · <kbd>A</kbd>/<kbd>D</kbd> 允许 / 拒绝 · <kbd>H</kbd> 隐藏控制条。<br>
+    页面里的数据都是假的，没有接真实接口。控制条上的 <kbd>‹ 01</kbd> <kbd>02 ›</kbd> 可以在 10 版之间来回切。
+  </p>
+  <div class="grid" id="grid"></div>
+</div>
+
+<script>
+(function () {
+  var V = [
+    ['01', '墨线', '一根横线承担全部动效', '线不动是待命，线起伏是聆听，一段光走过是思考。对话页去掉气泡，消息之间只有细线。'],
+    ['02', '光标', '只有文字和光标', '最接近 Codex 的克制：中控台是一条秒针尺加一个闪烁的块状光标，对话页把边框和气泡全部拿掉。'],
+    ['03', '轨道', '一个细环就是全部状态', '环上的点是设备，环内的弧是任务进度，环心的波纹是声音，绕环一圈的光是思考。'],
+    ['04', '点阵', '一张值班台，点是唯一的像素', '左边一列是在办的事：待确认、执行中的任务、自动化；右边是坚果自己——点阵球、状态和刚说过的话。AI 在浏览器里一步步操作时，实时画面和汇报卡从右侧浮出来。已作为正式实现落地到 src/web/command-deck.html 与 command-deck.js；版式也照这一版对齐：顶栏一行（品牌 ｜ 在办 ｜ 时间）、左右两栏 44vw / 43vw、中缝只留 2.2vw、上下各留 11.5vh / 8vh。'],
+    ['05', '声纹', '一条竖线声纹带', '平的时候是待命，灵敏起伏是聆听，缓慢平移是思考，跟着说话节奏跳是回答。'],
+    ['06', '刻度', '把界面当成一台仪器', '所有信息都挂在刻度上：对话页左侧一条竖尺，每条消息在尺子上有一个游标；中控台是横尺加读数。'],
+    ['07', '星图', '设备是星，任务是航线', '背景只有极淡的星点；中控台把整屏当成一张星图，链路是连线，任务是一颗移动的光点。'],
+    ['08', '蓝图', '工程制图的语言', '坐标网格、十字准星、尺寸标注、角标。界面不再是卡片，而是一张带标注的图。'],
+    ['09', '流场', '一层很淡的粒子流', '状态不改变颜色，只改变流向：平流、旋涡、向外散、排成一线、凝住不动。'],
+    ['10', '终端', '纯文本流', '等宽字体、时间戳、提示符和光标，没有任何图形元素；中控台就是一段会自己往下写的日志。']
+  ];
+  var grid = document.getElementById('grid');
+  grid.innerHTML = V.map(function (v) {
+    var n = v[0], name = v[1], tag = v[2], desc = v[3];
+    return '<article class="card">' +
+      '<div class="card-head"><span class="n">' + n + '</span><h2>' + name + '</h2><span class="tag">' + tag + '</span></div>' +
+      '<p>' + desc + '</p>' +
+      '<div class="shots">' +
+        '<a class="shot" href="page.html?v=' + n + '&p=chat"><img loading="lazy" src="shots/v' + n + '-chat.png" alt="方案 ' + n + ' 对话页"><span>对话页<i>v=' + n + '&amp;p=chat</i></span></a>' +
+        '<a class="shot" href="page.html?v=' + n + '&p=deck"><img loading="lazy" src="shots/v' + n + '-deck.png" alt="方案 ' + n + ' 中控台"><span>中控台<i>v=' + n + '&amp;p=deck</i></span></a>' +
+      '</div>' +
+      '<div class="links"><a class="btn sm" href="page.html?v=' + n + '&p=chat">打开对话页</a><a class="btn sm" href="page.html?v=' + n + '&p=deck">打开中控台</a></div>' +
+    '</article>';
+  }).join('');
+
+  var root = document.documentElement;
+  try { var t = localStorage.getItem('n0ts.theme'); if (t) root.dataset.theme = t; } catch (e) {}
+  function sync() {
+    document.querySelectorAll('[data-theme-btn]').forEach(function (b) {
+      b.setAttribute('aria-pressed', String(b.dataset.themeBtn === (root.dataset.theme || 'dark')));
+    });
+  }
+  document.addEventListener('click', function (e) {
+    var b = e.target.closest('[data-theme-btn]');
+    if (!b) return;
+    root.dataset.theme = b.dataset.themeBtn;
+    try { localStorage.setItem('n0ts.theme', b.dataset.themeBtn); } catch (err) {}
+    sync();
+  });
+  sync();
+})();
+</script>
+</body>
+</html>

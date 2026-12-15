@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>方案</title>
+<link rel="stylesheet" href="core.css">
+<script src="render.js"></script>
+</head>
+<body>
+<script>
+(function () {
+  var qs = new URLSearchParams(location.search);
+  var v = String(qs.get('v') || '01').padStart(2, '0');
+  var link = document.createElement('link');
+  link.rel = 'stylesheet';
+  link.href = 'v' + v + '.css';
+  document.head.appendChild(link);
+  var s = document.createElement('script');
+  s.src = 'v' + v + '.js';
+  s.onload = function () { window.Render.build(); };
+  s.onerror = function () {
+    document.body.innerHTML = '<p style="padding:48px;font-family:system-ui">没有这一版：' + v + '　<a href="index.html">回到方案总览</a></p>';
+  };
+  document.body.appendChild(s);
+})();
+</script>
+</body>
+</html>

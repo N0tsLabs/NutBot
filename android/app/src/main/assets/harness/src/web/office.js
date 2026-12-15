@@ -106,14 +106,18 @@
     else if (status === "waiting") progress = 60;
     else if (status === "blocked") progress = 20;
     else progress = Math.max(5, Math.min(92, Math.round(rounds / Math.max(1, maxRounds) * 100)));
-    const model = String(task.modelLabel || task.model || "").trim();
+    const model = String(task.workerModel || task.modelLabel || task.model || "").trim();
     const employee = String(task.employeeName || task.roleName || "").trim();
-    const agent = String(employee ? `${employee}${model ? ` · ${model}` : ""}` : task.workerModel || (task.worker === "opencode" ? "OpenCode" : "内置引擎")).slice(0, 40);
+    const engine = String(task.engine || task.worker || "builtin");
+    const engineLabel = String(task.engineLabel || (engine === "builtin" ? "内置" : engine));
+    const agent = String(employee ? `${employee}${model ? ` · ${model}` : ""}` : `${engineLabel}${model ? ` · ${model}` : ""}`).slice(0, 40);
     return {
       id: String(task.id),
       short: title,
       title,
       agent,
+      engine,
+      engineLabel,
       employeeName: employee,
       employeeRole: String(task.roleName || "").slice(0, 40),
       model: model.slice(0, 80),
@@ -608,75 +612,75 @@
     return `rgba(${value >> 16 & 255}, ${value >> 8 & 255}, ${value & 255}, ${alpha})`;
   }
   const DAY = {
-    wall: "#eee5d5",
-    wallLine: "#e1d6c4",
-    floor: "#c9ab82",
-    floorAlt: "#c2a279",
-    floorLine: "#b2936c",
-    rug: "#d6c5a9",
-    rugLine: "#c3ad8d",
-    chair: "#44525c",
-    chairLight: "#53636e",
-    desk: "#a1744e",
-    deskLight: "#ba8a5e",
-    deskDark: "#765230",
-    frame: "#5b4a39",
-    monitor: "#242a26",
-    whiteboard: "#e9e4d8",
-    plant: "#4f7a5b",
-    plantDark: "#3b6147",
-    pot: "#96684b",
-    mug: "#b07a58",
-    lamp: "#4b3a2d",
-    lampShade: "#c98f5c",
-    paper: "#f1ebdf"
+    wall: "#eaf1f8",
+    wallLine: "#dae4f0",
+    floor: "#d3dde8",
+    floorAlt: "#cbd7e4",
+    floorLine: "#b8c7d8",
+    rug: "#c7d9ea",
+    rugLine: "#a6c1da",
+    chair: "#334155",
+    chairLight: "#475569",
+    desk: "#b08968",
+    deskLight: "#c8a382",
+    deskDark: "#8b684c",
+    frame: "#1e293b",
+    monitor: "#0f172a",
+    whiteboard: "#f8fafc",
+    plant: "#16a34a",
+    plantDark: "#15803d",
+    pot: "#9a5b32",
+    mug: "#0284c7",
+    lamp: "#334155",
+    lampShade: "#fbbf24",
+    paper: "#ffffff"
   };
   const NIGHT = {
-    wall: "#4a4741",
-    wallLine: "#423f3a",
-    floor: "#3c332b",
-    floorAlt: "#362e27",
-    floorLine: "#2e2721",
-    rug: "#413a31",
-    rugLine: "#352f28",
-    chair: "#293034",
-    chairLight: "#333c41",
-    desk: "#5b4230",
-    deskLight: "#6c5039",
-    deskDark: "#3c2b1e",
-    frame: "#332b23",
-    monitor: "#141816",
-    whiteboard: "#5b5951",
-    plant: "#385440",
-    plantDark: "#294132",
-    pot: "#674733",
-    mug: "#7c563e",
-    lamp: "#2a221b",
-    lampShade: "#6e4e33",
-    paper: "#8b8579"
+    wall: "#12202e",
+    wallLine: "#17283a",
+    floor: "#0b141d",
+    floorAlt: "#091119",
+    floorLine: "#060c12",
+    rug: "#152637",
+    rugLine: "#1d344a",
+    chair: "#1e293b",
+    chairLight: "#334155",
+    desk: "#2c4660",
+    deskLight: "#3a5b7c",
+    deskDark: "#1b2e42",
+    frame: "#0f172a",
+    monitor: "#050a0f",
+    whiteboard: "#1e293b",
+    plant: "#10b981",
+    plantDark: "#059669",
+    pot: "#78350f",
+    mug: "#38bdf8",
+    lamp: "#1e293b",
+    lampShade: "#f59e0b",
+    paper: "#cbd5e1"
   };
-  const SCR = { blue: "#78b9d8", warm: "#dfa46c", green: "#89c5a5", dim: "#60756a" };
-  const SHIRTS = ["#5f7d8c", "#8a6f5e", "#6f7d62", "#7c6f88", "#8c7560", "#5f7a70", "#7d6a5a"];
-  const SKINS = ["#e7bd98", "#d7a982", "#f0c9a8", "#c99b78"];
-  const HAIRS = ["#2e2a26", "#3a2e27", "#25262a", "#41352c"];
+  const SCR = { blue: "#38bdf8", warm: "#fbbf24", green: "#10b981", dim: "#475569" };
+  const SHIRTS = ["#0284c7", "#10b981", "#6366f1", "#f59e0b", "#06b6d4", "#ec4899", "#3b82f6"];
+  const SKINS = ["#f1c7a6", "#e0ae89", "#f6d5b8", "#c68f68"];
+  const HAIRS = ["#1e1b18", "#332924", "#0f172a", "#4a3728"];
   function palette() {
     const level = lightLevel();
     const result = {};
     for (const key of Object.keys(DAY)) result[key] = mix(NIGHT[key], DAY[key], level);
     const dusk = Math.max(0, 1 - Math.abs(level - 0.45) / 0.5);
-    result.wall = mix(result.wall, "#c08a61", dusk * 0.16);
-    result.floor = mix(result.floor, "#9b6b4a", dusk * 0.12);
+    result.wall = mix(result.wall, "#7c5c6b", dusk * 0.16);
+    result.floor = mix(result.floor, "#4e4152", dusk * 0.12);
     return result;
   }
   function skyState() {
     const hours = minutes / 60;
     if (hours >= 7 && hours < 17) {
-      return { top: "#7fb4d6", bottom: "#dce8ee", city: "#6b8195", light: "#ffe6a6", stars: false };
+      return { top: "#60a5fa", bottom: "#dbeafe", city: "#64748b", light: "#fef08a", stars: false };
     }
     if (hours >= 17 && hours < 19) {
-      return { top: "#5d5579", bottom: "#e5a273", city: "#3b3345", light: "#ffbe7d", stars: false };
+      return { top: "#4338ca", bottom: "#fb923c", city: "#334155", light: "#fde047", stars: false };
     }
-    return { top: "#0e1a2b", bottom: "#20324c", city: "#0b1421", light: "#e8eef7", stars: true };
+    return { top: "#050b14", bottom: "#0f2036", city: "#0b1420", light: "#e0f2fe", stars: true };
   }
   const canvas = $("#scene");
   const ctx = canvas.getContext("2d");
@@ -706,9 +710,9 @@
   }
   function warmGlow(cx, cy, radius, alpha) {
     const gradient = ctx.createRadialGradient(cx, cy, 0, cx, cy, radius);
-    gradient.addColorStop(0, `rgba(255, 192, 122, ${alpha})`);
-    gradient.addColorStop(0.55, `rgba(255, 178, 104, ${alpha * 0.42})`);
-    gradient.addColorStop(1, "rgba(255, 178, 104, 0)");
+    gradient.addColorStop(0, `rgba(200, 200, 200, ${alpha})`);
+    gradient.addColorStop(0.55, `rgba(189, 189, 189, ${alpha * 0.42})`);
+    gradient.addColorStop(1, "rgba(189, 189, 189, 0)");
     ctx.fillStyle = gradient;
     ctx.fillRect(cx - radius, cy - radius, radius * 2, radius * 2);
   }
@@ -759,8 +763,8 @@
   }
   function drawBubble(x, y, dots = 3) {
     px(x - 8, y - 8, 19, 11, "rgba(30,28,24,.24)");
-    px(x - 9, y - 9, 19, 11, "#f5f0e4");
-    px(x - 5, y + 2, 4, 3, "#f5f0e4");
+    px(x - 9, y - 9, 19, 11, "#f0f0f0");
+    px(x - 5, y + 2, 4, 3, "#f0f0f0");
     for (let i = 0; i < dots; i += 1) px(x - 5 + i * 4, y - 4, 2, 2, "#6c7168");
   }
   function drawSparkles(x, y, t, index) {
@@ -768,7 +772,7 @@
       const angle = t / 900 + index * 1.7 + i * 2.1;
       const sx = x + Math.cos(angle) * (11 + i * 3);
       const sy = y + Math.sin(angle) * (5 + i * 2);
-      px(sx, sy, 1, 1, i === 1 ? "#f0a06a" : "#f2d77e");
+      px(sx, sy, 1, 1, i === 1 ? "#adadad" : "#d6d6d6");
     }
   }
   function drawSeatedFigure(cx, headY, session, index, activity, t, dir = 0) {
@@ -784,9 +788,9 @@
     px(hx - 8, headY + 1, 2, 6, hair);
     px(hx + 6, headY + 1, 2, 6, hair);
     const eyeY = headY + (activity === "phone" ? 6 : 4);
-    px(hx - 3, eyeY, 1, 1, "#2a211b");
-    px(hx + 2, eyeY, 1, 1, "#2a211b");
-    px(hx - 1, headY + 8, 3, 1, "rgba(122,63,53,.7)");
+    px(hx - 3, eyeY, 1, 1, "#222222");
+    px(hx + 2, eyeY, 1, 1, "#222222");
+    px(hx - 1, headY + 8, 3, 1, "rgba(75, 75, 75, .7)");
     px(cx - 10, headY + 11, 20, 13, shirt);
     px(cx - 10, headY + 11, 20, 2, "rgba(255,255,255,.14)");
     if (activity === "type") {
@@ -806,15 +810,15 @@
       px(cx + 10, headY + 10, 4, 4, skin);
       px(cx + 9, headY + 6, 7, 5, p.mug);
       px(cx + 16, headY + 7, 2, 3, p.mug);
-      px(cx + 11, headY + 2, 1, 3, "rgba(229,201,167,.65)");
-      px(cx + 13, headY + 1, 1, 2, "rgba(229,201,167,.48)");
+      px(cx + 11, headY + 2, 1, 3, "rgba(204, 204, 204, .65)");
+      px(cx + 13, headY + 1, 1, 2, "rgba(204, 204, 204, .48)");
       px(cx - 12, headY + 15, 3, 8, shirt);
       px(cx - 12, headY + 22, 3, 3, skin);
     } else if (activity === "phone") {
       px(cx + 9, headY + 13, 3, 7, shirt);
       px(cx + 10, headY + 18, 4, 3, skin);
-      px(cx + 11, headY + 13, 4, 6, "#2b3037");
-      px(cx + 12, headY + 14, 2, 4, "#78b9d8");
+      px(cx + 11, headY + 13, 4, 6, "#2f2f2f");
+      px(cx + 12, headY + 14, 2, 4, "#adadad");
       px(cx - 12, headY + 15, 3, 8, shirt);
       px(cx - 12, headY + 22, 3, 3, skin);
     } else if (activity === "stretch" || activity === "celebrate") {
@@ -853,16 +857,16 @@
     const step = Math.sin(t / 130 + index) > 0 ? 1 : -1;
     px(cx - 5, topY + 16, 3, 9, "#3d3b36");
     px(cx + 2, topY + 16, 3, 9, "#3d3b36");
-    px(cx - 5 + step, topY + 25, 4, 2, "#2b241f");
-    px(cx + 2 - step, topY + 25, 4, 2, "#2b241f");
+    px(cx - 5 + step, topY + 25, 4, 2, "#252525");
+    px(cx + 2 - step, topY + 25, 4, 2, "#252525");
     px(cx - 7, topY + 6, 14, 12, shirt);
     px(cx - 7, topY + 6, 14, 2, "rgba(255,255,255,.14)");
     px(cx - 5, topY, 10, 10, skin);
     px(cx - 6, topY - 3, 12, 4, hair);
     px(cx - 8, topY + 1, 2, 5, hair);
     px(cx + 6, topY + 1, 2, 5, hair);
-    px(cx - 3, topY + 4, 1, 1, "#2a211b");
-    px(cx + 2, topY + 4, 1, 1, "#2a211b");
+    px(cx - 3, topY + 4, 1, 1, "#222222");
+    px(cx + 2, topY + 4, 1, 1, "#222222");
     px(cx - 9, topY + 8, 2, 8, shirt);
     px(cx + 7, topY + 8, 2, 8, shirt);
     px(cx - 9, topY + 16, 2, 2, skin);
@@ -887,26 +891,26 @@
     px(x + 18, y + 14, 52, 32, p.frame);
     px(x + 21, y + 17, 46, 26, p.monitor);
     if (empty) {
-      px(x + 40, y + 29, 4, 2, "rgba(201,162,93,.45)");
+      px(x + 40, y + 29, 4, 2, "rgba(165, 165, 165, .45)");
     } else if (running) {
       const lengths = [26, 35, 18, 40, 28];
       for (let i = 0; i < 4; i += 1) {
         const len = lengths[(i + Math.floor(t / 650)) % lengths.length];
-        px(x + 25, y + 21 + i * 5, len, 2, i === 1 ? "#7fb7d8" : "#4b7ea3");
+        px(x + 25, y + 21 + i * 5, len, 2, i === 1 ? "#adadad" : "#767676");
       }
-      px(x + 56, y + 21, 5, 5, "#6f9fc4");
-      px(x + 25, y + 41, 13, 2, "#4b7ea3");
+      px(x + 56, y + 21, 5, 5, "#979797");
+      px(x + 25, y + 41, 13, 2, "#767676");
     } else if (waiting || blocked) {
-      const tone = blocked ? "#e07a70" : SCR.warm;
+      const tone = blocked ? "#8f8f8f" : SCR.warm;
       px(x + 25, y + 21, 32, 2, tone);
-      px(x + 25, y + 26, 23, 2, blocked ? "rgba(224,122,112,.55)" : "rgba(223,164,108,.6)");
+      px(x + 25, y + 26, 23, 2, blocked ? "rgba(143, 143, 143, .55)" : "rgba(173, 173, 173, .6)");
       px(x + 54, y + 31, 7, 7, tone);
       px(x + 56, y + 33, 3, 3, p.monitor);
     } else if (review || done) {
       line(x + 36, y + 30, x + 41, y + 36, SCR.green);
       line(x + 41, y + 36, x + 52, y + 23, SCR.green);
     } else {
-      px(x + 25, y + 21, 27, 2, "rgba(150,166,154,.4)");
+      px(x + 25, y + 21, 27, 2, "rgba(162, 162, 162, .4)");
     }
     px(x + 41, y + 46, 6, 3, p.frame);
     px(x + 37, y + 49, 14, 2, p.frame);
@@ -917,12 +921,12 @@
     px(x + 7, y + 68, 2, 5, p.deskDark);
     px(x + 95, y + 68, 2, 5, p.deskDark);
     px(x + 22, y + 53, 50, 5, "#2c302c");
-    for (let i = 0; i < 12; i += 1) px(x + 24 + i * 4, y + 55, 2, 1, "#707a72");
+    for (let i = 0; i < 12; i += 1) px(x + 24 + i * 4, y + 55, 2, 1, "#777777");
     px(x + 83, y + 50, 5, 5, p.mug);
     px(x + 88, y + 51, 2, 3, p.mug);
     if (running || activity === "sip") {
-      px(x + 84, y + 47, 1, 2, "rgba(229,201,167,.7)");
-      px(x + 86, y + 46, 1, 2, "rgba(229,201,167,.5)");
+      px(x + 84, y + 47, 1, 2, "rgba(204, 204, 204, .7)");
+      px(x + 86, y + 46, 1, 2, "rgba(204, 204, 204, .5)");
     }
     px(x + 7, y + 45, 10, 2, p.lamp);
     px(x + 12, y + 37, 1, 8, p.lamp);
@@ -936,14 +940,14 @@
   }
   function drawWindow() {
     const sky = skyState();
-    px(14, 12, 116, 62, "#5c4c3d");
+    px(14, 12, 116, 62, "#4e4e4e");
     px(18, 16, 108, 54, sky.top);
     for (let y = 16; y < 70; y += 3) {
       px(18, y, 108, 3, mix(sky.top, sky.bottom, (y - 16) / 54));
     }
     if (sky.stars) {
       const stars = [[28, 22], [44, 18], [62, 27], [78, 20], [96, 25], [38, 34], [106, 36], [54, 40], [116, 31]];
-      for (const [x, y] of stars) px(x, y, 1, 1, "rgba(219,231,255,.8)");
+      for (const [x, y] of stars) px(x, y, 1, 1, "rgba(230, 230, 230, .8)");
       circle(107, 27, 5, sky.light);
       px(109, 24, 5, 4, sky.top);
     } else {
@@ -956,96 +960,96 @@
     for (let i = 0; i < 9; i += 1) {
       const bx = 20 + i * 12;
       const bh = 5 + i * 7 % 9;
-      px(bx, 59 - bh, 8, bh, mix(sky.city, "#0a0f18", 0.35));
-      if (sky.stars && i % 2 === 0) px(bx + 2, 60 - bh, 1, 1, "#e5bd78");
+      px(bx, 59 - bh, 8, bh, mix(sky.city, "#0f0f0f", 0.35));
+      if (sky.stars && i % 2 === 0) px(bx + 2, 60 - bh, 1, 1, "#c1c1c1");
     }
-    px(70, 16, 3, 54, "#5c4c3d");
-    px(18, 42, 108, 3, "#5c4c3d");
-    px(12, 72, 120, 3, "#8a7157");
+    px(70, 16, 3, 54, "#4e4e4e");
+    px(18, 42, 108, 3, "#4e4e4e");
+    px(12, 72, 120, 3, "#747474");
   }
   function drawConsole(t) {
-    px(160, 10, 160, 64, "#4e4034");
+    px(160, 10, 160, 64, "#424242");
     px(164, 14, 152, 56, "#1b211e");
     px(168, 18, 144, 48, "#121815");
     px(168, 18, 144, 8, "#1d2621");
-    px(172, 21, 4, 2, "#8fc7a8");
-    px(178, 21, 22, 2, "#52655b");
-    px(270, 21, 36, 2, "#2e3d35");
+    px(172, 21, 4, 2, "#b9b9b9");
+    px(178, 21, 22, 2, "#606060");
+    px(270, 21, 36, 2, "#393939");
     for (let i = 0; i < 3; i += 1) {
       const yy = 30 + i * 9;
       const color = i === 0 ? SCR.warm : i === 1 ? SCR.green : SCR.blue;
       px(173, yy, 5, 5, color);
-      px(182, yy + 1, 58 - i * 5, 2, i === 0 ? "#7d8b80" : "#53655a");
-      px(246, yy + 1, 18 + i * 5, 2, "#30423a");
+      px(182, yy + 1, 58 - i * 5, 2, i === 0 ? "#878787" : "#606060");
+      px(246, yy + 1, 18 + i * 5, 2, "#3e3e3e");
     }
     for (let i = 0; i < 12; i += 1) {
       const bh = 3 + i * 7 % 10;
-      px(173 + i * 6, 63 - bh, 3, bh, i % 3 === 0 ? SCR.green : "#3d5147");
+      px(173 + i * 6, 63 - bh, 3, bh, i % 3 === 0 ? SCR.green : "#4c4c4c");
     }
-    px(240, 58, 66, 1, "#2b3a32");
-    px(240, 61, 44, 1, "#2b3a32");
+    px(240, 58, 66, 1, "#363636");
+    px(240, 61, 44, 1, "#363636");
   }
   function drawRobot(t) {
     const bob = Math.sin(t / 650) * 1.5;
     const cx = 240;
     const headY = 36 + bob;
     const glow = ctx.createRadialGradient(cx, 78, 0, cx, 78, 26);
-    glow.addColorStop(0, "rgba(124, 224, 200, .16)");
-    glow.addColorStop(1, "rgba(124, 224, 200, 0)");
+    glow.addColorStop(0, "rgba(56, 189, 248, .22)");
+    glow.addColorStop(1, "rgba(56, 189, 248, 0)");
     ctx.fillStyle = glow;
     ctx.fillRect(cx - 26, 52, 52, 52);
     const pulse = t / 1400 % 1;
-    ctx.globalAlpha = (1 - pulse) * 0.28;
-    circle(cx, 26, 3 + pulse * 9, "#8fc7a8");
+    ctx.globalAlpha = (1 - pulse) * 0.34;
+    circle(cx, 26, 3 + pulse * 9, "#38bdf8");
     ctx.globalAlpha = 1;
-    px(cx - 9, headY - 8, 18, 4, "#d7ddd8");
-    px(cx - 11, headY - 4, 22, 13, "#c7d0ca");
-    px(cx - 9, headY + 9, 18, 3, "#9aa8a1");
-    px(cx - 7, headY - 2, 14, 9, "#111816");
-    px(cx - 4, headY + 1, 2, 2, "#8fe3d0");
-    px(cx + 3, headY + 1, 2, 2, "#8fe3d0");
-    px(cx - 2, headY + 5, 5, 1, "#5c7a6f");
-    px(cx - 14, headY + 1, 3, 8, "#9aa8a1");
-    px(cx + 11, headY + 1, 3, 8, "#9aa8a1");
-    px(cx - 1, headY - 15, 2, 8, "#9aa8a1");
-    px(cx - 3, headY - 18, 4, 4, "#f2c05a");
-    px(cx - 2, headY - 17, 2, 1, "#ffe1ad");
-    px(cx - 9, headY + 13, 18, 14, "#c7d0ca");
-    px(cx - 7, headY + 15, 14, 10, "#33423b");
-    px(cx - 3, headY + 17, 7, 2, "#8fe3d0");
-    px(cx - 3, headY + 21, 4, 1, "#5c7a6f");
-    px(cx - 13, headY + 15, 3, 9, "#9aa8a1");
-    px(cx + 10, headY + 15, 3, 9, "#9aa8a1");
-    px(cx - 13, headY + 24, 3, 2, "#7d8b84");
-    px(cx + 10, headY + 24, 3, 2, "#7d8b84");
-    ctx.globalAlpha = 0.55;
-    px(cx - 10, 76, 20, 1, "#7ce0c8");
+    px(cx - 9, headY - 8, 18, 4, "#e0f2fe");
+    px(cx - 11, headY - 4, 22, 13, "#bae6fd");
+    px(cx - 9, headY + 9, 18, 3, "#7dd3fc");
+    px(cx - 7, headY - 2, 14, 9, "#081018");
+    px(cx - 4, headY + 1, 2, 2, "#38bdf8");
+    px(cx + 3, headY + 1, 2, 2, "#38bdf8");
+    px(cx - 2, headY + 5, 5, 1, "#06b6d4");
+    px(cx - 14, headY + 1, 3, 8, "#38bdf8");
+    px(cx + 11, headY + 1, 3, 8, "#38bdf8");
+    px(cx - 1, headY - 15, 2, 8, "#7dd3fc");
+    px(cx - 3, headY - 18, 4, 4, "#38bdf8");
+    px(cx - 2, headY - 17, 2, 1, "#ffffff");
+    px(cx - 9, headY + 13, 18, 14, "#bae6fd");
+    px(cx - 7, headY + 15, 14, 10, "#0f172a");
+    px(cx - 3, headY + 17, 7, 2, "#38bdf8");
+    px(cx - 3, headY + 21, 4, 1, "#10b981");
+    px(cx - 13, headY + 15, 3, 9, "#7dd3fc");
+    px(cx + 10, headY + 15, 3, 9, "#7dd3fc");
+    px(cx - 13, headY + 24, 3, 2, "#0284c7");
+    px(cx + 10, headY + 24, 3, 2, "#0284c7");
+    ctx.globalAlpha = 0.65;
+    px(cx - 10, 76, 20, 1, "#38bdf8");
     ctx.globalAlpha = 1;
   }
   function drawWhiteboard() {
-    px(338, 14, 124, 60, "#5a4c3e");
+    px(338, 14, 124, 60, "#4e4e4e");
     px(342, 18, 116, 52, palette().whiteboard);
-    px(348, 24, 12, 12, "#d7a75e");
-    px(364, 24, 12, 12, "#7fa4c4");
-    px(380, 24, 12, 12, "#83b497");
+    px(348, 24, 12, 12, "#acacac");
+    px(364, 24, 12, 12, "#9e9e9e");
+    px(380, 24, 12, 12, "#a7a7a7");
     px(348, 42, 26, 2, "#8d928b");
     px(348, 47, 34, 2, "#a1a59d");
     px(348, 52, 20, 2, "#a1a59d");
     for (let i = 0; i < 6; i += 1) {
       const bh = 4 + i * 5 % 14;
-      px(424 + i * 6, 60 - bh, 4, bh, i % 2 ? "#7b9fbd" : "#cf9c67");
+      px(424 + i * 6, 60 - bh, 4, bh, i % 2 ? "#9a9a9a" : "#a3a3a3");
     }
-    px(336, 74, 128, 2, "#3f342a");
+    px(336, 74, 128, 2, "#363636");
   }
   function drawClock() {
     const p = palette();
-    px(318, 20, 20, 20, "#5a4c3e");
+    px(318, 20, 20, 20, "#4e4e4e");
     circle(328, 30, 8, p.whiteboard);
     const hour = minutes / 60 % 12;
     const minute = minutes % 60;
-    line(328, 30, 328 + Math.sin(hour / 12 * Math.PI * 2 - Math.PI / 2) * 4, 30 + Math.cos(hour / 12 * Math.PI * 2 - Math.PI / 2) * 4, "#3a352f");
-    line(328, 30, 328 + Math.sin(minute / 60 * Math.PI * 2 - Math.PI / 2) * 6, 30 + Math.cos(minute / 60 * Math.PI * 2 - Math.PI / 2) * 6, "#9a5a38");
-    px(327, 29, 2, 2, "#5c4c3d");
+    line(328, 30, 328 + Math.sin(hour / 12 * Math.PI * 2 - Math.PI / 2) * 4, 30 + Math.cos(hour / 12 * Math.PI * 2 - Math.PI / 2) * 4, "#363636");
+    line(328, 30, 328 + Math.sin(minute / 60 * Math.PI * 2 - Math.PI / 2) * 6, 30 + Math.cos(minute / 60 * Math.PI * 2 - Math.PI / 2) * 6, "#656565");
+    px(327, 29, 2, 2, "#4e4e4e");
   }
   function drawPlant(x, y) {
     const p = palette();
@@ -1084,7 +1088,7 @@
     drawPlant(1, 316);
     px(454, 334, 2, 36, p.lamp);
     px(448, 328, 14, 6, p.lampShade);
-    px(453, 330, 4, 2, "#ffd9a0");
+    px(453, 330, 4, 2, "#dddddd");
     px(26, 334, 428, 24, p.chair);
     px(30, 338, 420, 14, p.chairLight);
     for (let i = 0; i < 3; i += 1) {
@@ -1105,9 +1109,9 @@
     px(282, 368, 2, 10, p.deskDark);
     px(204, 362, 8, 5, p.mug);
     px(212, 363, 2, 3, p.mug);
-    px(220, 361, 1, 2, "rgba(229,201,167,.55)");
+    px(220, 361, 1, 2, "rgba(204, 204, 204, .55)");
     px(246, 360, 22, 6, p.paper);
-    px(248, 361, 18, 1, "#a8a397");
+    px(248, 361, 18, 1, "#a3a3a3");
     resting.forEach((session, index) => {
       var _a;
       if (((_a = getFx(session.id, t)) == null ? void 0 : _a.kind) === "walk") drawLoungePerson(LOUNGE_X[index], session, index, t, true);
@@ -1129,33 +1133,33 @@
     const headX = toward > 0 ? bodyX + bodyW - 2 : bodyX - headW + 2;
     const headY = bodyY - 4 + (paused ? 1 : 0);
     px(bodyX - 2, bodyY + bodyH + 4, bodyW + 4, 2, "rgba(0, 0, 0, .18)");
-    px(bodyX, bodyY, bodyW, bodyH, "#5a4a3c");
-    px(bodyX + 3, bodyY + 2, bodyW - 6, 2, "#6e5946");
+    px(bodyX, bodyY, bodyW, bodyH, "#4c4c4c");
+    px(bodyX + 3, bodyY + 2, bodyW - 6, 2, "#5c5c5c");
     const tailWave = paused ? -2 : Math.sin(t / 120) * 2;
     const tailX = toward > 0 ? bodyX - 2 : bodyX + bodyW;
     const tailDir = toward > 0 ? -1 : 1;
-    px(tailX, bodyY + 1, 3, 2, "#5a4a3c");
-    px(tailX + tailDir * 3, bodyY - 1 + tailWave, 2, 3, "#5a4a3c");
-    px(tailX + tailDir * 5, bodyY - 3 + tailWave, 2, 2, "#5a4a3c");
-    px(headX, headY, headW, headH, "#5a4a3c");
-    px(headX + 1, headY - 2, 2, 3, "#5a4a3c");
-    px(headX + headW - 3, headY - 2, 2, 3, "#5a4a3c");
-    px(headX + 1, headY - 1, 1, 1, "#c98f7d");
-    px(headX + headW - 2, headY - 1, 1, 1, "#c98f7d");
-    px(toward > 0 ? headX + headW - 3 : headX + 2, headY + 3, 1, 1, "#f2d77e");
-    px(toward > 0 ? headX + headW - 1 : headX, headY + 5, 1, 1, "#d9a7a0");
+    px(tailX, bodyY + 1, 3, 2, "#4c4c4c");
+    px(tailX + tailDir * 3, bodyY - 1 + tailWave, 2, 3, "#4c4c4c");
+    px(tailX + tailDir * 5, bodyY - 3 + tailWave, 2, 2, "#4c4c4c");
+    px(headX, headY, headW, headH, "#4c4c4c");
+    px(headX + 1, headY - 2, 2, 3, "#4c4c4c");
+    px(headX + headW - 3, headY - 2, 2, 3, "#4c4c4c");
+    px(headX + 1, headY - 1, 1, 1, "#9a9a9a");
+    px(headX + headW - 2, headY - 1, 1, 1, "#9a9a9a");
+    px(toward > 0 ? headX + headW - 3 : headX + 2, headY + 3, 1, 1, "#d6d6d6");
+    px(toward > 0 ? headX + headW - 1 : headX, headY + 5, 1, 1, "#b1b1b1");
     if (paused) {
-      px(bodyX + 3, bodyY + bodyH - 1, 6, 2, "#4b3c31");
-      px(bodyX + 12, bodyY + bodyH - 1, 6, 2, "#4b3c31");
-      px(headX + (toward > 0 ? headW + 2 : -3), headY - 6, 1, 4, "#f2d77e");
-      px(headX + (toward > 0 ? headW + 3 : -2), headY - 6, 2, 1, "#f2d77e");
+      px(bodyX + 3, bodyY + bodyH - 1, 6, 2, "#3e3e3e");
+      px(bodyX + 12, bodyY + bodyH - 1, 6, 2, "#3e3e3e");
+      px(headX + (toward > 0 ? headW + 2 : -3), headY - 6, 1, 4, "#d6d6d6");
+      px(headX + (toward > 0 ? headW + 3 : -2), headY - 6, 2, 1, "#d6d6d6");
       return;
     }
     const legOffsets = [3, 7, 13, 17];
     legOffsets.forEach((offset, index) => {
       const swing = Math.sin(t / 90 + index * (Math.PI / 2));
       const lift = swing > 0.35 ? 1 : 0;
-      px(bodyX + offset, bodyY + bodyH - 1, 2, 3 + lift, "#4b3c31");
+      px(bodyX + offset, bodyY + bodyH - 1, 2, 3 + lift, "#3e3e3e");
     });
   }
   function drawEffects(t) {
@@ -1259,7 +1263,7 @@
     px(0, 308, W, 2, rgba(p.floorLine, 0.7));
     if (level > 0.35) {
       ctx.globalAlpha = 0.045 * level;
-      ctx.fillStyle = "#ffd7a0";
+      ctx.fillStyle = "#dcdcdc";
       ctx.beginPath();
       ctx.moveTo(20, 76);
       ctx.lineTo(126, 76);
@@ -1277,14 +1281,14 @@
     drawPlant(1, 78);
     px(90, 0, 1, 7, p.chair);
     px(80, 7, 21, 3, p.lamp);
-    px(84, 8, 13, 1, level < 0.5 ? "#ffd9a0" : p.lampShade);
+    px(84, 8, 13, 1, level < 0.5 ? "#dddddd" : p.lampShade);
     px(386, 0, 1, 7, p.chair);
     px(376, 7, 21, 3, p.lamp);
-    px(380, 8, 13, 1, level < 0.5 ? "#ffd9a0" : p.lampShade);
+    px(380, 8, 13, 1, level < 0.5 ? "#dddddd" : p.lampShade);
     const darkness = 1 - level;
     if (darkness > 0.15) {
       ctx.globalAlpha = darkness * 0.04;
-      ctx.fillStyle = "#ffc07a";
+      ctx.fillStyle = "#c8c8c8";
       ctx.fillRect(0, 0, W, H);
       ctx.globalAlpha = 1;
       warmGlow(90, 135, 126, darkness * 0.19);
@@ -1447,6 +1451,7 @@
     list.scrollTop = scrollTop;
   }
   function deskHitHtml(session, index) {
+    var _a;
     const col = index % 4;
     const row = Math.floor(index / 4);
     const x = DESK_X[col];
@@ -1459,11 +1464,12 @@
       `;
     }
     const tone = toneOf(session);
+    const brand = ((_a = window.NutBrand) == null ? void 0 : _a.engineMeta(session.engine)) || {};
     return `
-      <button class="desk-hit group-${tone}" type="button" data-id="${session.id}" style="left:${(x + 52) / W * 100}%;top:${(y - 12) / H * 100}%;width:${DESK_W / W * 100}%;height:${104 / H * 100}%;" aria-label="${esc(session.title)}，${esc(session.agent)}，${esc(statusLabel(session))}，${session.progress}%">
+      <button class="desk-hit group-${tone}" type="button" data-id="${session.id}" style="left:${(x + 52) / W * 100}%;top:${(y - 12) / H * 100}%;width:${DESK_W / W * 100}%;height:${104 / H * 100}%;" aria-label="${esc(session.title)}，${esc(session.agent)}，${esc(session.engineLabel || "")}，${esc(statusLabel(session))}，${session.progress}%">
         <span class="state-badge ${tone}" aria-hidden="true">${badgeIcon(tone)}</span>
         <span class="desk-label">
-          <span class="desk-name"><span class="task-name">${esc(session.title)}</span>${session.subagentCount ? `<span class="desk-subs">${session.subagentCount} 助手</span>` : ""}</span>
+          <span class="desk-name"><span class="desk-engine" style="--brand:${brand.color || "var(--accent)"}" title="${esc(session.engineLabel || "")}">${brand.svg || ""}</span><span class="task-name">${esc(session.title)}</span>${session.subagentCount ? `<span class="desk-subs">${session.subagentCount} 助手</span>` : ""}</span>
           <span class="desk-progress"><i style="width:${Math.max(0, Math.min(100, session.progress))}%"></i></span>
         </span>
       </button>
@@ -1569,6 +1575,11 @@
         "div",
         { class: "nut-office-model" },
         UI.h("span", { class: `model-dot ${dotTone}`.trim() }),
+        employee.engine && employee.engine !== "auto" ? UI.engineBadge(employee.engine, {
+          label: employee.engineLabel || employee.engine,
+          size: 13,
+          showLabel: false
+        }) : null,
         modelLabel,
         UI.h("span", { class: "muted" }, model ? `${workload.running || 0} 请求` : "")
       ),
@@ -1719,7 +1730,7 @@
     const session = findSession(hit.dataset.id);
     if (!session) return "";
     const index = sessions.indexOf(session);
-    const color = SHIRTS[index % SHIRTS.length] || "#5f7d8c";
+    const color = SHIRTS[index % SHIRTS.length] || "#787878";
     const alert = session.needsUser && session.escalation ? `<div class="hc-note alert">${esc(session.escalation.question)}</div>` : "";
     return `
       <div class="hc-head">

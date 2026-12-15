@@ -195,6 +195,8 @@ export function defaultVoice() {
     sttFormat: 'json',
     /** 可选：外部识别命令（按行输出 JSON），跨平台接 sherpa-onnx / whisper.cpp */
     sttCommand: '',
+    /** 可选：固定麦克风（ffmpeg dshow 名字）；空字符串表示跟随 Windows 默认 */
+    inputDevice: '',
     /** 可选：外部朗读命令（文本从 stdin 进），跨平台接 piper 等 */
     ttsCommand: '',
     /** 朗读引擎：edge = 微软神经语音（在线、免费接口）；system = 本机系统语音 */
@@ -203,6 +205,16 @@ export function defaultVoice() {
     edgeVoice: 'zh-CN-XiaoxiaoNeural',
     /** Edge 语速百分比，8 表示 +8% */
     edgeRate: 8,
+    /**
+     * 识别到的语音是否直接送进对话。
+     * 默认关闭：先在独立语音页里做「只显示、不回答」的识别测试，
+     * 避免识别错误、回声或误唤醒直接触发模型回复。
+     */
+    chatEnabled: false,
+    /** 中控台直接对话：打开后任何识别到的话都直接发送，不再要求先说唤醒词 */
+    directChat: false,
+    /** 只在中控台打开且聚焦时监听；主窗口的对话页不再占用麦克风 */
+    consoleOnly: true,
     /** 唤醒后保持连续对话，回答完继续听 */
     continuous: true,
     /** 朗读时允许用户直接插话 */

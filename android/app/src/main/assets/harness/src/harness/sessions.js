@@ -24,6 +24,11 @@ export const MAX_CHILDREN_PER_AGENT = 100;
 /** 根任务 depth=0，子 Agent depth=1，最多再往下两层。 */
 export const MAX_SUBAGENT_DEPTH = 2;
 
+function workerId(value) {
+  const id = String(value || '').toLowerCase().replace(/[^a-z0-9-]/g, '').slice(0, 40);
+  return id === 'builtin' ? '' : id;
+}
+
 /** 读一个会话。 */
 export function readSession(core, sid) {
   const value = core.state.get(`${SESSION_PREFIX}${sid}`, null);
@@ -48,7 +53,14 @@ function normalizeSession(value, sid) {
       : [],
     serialGroup: String(value.serialGroup || ''),
     serialIndex: Number.isFinite(value.serialIndex) ? Number(value.serialIndex) : 0,
-    worker: value.worker === 'opencode' ? 'opencode' : '',
+    worker: workerId(value.worker),
+    workerRequested: workerId(value.workerRequested),
+    workerLabel: String(value.workerLabel || '').slice(0, 60),
+    workerVersion: String(value.workerVersion || '').slice(0, 60),
+    workerState: ['idle', 'starting', 'running', 'waiting', 'fallback', 'done', 'error'].includes(value.workerState)
+      ? value.workerState
+      : 'idle',
+    workerNote: String(value.workerNote || '').slice(0, 300),
     workerSessionId: String(value.workerSessionId || ''),
     workerModel: String(value.workerModel || '').slice(0, 120),
     workerLastMessageId: String(value.workerLastMessageId || ''),
@@ -237,7 +249,14 @@ export function createTask(core, input = {}) {
     serialGroup: String(input.serialGroup || ''),
     serialIndex: Number(input.serialIndex) || 0,
     workdir: String(input.workdir || '').slice(0, 400),
-    worker: input.worker === 'opencode' ? 'opencode' : '',
+    worker: workerId(input.worker),
+    workerRequested: workerId(input.workerRequested),
+    workerLabel: String(input.workerLabel || '').slice(0, 60),
+    workerVersion: String(input.workerVersion || '').slice(0, 60),
+    workerState: ['idle', 'starting', 'running', 'waiting', 'fallback', 'done', 'error'].includes(input.workerState)
+      ? input.workerState
+      : 'idle',
+    workerNote: String(input.workerNote || '').slice(0, 300),
     workerSessionId: '',
     workerModel: '',
     workerLastMessageId: '',
@@ -277,6 +296,16 @@ export function updateSession(core, sid, patch = {}, options = {}) {
   if (patch.maxRounds !== undefined) next.maxRounds = Math.min(120, Math.max(1, Number(patch.maxRounds) || next.maxRounds));
   if (patch.notify !== undefined) next.notify = Boolean(patch.notify);
   if (patch.device !== undefined) next.device = String(patch.device).slice(0, 120);
+  if (patch.worker !== undefined) next.worker = workerId(patch.worker);
+  if (patch.workerRequested !== undefined) next.workerRequested = workerId(patch.workerRequested);
+  if (patch.workerLabel !== undefined) next.workerLabel = String(patch.workerLabel || '').slice(0, 60);
+  if (patch.workerVersion !== undefined) next.workerVersion = String(patch.workerVersion || '').slice(0, 60);
+  if (patch.workerState !== undefined) {
+    next.workerState = ['idle', 'starting', 'running', 'waiting', 'fallback', 'done', 'error'].includes(patch.workerState)
+      ? patch.workerState
+      : next.workerState || 'idle';
+  }
+  if (patch.workerNote !== undefined) next.workerNote = String(patch.workerNote || '').slice(0, 300);
   if (patch.workerSessionId !== undefined) next.workerSessionId = String(patch.workerSessionId || '').slice(0, 120);
   if (patch.workerModel !== undefined) next.workerModel = String(patch.workerModel || '').slice(0, 120);
   if (patch.workerLastMessageId !== undefined) next.workerLastMessageId = String(patch.workerLastMessageId || '').slice(0, 120);

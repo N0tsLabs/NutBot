@@ -1,0 +1,340 @@
+<!doctype html>
+<html lang="zh-CN" data-accent="mono">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>方案 C · 轨道</title>
+<link rel="stylesheet" href="base.css">
+<style>
+  .stage { padding: 5.2vh 5.4vw 4.4vh; }
+
+  .top, .foot {
+    display: flex; justify-content: space-between; align-items: center;
+    font-size: calc(var(--u) * .95); color: var(--faint);
+  }
+  .brand b { color: var(--dim); font-weight: 500; }
+  .brand i { font-style: normal; margin-left: .6em; }
+  .foot { border-top: 1px solid var(--line); padding-top: 1.6vh; margin-top: auto; }
+
+  /* ---------- 轨道 ---------- */
+  .orbit {
+    position: absolute; left: 50%; top: 50%;
+    width: min(84vh, 84vw); height: min(84vh, 84vw);
+    transform: translate(-50%, -50%);
+  }
+  .orbit svg { width: 100%; height: 100%; overflow: visible; display: block; }
+  .orbit svg * { vector-effect: non-scaling-stroke; fill: none; }
+  .ring { stroke: rgba(255, 255, 255, .18); stroke-width: 1; }
+  .ring.att { stroke: var(--accent); }
+  .dashed { stroke: rgba(255, 255, 255, .22); stroke-width: 1; stroke-dasharray: 1 11; }
+  .tick { stroke: rgba(255, 255, 255, .16); stroke-width: 1; }
+  .tick.long { stroke: rgba(255, 255, 255, .34); }
+  .track { stroke: rgba(255, 255, 255, .14); stroke-width: 1; }
+  .prog { stroke: var(--fg); stroke-width: 1.5; }
+  .sweep { stroke: var(--fg); stroke-linecap: round; }
+  .wave { stroke: var(--fg); stroke-width: 1; }
+  .node { fill: var(--fg); stroke: none; }
+  .node.off { fill: none; stroke: var(--ghost); stroke-width: 1; }
+  .node.ask { fill: var(--accent); }
+  .leader { stroke: var(--accent); stroke-width: 1; stroke-dasharray: 2 5; }
+
+  .labels { position: absolute; inset: 0; pointer-events: none; }
+  .lab {
+    position: absolute;
+    font-family: var(--mono);
+    font-size: calc(var(--u) * .82);
+    color: var(--dim);
+    white-space: nowrap;
+    transition: color .3s;
+  }
+  .lab.off { color: var(--ghost); }
+
+  /* ---------- 中心 ---------- */
+  .core {
+    position: absolute; inset: 0;
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    text-align: center;
+  }
+  .clock {
+    font-family: var(--mono);
+    font-size: clamp(44px, 12.5vh, 140px);
+    font-weight: 300;
+    letter-spacing: -.04em;
+    line-height: 1;
+  }
+  .word {
+    margin-top: 2.6vh;
+    font-size: clamp(20px, 4.2vh, 48px);
+    font-weight: 400;
+    letter-spacing: .02em;
+  }
+  .word.attention { color: var(--accent); }
+  .sub { margin-top: 1vh; font-size: calc(var(--u) * 1.2); color: var(--dim); min-height: 1.5em; max-width: 30em; }
+
+  /* ---------- 两侧 ---------- */
+  .side { position: absolute; top: 50%; transform: translateY(-50%); width: 21vw; display: flex; flex-direction: column; gap: 2.2vh; }
+  .side.left { left: 5.4vw; }
+  .side.right { right: 5.4vw; top: 6.4vh; transform: none; }
+  .side h3 {
+    margin: 0 0 .4vh;
+    font-family: var(--mono); font-weight: 400; font-size: calc(var(--u) * .85);
+    color: var(--faint); letter-spacing: .06em;
+  }
+  .item { opacity: 0; transform: translateY(6px); transition: opacity .45s ease, transform .6s var(--ease); }
+  .item.in { opacity: 1; transform: none; }
+  .item .t { font-size: calc(var(--u) * 1.28); color: var(--fg); }
+  .item .m { display: flex; align-items: center; gap: .8em; margin-top: .7vh; font-family: var(--mono); font-size: calc(var(--u) * .86); color: var(--faint); }
+  .item .m .pct { width: 3em; text-align: right; color: var(--dim); }
+
+  .ask .t { color: var(--accent); font-size: calc(var(--u) * 1.5); }
+  .ask .d { margin-top: .8vh; font-family: var(--mono); font-size: calc(var(--u) * .88); color: var(--dim); overflow-wrap: anywhere; }
+  .ask .who { margin-top: .8vh; font-size: calc(var(--u) * .9); color: var(--faint); }
+  .acts { margin-top: 1.6vh; display: flex; gap: 8px; }
+  .act {
+    appearance: none; font: inherit; font-family: var(--mono); font-size: calc(var(--u) * .92);
+    color: var(--dim); border: 1px solid var(--line-2); background: transparent;
+    border-radius: 6px; padding: .4em .9em; cursor: pointer; transition: color .15s, border-color .15s;
+  }
+  .act kbd { font: inherit; color: var(--faint); margin-right: .5em; }
+  .act.yes { border-color: var(--accent); color: var(--accent); }
+  .act:hover { color: var(--fg); border-color: var(--fg); }
+</style>
+</head>
+<body>
+<div class="stage">
+  <header class="top sec">
+    <span class="brand"><b>坚果</b><i class="mono">/ 中控台</i></span>
+    <span class="mono" id="topRight">屏幕 02</span>
+  </header>
+
+  <div class="orbit" id="orbit">
+    <svg viewBox="-500 -500 1000 1000" id="svg" aria-hidden="true">
+      <g id="ticks"></g>
+      <circle class="ring" id="ring" r="420"/>
+      <circle class="dashed" id="dashed" r="480"/>
+      <g id="arcs"></g>
+      <path class="sweep" id="sweep" d=""/>
+      <path class="wave" id="wave" d=""/>
+      <line class="leader" id="leader" x1="0" y1="-420" x2="0" y2="-420"/>
+      <g id="nodes"></g>
+    </svg>
+    <div class="labels" id="labels"></div>
+    <div class="core">
+      <div class="clock" id="clock">--:--</div>
+      <div class="word" id="word">待命</div>
+      <div class="sub" id="sub">有什么需要我做的吗</div>
+    </div>
+  </div>
+
+  <aside class="side left" id="tasks"></aside>
+  <aside class="side right" id="ask"></aside>
+
+  <footer class="foot sec">
+    <span class="mono" id="footL">—</span>
+    <span class="mono" id="footR">—</span>
+  </footer>
+</div>
+
+<script src="mock.js"></script>
+<script>
+(function () {
+  'use strict';
+  var $ = function (s) { return document.querySelector(s); };
+  var NS = 'http://www.w3.org/2000/svg';
+  var svg = $('#svg'), ticksG = $('#ticks'), arcsG = $('#arcs'), nodesG = $('#nodes');
+  var ring = $('#ring'), dashed = $('#dashed'), sweep = $('#sweep'), wave = $('#wave'), leader = $('#leader');
+  var labels = $('#labels');
+
+  var TEXT = {
+    idle: ['待命', '有什么需要我做的吗'],
+    listen: ['聆听中', '你说，我在听'],
+    think: ['思考中', '正在想怎么回答'],
+    speak: ['正在说', ''],
+    work: ['执行中', '2 个任务在跑 · 约 6 分钟'],
+    approve: ['需要确认', '删除 12 个临时文件']
+  };
+
+  /* 极坐标：角度从 12 点方向顺时针 */
+  function pt(r, deg) {
+    var a = deg * Math.PI / 180;
+    return [r * Math.sin(a), -r * Math.cos(a)];
+  }
+  function arc(r, a0, a1) {
+    var p0 = pt(r, a0), p1 = pt(r, a1);
+    var large = Math.abs(a1 - a0) > 180 ? 1 : 0;
+    return 'M' + p0[0].toFixed(2) + ' ' + p0[1].toFixed(2) + ' A' + r + ' ' + r + ' 0 ' + large + ' 1 ' + p1[0].toFixed(2) + ' ' + p1[1].toFixed(2);
+  }
+  function el(name, attrs, parent) {
+    var n = document.createElementNS(NS, name);
+    for (var k in attrs) n.setAttribute(k, attrs[k]);
+    (parent || svg).appendChild(n);
+    return n;
+  }
+
+  /* 刻度环 */
+  for (var i = 0; i < 120; i++) {
+    var long = i % 10 === 0;
+    var a = pt(438, i * 3), b = pt(long ? 456 : 446, i * 3);
+    el('line', { x1: a[0], y1: a[1], x2: b[0], y2: b[1], 'class': 'tick' + (long ? ' long' : '') }, ticksG);
+  }
+
+  /* 设备节点 */
+  var devEls = DECK.data.devices.map(function (d, n) {
+    var c = el('circle', { r: 4.5, 'class': 'node' + (d.online ? '' : ' off') }, nodesG);
+    var lab = document.createElement('div');
+    lab.className = 'lab' + (d.online ? '' : ' off');
+    lab.textContent = d.name;
+    labels.appendChild(lab);
+    return { c: c, lab: lab, base: 300 + n * 47, speed: 1.1 + n * 0.18, d: d };
+  });
+
+  var askNode = el('circle', { r: 6, 'class': 'node ask' }, nodesG);
+  askNode.style.display = 'none';
+
+  var askStart = 0, speakTimer = null;
+
+  var lastState = null, lastApproved = null;
+  function render(D) {
+    var st = D.state;
+    if (st === lastState && D.approved === lastApproved) return;   // 挂机/强调色切换不重播
+    lastState = st; lastApproved = D.approved;
+    var t = TEXT[st];
+    var word = $('#word');
+    word.classList.toggle('attention', st === 'approve');
+    ring.classList.toggle('att', st === 'approve');
+    DECK.decode(word, t[0]);
+
+    clearInterval(speakTimer);
+    var sub = $('#sub');
+    if (st === 'speak') {
+      var chars = Array.from(D.data.say), n = 0;
+      sub.textContent = '';
+      speakTimer = setInterval(function () { sub.textContent += chars[n++] || ''; if (n >= chars.length) clearInterval(speakTimer); }, 38);
+    } else if (st === 'approve' && D.approved) {
+      DECK.decode(sub, D.approved === 'yes' ? '已允许，继续执行' : '已拒绝');
+    } else {
+      DECK.decode(sub, t[1], { dur: 380 });
+    }
+
+    // 任务弧
+    arcsG.innerHTML = '';
+    var tasks = $('#tasks');
+    if (st === 'work') {
+      D.data.tasks.forEach(function (task, n) {
+        var a0 = 236 + n * 44;
+        el('path', { d: arc(462, a0, a0 + 34), 'class': 'track' }, arcsG);
+        el('path', { d: arc(462, a0, a0 + 34 * task.progress), 'class': 'prog' }, arcsG);
+      });
+      tasks.innerHTML = '<h3>任务</h3>' + D.data.tasks.map(function (task) {
+        return '<div class="item"><div class="t">' + task.title + '</div><div class="m"><span class="bar"><i style="width:' +
+          (task.progress * 100) + '%"></i><b style="left:' + (task.progress * 100) + '%"></b></span><span class="pct">' +
+          Math.round(task.progress * 100) + '%</span><span>' + task.eta + '</span></div></div>';
+      }).join('');
+    } else {
+      tasks.innerHTML = '';
+    }
+    reveal(tasks);
+
+    // 待确认
+    var ask = $('#ask');
+    if (st === 'approve') {
+      var a = D.data.approval;
+      ask.innerHTML = '<div class="item ask"><div class="t">' + a.title + '</div><div class="d">' + a.detail +
+        '</div><div class="who">' + a.device + ' · 风险 ' + a.risk + '</div><div class="acts">' +
+        '<button class="act yes" data-act="yes"><kbd>A</kbd>允许</button><button class="act" data-act="no"><kbd>D</kbd>拒绝</button></div></div>';
+      askStart = performance.now();
+      askNode.style.display = '';
+    } else {
+      ask.innerHTML = '';
+      askNode.style.display = 'none';
+    }
+    reveal(ask);
+  }
+
+  function reveal(root) {
+    var items = root.querySelectorAll('.item');
+    for (var i = 0; i < items.length; i++) {
+      (function (n, k) { setTimeout(function () { n.classList.add('in'); }, 90 + k * 90); })(items[i], i);
+    }
+  }
+
+  $('#ask').addEventListener('click', function (e) {
+    var b = e.target.closest('[data-act]');
+    if (b) DECK.decide(b.dataset.act === 'yes');
+  });
+
+  $('#footL').textContent = DECK.data.devices.filter(function (d) { return d.online; }).length + ' / ' + DECK.data.devices.length + ' 设备在线';
+  $('#footR').textContent = DECK.data.model + ' · 额度 ' + Math.round(DECK.data.quota * 100) + '%';
+
+  setInterval(function () { $('#clock').textContent = DECK.clock().hm; }, 1000);
+  $('#clock').textContent = DECK.clock().hm;
+
+  /* ---------- 动画 ---------- */
+  function frame(now) {
+    var t = now / 1000;
+    var st = DECK.state;
+    dashed.setAttribute('transform', 'rotate(' + (t * 0.5 % 360).toFixed(3) + ')');
+
+    // 设备节点沿轨道缓慢运行
+    devEls.forEach(function (n) {
+      var deg = n.base + t * n.speed;
+      var p = pt(420, deg);
+      n.c.setAttribute('cx', p[0].toFixed(2));
+      n.c.setAttribute('cy', p[1].toFixed(2));
+      var q = pt(505, deg);
+      n.lab.style.left = (50 + q[0] / 10) + '%';
+      n.lab.style.top = (50 + q[1] / 10) + '%';
+      var s = Math.sin(deg * Math.PI / 180), c = Math.cos(deg * Math.PI / 180);
+      var tx = s > 0.25 ? '0' : (s < -0.25 ? '-100%' : '-50%');
+      var ty = Math.abs(s) > 0.25 ? '-50%' : (c > 0 ? '0' : '-100%');
+      n.lab.style.transform = 'translate(' + tx + ',' + ty + ')';
+    });
+
+    // 语音：内圈声纹
+    if (st === 'listen' || st === 'speak') {
+      var peak = st === 'listen' ? 34 : 22;
+      var env = 0.35 + 0.65 * DECK.level(t * 0.9, 2);
+      var d = '';
+      for (var deg = 0; deg <= 360; deg += 2) {
+        var th = deg * Math.PI / 180;
+        var lv = peak * env * (Math.sin(th * 5 + t * 4.2) * 0.5 + Math.sin(th * 9 - t * 6.3) * 0.28 + Math.sin(th * 3 + t * 2.1) * 0.42);
+        var p = pt(300 + lv, deg);
+        d += (deg === 0 ? 'M' : 'L') + p[0].toFixed(1) + ' ' + p[1].toFixed(1);
+      }
+      wave.setAttribute('d', d + 'Z');
+    } else if (wave.getAttribute('d')) {
+      wave.setAttribute('d', '');
+    }
+
+    // 思考：一段亮弧绕环扫描
+    if (st === 'think') {
+      var head = (t * 46) % 360;
+      sweep.setAttribute('d', arc(420, head - 70, head));
+      sweep.style.opacity = .28;
+      sweep.setAttribute('stroke-width', 1.5);
+    } else if (sweep.getAttribute('d')) {
+      sweep.setAttribute('d', '');
+    }
+
+    // 待确认：顶部节点脉冲 + 引线
+    if (st === 'approve') {
+      var k = (now - askStart) / 1000;
+      var pulse = 0.5 + 0.5 * Math.sin(k * 3.2);
+      askNode.setAttribute('r', (5 + pulse * 3).toFixed(2));
+      askNode.style.opacity = (0.55 + pulse * 0.45).toFixed(2);
+      var grow = Math.min(1, k / 0.7);
+      var x = 468 * (1 - Math.pow(1 - grow, 3));
+      leader.setAttribute('x2', x.toFixed(1));
+    } else if (leader.getAttribute('x2') !== '0') {
+      leader.setAttribute('x2', '0');
+    }
+
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+
+  DECK.on(render);
+})();
+</script>
+</body>
+</html>

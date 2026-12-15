@@ -1,4 +1,4 @@
-var _a, _b, _c, _d, _e, _f;
+var _a, _b, _c, _d, _e, _f, _g;
 import { buildDesignContext } from "./design-context.js";
 const STATUS_LABEL = {
   queued: "排队中",
@@ -51,6 +51,7 @@ const SCHEDULE_STATUS = {
 };
 const ROUTES = [
   ["assistant", "对话"],
+  ["voice", "语音"],
   ["approvals", "审批"],
   ["console", "办公室"],
   ["automation", "自动化"],
@@ -60,6 +61,7 @@ const ROUTES = [
 ];
 const PAGE_META = {
   assistant: ["对话", "和它说一句话，它自己决定做什么"],
+  voice: ["语音", "只显示它听到的内容，不会自动发给 AI"],
   approvals: ["审批", "需要你决定的动作，手机和电脑共用同一个收件箱"],
   console: ["办公室", "所有会话的实时状态"],
   connect: ["连接", "设备与渠道：把手机、电脑和 IM 接进来"],
@@ -316,6 +318,7 @@ const state = {
   route: "assistant",
   mode: localStorage.getItem("n0ts.mode") === "console" ? "console" : "software",
   bootstrap: null,
+  server: null,
   devices: [],
   tasks: [],
   skills: [],
@@ -325,6 +328,12 @@ const state = {
   modelQuery: "",
   modelTab: "providers",
   team: { employees: [], presets: [], loaded: false },
+  workers: [],
+  workerOptions: [],
+  workerDefault: "",
+  live: { tasks: [], main: null, updatedAt: "", loading: false },
+  liveTimer: null,
+  liveDebounce: null,
   modelRequests: { models: {}, active: [], updatedAt: "", scope: "local" },
   modelRequestsTimer: null,
   pageCache: /* @__PURE__ */ new Map(),
@@ -391,12 +400,13 @@ const state = {
 const $ = (selector, root = document) => root.querySelector(selector);
 const view = () => $("#view");
 const UI = window.NutUI || {};
+const Brand = window.NutBrand || {};
 const THEME_KEY = "n0ts.theme";
 function applyTheme(theme, persist = true) {
   var _a2, _b2, _c2;
   const next = theme === "light" ? "light" : "dark";
   document.documentElement.dataset.theme = next;
-  (_a2 = document.querySelector('meta[name="theme-color"]')) == null ? void 0 : _a2.setAttribute("content", next === "light" ? "#eae7e0" : "#131511");
+  (_a2 = document.querySelector('meta[name="theme-color"]')) == null ? void 0 : _a2.setAttribute("content", next === "light" ? "#f3f6fa" : "#050a0f");
   const icon = $("#theme-icon");
   const label = $("#theme-label");
   if (icon) icon.textContent = next === "light" ? "☀" : "☾";
@@ -418,7 +428,20 @@ function toggleTheme() {
   saveThemeToServer(next);
 }
 applyTheme(localStorage.getItem(THEME_KEY) || "dark", false);
+window.addEventListener("storage", (event) => {
+  if (event.key === THEME_KEY && (event.newValue === "light" || event.newValue === "dark")) {
+    applyTheme(event.newValue, false);
+  }
+});
 (_a = $("#theme-toggle")) == null ? void 0 : _a.addEventListener("click", toggleTheme);
+(_b = $("#command-deck-open")) == null ? void 0 : _b.addEventListener("click", () => {
+  var _a2;
+  if ((_a2 = window.n0tsDesktop) == null ? void 0 : _a2.openConsole) {
+    window.n0tsDesktop.openConsole().catch((err) => toast(`中控台打开失败：${err.message}`, true));
+  } else {
+    window.open("/command-deck.html", "_blank", "noopener");
+  }
+});
 const SIDEBAR_KEY = "n0ts.sidebarCollapsed";
 function applySidebarCollapsed(collapsed, persist = true) {
   const app = $("#app");
@@ -435,7 +458,7 @@ function toggleSidebar() {
   var _a2;
   applySidebarCollapsed(!((_a2 = $("#app")) == null ? void 0 : _a2.classList.contains("sidebar-collapsed")));
 }
-(_b = $("#sidebar-collapse")) == null ? void 0 : _b.addEventListener("click", toggleSidebar);
+(_c = $("#sidebar-collapse")) == null ? void 0 : _c.addEventListener("click", toggleSidebar);
 applySidebarCollapsed(localStorage.getItem(SIDEBAR_KEY) === "1", false);
 const MODE_KEY = "n0ts.mode";
 function applyMode(mode, persist = true) {
@@ -456,7 +479,7 @@ function toggleMode() {
   if (state.route === "console") navigate("assistant");
   else navigate("console");
 }
-(_c = $("#console-toggle")) == null ? void 0 : _c.addEventListener("click", toggleMode);
+(_d = $("#console-toggle")) == null ? void 0 : _d.addEventListener("click", toggleMode);
 function h(tag, attrs = {}, ...children) {
   const node = document.createElement(tag);
   for (const [key, value] of Object.entries(attrs || {})) {
@@ -870,7 +893,7 @@ function toast(message, bad = false) {
   }, 2800);
 }
 async function api(path, options = {}) {
-  var _a2;
+  var _a2, _b2;
   let response;
   const method = options.method || "GET";
   const timeoutMs = Number(options.timeoutMs) || (method === "GET" ? 8e3 : 3e4);
@@ -904,7 +927,12 @@ async function api(path, options = {}) {
     if (state.route !== "login") showLogin();
     throw new Error("访问令牌无效");
   }
-  if (!response.ok) throw new Error(((_a2 = data == null ? void 0 : data.error) == null ? void 0 : _a2.message) || `HTTP ${response.status}`);
+  if (!response.ok) {
+    const error = new Error(((_a2 = data == null ? void 0 : data.error) == null ? void 0 : _a2.message) || `HTTP ${response.status}`);
+    error.status = response.status;
+    error.code = ((_b2 = data == null ? void 0 : data.error) == null ? void 0 : _b2.code) || "";
+    throw error;
+  }
   return data;
 }
 async function apiPublic(path, options = {}) {
@@ -941,7 +969,7 @@ async function apiPublic(path, options = {}) {
   return data;
 }
 async function boot() {
-  var _a2, _b2, _c2, _d2, _e2, _f2, _g, _h, _i, _j, _k, _l;
+  var _a2, _b2, _c2, _d2, _e2, _f2, _g2, _h, _i, _j, _k, _l;
   const hashToken = new URLSearchParams(location.hash.replace(/^#/, "")).get("t");
   if (hashToken) {
     state.token = hashToken;
@@ -994,7 +1022,7 @@ async function boot() {
     renderUpdateBox();
     renderUpdateBadge();
   });
-  (_h = (_g = window.n0tsDesktop) == null ? void 0 : _g.onOpenSession) == null ? void 0 : _h.call(_g, (sid) => {
+  (_h = (_g2 = window.n0tsDesktop) == null ? void 0 : _g2.onOpenSession) == null ? void 0 : _h.call(_g2, (sid) => {
     void openSessionFromOffice(sid || "main");
   });
   (_j = (_i = window.n0tsDesktop) == null ? void 0 : _i.onNavigate) == null ? void 0 : _j.call(_i, (route) => {
@@ -1070,6 +1098,8 @@ async function refreshAll() {
     refreshOnlineDevices(),
     refreshOutbox(),
     refreshSessions(),
+    refreshWorkers(),
+    refreshLive(),
     refreshBalance(),
     api("/api/config").then((data) => {
       var _a2, _b2, _c2;
@@ -1105,6 +1135,10 @@ async function refreshAll() {
     refreshOnlineDevices();
   }, 1e4);
   void refreshLinkState();
+  clearInterval(state.liveTimer);
+  state.liveTimer = setInterval(() => {
+    if (document.visibilityState === "visible") void refreshLive();
+  }, 4e3);
   clearInterval(state.outboxTimer);
   state.outboxTimer = setInterval(refreshOutbox, 15e3);
 }
@@ -1181,7 +1215,20 @@ function renderRunningTasks() {
   const box = $("#running-tasks");
   if (!box) return;
   const current = state.chat.sessionId || "main";
-  const tasks = (((_a2 = state.chat.sessions) == null ? void 0 : _a2.tasks) || []).filter((task) => task.status === "running" && !task.archived && task.id !== current);
+  const live = (state.live.tasks || []).filter((task) => task.status === "running" && task.id !== current);
+  const fallback = (((_a2 = state.chat.sessions) == null ? void 0 : _a2.tasks) || []).filter((task) => task.status === "running" && !task.archived && task.id !== current && !live.some((item) => item.id === task.id)).map((task) => ({
+    id: task.id,
+    title: task.title,
+    engine: task.engine || task.worker || "builtin",
+    engineLabel: task.engineLabel,
+    members: [{
+      worker: task.engine || task.worker || "builtin",
+      workerLabel: task.engineLabel,
+      model: task.workerModel || task.modelLabel || task.model,
+      status: task.status
+    }]
+  }));
+  const tasks = [...live, ...fallback];
   if (!tasks.length) {
     box.classList.add("hidden");
     box.replaceChildren();
@@ -1196,10 +1243,11 @@ function renderRunningTasks() {
       "button",
       {
         class: "running-chip",
-        title: task.title,
+        title: `${task.title}${task.engineLabel ? ` · ${task.engineLabel}` : ""}`,
         onclick: () => switchSession(task.id)
       },
       h("span", { class: "running-dot" }),
+      UI.agentStack(task.members || [], { max: 2, size: 18 }),
       h("span", { class: "running-name" }, task.title)
     )),
     extra > 0 ? h("span", { class: "running-more", title: tasks.slice(8).map((task) => task.title).join("\n") }, `+${extra}`) : null
@@ -1214,19 +1262,21 @@ function renderOnlineDevices() {
   if (((_a2 = state.conn) == null ? void 0 : _a2.online) === false) {
     text.textContent = "连接断开";
     dot.className = "dot off";
-    if (button) button.title = "和大脑的连接已断开，点击查看设备";
+    if (button) button.title = "和本机内核的连接已断开，点击查看设备";
     return;
   }
+  const serverOffline = Boolean(state.server && !state.server.connected);
   const devices = state.devices || [];
   const online = devices.filter((device) => device.online !== false);
   const total = devices.length;
   if (!total) {
-    text.textContent = "设备检测中…";
-    dot.className = "dot off";
-    if (button) button.title = "正在读取设备列表";
+    text.textContent = serverOffline ? "本地可用 · 服务器离线" : "设备检测中…";
+    dot.className = `dot ${serverOffline ? "on" : "off"}`;
+    if (button) button.title = serverOffline ? "本地功能正常，服务器离线，后台会自动重连" : "正在读取设备列表";
     return;
   }
-  text.textContent = online.length === total ? `${online.length} 台设备在线` : `${online.length}/${total} 台在线`;
+  const baseText = online.length === total ? `${online.length} 台设备在线` : `${online.length}/${total} 台在线`;
+  text.textContent = serverOffline ? `${baseText} · 服务器离线` : baseText;
   dot.className = `dot ${online.length ? "on" : "off"}`;
   if (button) {
     button.title = online.length ? `在线：${online.map((device) => device.name).join("、")}` : "没有在线设备，点击查看";
@@ -1303,7 +1353,7 @@ function renderOfficeFooter() {
   const pending = tasks.filter((task) => ["waiting", "blocked"].includes(task.status)).length;
   const devices = state.devices || [];
   const online = devices.filter((device) => device.online !== false).length;
-  const syncText = ((_b2 = state.conn) == null ? void 0 : _b2.online) === false ? "重连中" : "实时同步";
+  const syncText = state.server ? state.server.connected ? "服务器已连接" : "本地可用 · 服务器离线" : ((_b2 = state.conn) == null ? void 0 : _b2.online) === false ? "重连中" : "实时同步";
   const left = h(
     "span",
     { class: "app-status-left" },
@@ -1369,12 +1419,13 @@ function connectEvents() {
     if (state.route === "automation") render({ silent: true });
   });
   source.addEventListener("chat.event", (event) => {
-    var _a3, _b2, _c2, _d2, _e2, _f2, _g;
+    var _a3, _b2, _c2, _d2, _e2, _f2, _g2;
     const payload = JSON.parse(event.data);
     const sid = payload.sessionId || "main";
     const current = state.chat.sessionId || "main";
     if (["session.created", "session.updated", "run.end", "message"].includes(payload.type)) {
       scheduleSessionRefresh();
+      scheduleLiveRefresh();
     }
     if (payload.type === "session.updated" && payload.session) noteSessionStatus(payload.session);
     if (payload.type === "session.created" && payload.session) {
@@ -1387,6 +1438,14 @@ function connectEvents() {
     }
     if (payload.type === "message" && ((_c2 = (_b2 = (_a3 = payload.message) == null ? void 0 : _a3.roundtable) == null ? void 0 : _b2.memo) == null ? void 0 : _c2.needsUser)) {
       notifyRoundtableDecision(payload.message);
+    }
+    if (payload.type === "voice.partial") {
+      updateVoiceDemoPartial(payload.text || "");
+      return;
+    }
+    if (payload.type === "voice.heard") {
+      pushVoiceDemoFinal(payload.text || "", payload.at);
+      return;
     }
     if (payload.type === "voice.state") {
       applyVoiceState(payload.voice || {});
@@ -1404,7 +1463,7 @@ function connectEvents() {
       if (payload.type === "approval") {
         (_e2 = (_d2 = window.NutBotNative) == null ? void 0 : _d2.notifyApproval) == null ? void 0 : _e2.call(_d2, payload.tool || "工具调用", approvalDetailText({ args: payload.args || {} }));
       } else {
-        (_g = (_f2 = window.NutBotNative) == null ? void 0 : _f2.cancelApproval) == null ? void 0 : _g.call(_f2);
+        (_g2 = (_f2 = window.NutBotNative) == null ? void 0 : _f2.cancelApproval) == null ? void 0 : _g2.call(_f2);
       }
       void refreshApprovals().then(() => {
         if (state.route === "approvals") render({ silent: true });
@@ -1468,8 +1527,10 @@ function connectEvents() {
       state.chat.lastRun = payload;
       updateChatChrome();
       updateChatMeta();
-      if (state.route === "assistant") refreshChat().catch(() => {
-      });
+      if (state.route === "assistant") {
+        setTimeout(() => refreshChat().catch(() => {
+        }), 650);
+      }
       return;
     }
   });
@@ -1504,7 +1565,7 @@ function sendSystemNotification({ title, body, sid = "main", tag = "" }) {
   }
   if (typeof Notification === "undefined" || Notification.permission !== "granted") return false;
   try {
-    const note = new Notification(named, { body, tag: tag || void 0, icon: "/icon.png" });
+    const note = new Notification(named, { body, tag: tag || void 0, icon: "/icon.png?v=2" });
     note.onclick = () => {
       window.focus();
       if (sid && sid !== "main") void openSessionFromOffice(sid);
@@ -1584,15 +1645,16 @@ function setConn(online, text) {
   if (state.route === "console") renderOfficeFooter();
 }
 async function refreshLinkState() {
-  var _a2, _b2, _c2;
-  if (((_a2 = state.bootstrap) == null ? void 0 : _a2.mode) !== "client" || ((_b2 = state.conn) == null ? void 0 : _b2.online) !== false) return;
+  var _a2, _b2;
+  if (((_a2 = state.bootstrap) == null ? void 0 : _a2.mode) !== "client") return;
   try {
-    const data = await apiPublic("/api/bootstrap");
-    if ((_c2 = data == null ? void 0 : data.server) == null ? void 0 : _c2.connected) {
-      state.bootstrap = { ...state.bootstrap, ...data };
-      setConn(true, "已连接");
-    }
+    const data = await apiPublic("/api/health");
+    state.server = (data == null ? void 0 : data.server) || null;
+    if ((_b2 = state.server) == null ? void 0 : _b2.connected) setConn(true, "服务器已连接");
+    else setConn(true, "本地可用 · 服务器离线");
   } catch (e) {
+    state.server = { connected: false, lastError: "本机内核不可达" };
+    setConn(false, "本机内核不可达");
   }
 }
 function openMobileSidebar() {
@@ -1871,7 +1933,7 @@ function upsertChatMessage(message) {
 }
 function inlineText(text) {
   const fragment = document.createDocumentFragment();
-  const pattern = /(\*\*[^*]+\*\*|`[^`\n]+`)/g;
+  const pattern = /(\*\*[^*\n]+\*\*|`[^`\n]+`|\[[^\]\n]+\]\(https?:\/\/[^\s)]+\))/g;
   let last = 0;
   let match;
   while (match = pattern.exec(text)) {
@@ -1881,10 +1943,22 @@ function inlineText(text) {
       const strong = document.createElement("strong");
       strong.textContent = token.slice(2, -2);
       fragment.append(strong);
-    } else {
+    } else if (token.startsWith("`")) {
       const code = document.createElement("code");
       code.textContent = token.slice(1, -1);
       fragment.append(code);
+    } else {
+      const linkMatch = token.match(/^\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)$/);
+      if (linkMatch) {
+        const anchor = document.createElement("a");
+        anchor.href = linkMatch[2];
+        anchor.textContent = linkMatch[1];
+        anchor.target = "_blank";
+        anchor.rel = "noopener noreferrer";
+        fragment.append(anchor);
+      } else {
+        fragment.append(document.createTextNode(token));
+      }
     }
     last = pattern.lastIndex;
   }
@@ -1896,24 +1970,87 @@ function richText(text) {
   const parts = String(text || "").split("```");
   parts.forEach((part, index) => {
     if (index % 2 === 1) {
+      const langMatch = part.match(/^([a-zA-Z0-9_+-]+)\r?\n/);
+      const lang = langMatch ? langMatch[1] : "";
+      const raw = (langMatch ? part.slice(langMatch[0].length) : part.replace(/^\r?\n/, "")).replace(/\r?\n$/, "");
+      const wrap = document.createElement("div");
+      wrap.className = "md-code-wrap";
+      const head = document.createElement("div");
+      head.className = "md-code-head";
+      const label = document.createElement("span");
+      label.textContent = lang || "code";
+      const copyBtn = document.createElement("button");
+      copyBtn.type = "button";
+      copyBtn.className = "md-code-copy";
+      copyBtn.textContent = "复制";
+      copyBtn.addEventListener("click", async () => {
+        const ok = await copy(raw);
+        copyBtn.textContent = ok ? "已复制" : "失败";
+        setTimeout(() => {
+          copyBtn.textContent = "复制";
+        }, 1400);
+      });
+      head.append(label, copyBtn);
       const pre = document.createElement("pre");
       pre.className = "md-code";
       const code = document.createElement("code");
-      code.textContent = part.replace(/^[a-zA-Z0-9_-]+\n/, "").replace(/\n$/, "");
+      code.textContent = raw;
       pre.append(code);
-      fragment.append(pre);
+      wrap.append(head, pre);
+      fragment.append(wrap);
       return;
     }
+    let blankRun = 0;
     for (const line of part.split("\n")) {
       if (!line.trim()) {
-        fragment.append(document.createElement("br"));
+        blankRun += 1;
+        if (blankRun === 1) {
+          const spacer = document.createElement("div");
+          spacer.className = "md-gap";
+          fragment.append(spacer);
+        }
+        continue;
+      }
+      blankRun = 0;
+      const heading = line.match(/^\s*(#{1,3})\s+(.*)$/);
+      if (heading) {
+        const hEl = document.createElement(`h${heading[1].length + 1}`);
+        hEl.className = `md-h md-h${heading[1].length}`;
+        hEl.append(inlineText(heading[2]));
+        fragment.append(hEl);
+        continue;
+      }
+      if (/^\s*[-*_]{3,}\s*$/.test(line)) {
+        fragment.append(document.createElement("hr"));
+        continue;
+      }
+      const quote = line.match(/^\s*>\s?(.*)$/);
+      if (quote) {
+        const qEl = document.createElement("div");
+        qEl.className = "md-quote";
+        qEl.append(inlineText(quote[1]));
+        fragment.append(qEl);
+        continue;
+      }
+      const ordered = line.match(/^\s*(\d+\.)\s+(.*)$/);
+      if (ordered) {
+        const row2 = document.createElement("div");
+        row2.className = "md-li md-ol";
+        const num = document.createElement("span");
+        num.className = "md-ol-num";
+        num.textContent = ordered[1];
+        row2.append(num, inlineText(ordered[2]));
+        fragment.append(row2);
         continue;
       }
       const bullet = line.match(/^\s*[-*]\s+(.*)$/);
       const row = document.createElement("div");
       if (bullet) {
         row.className = "md-li";
-        row.append(document.createTextNode("• "), inlineText(bullet[1]));
+        const dot = document.createElement("span");
+        dot.className = "md-li-dot";
+        dot.textContent = "•";
+        row.append(dot, inlineText(bullet[1]));
       } else {
         row.className = "md-p";
         row.append(inlineText(line));
@@ -2438,7 +2575,11 @@ function fmtElapsed(ms) {
   return `${hours} 小时 ${minutes % 60} 分`;
 }
 function taskCardNode(card) {
+  var _a2, _b2;
   const [, tone] = SESSION_STATUS[card.status] || ["", "idle"];
+  const task = (((_a2 = state.chat.sessions) == null ? void 0 : _a2.tasks) || []).find((item) => item.id === card.id) || null;
+  const liveTask = (state.live.tasks || []).find((item) => item.id === card.id) || null;
+  const engine = (task == null ? void 0 : task.engine) || (task == null ? void 0 : task.worker) || (liveTask == null ? void 0 : liveTask.engine) || "builtin";
   return h(
     "div",
     { class: "task-card" },
@@ -2446,8 +2587,10 @@ function taskCardNode(card) {
       "div",
       { class: "task-card-head" },
       h("span", { class: `dot ${tone}` }),
+      UI.engineBadge(engine, { label: (task == null ? void 0 : task.engineLabel) || (liveTask == null ? void 0 : liveTask.engineLabel), size: 14 }),
       h("strong", {}, card.title || "任务"),
-      card.summary ? h("span", { class: "muted small" }, card.summary) : null
+      card.summary ? h("span", { class: "muted small" }, card.summary) : null,
+      ((_b2 = liveTask == null ? void 0 : liveTask.members) == null ? void 0 : _b2.length) > 1 ? UI.agentStack(liveTask.members, { max: 3, size: 18, onclick: () => openLivePanel(card.id) }) : null
     ),
     h(
       "div",
@@ -2460,8 +2603,8 @@ function taskCardNode(card) {
         class: "ghost sm",
         onclick: () => {
           switchSession(card.id).then(() => {
-            var _a2;
-            return (_a2 = $("#chat-input")) == null ? void 0 : _a2.focus();
+            var _a3;
+            return (_a3 = $("#chat-input")) == null ? void 0 : _a3.focus();
           });
         }
       }, "插一句话")
@@ -2582,11 +2725,10 @@ function chatNodes() {
     ), "state:activity", state.chat.activity));
   }
   if (state.chat.streaming) {
-    nodes.push(keyed(h(
-      "div",
-      { class: "chat-msg assistant" },
-      h("div", { class: "chat-bubble streaming" }, state.chat.streaming)
-    ), "state:streaming", "streaming"));
+    const streamBubble = h("div", { class: "chat-bubble streaming" });
+    streamBubble.dataset.raw = state.chat.streaming;
+    streamBubble.append(richText(state.chat.streaming));
+    nodes.push(keyed(h("div", { class: "chat-msg assistant" }, streamBubble), "state:streaming", "streaming"));
   }
   if (chatBusy() && !state.chat.streaming && !state.chat.activity && !state.chat.approvals.length) {
     nodes.push(keyed(h(
@@ -2716,7 +2858,10 @@ function renderChatList(options = {}) {
     } else if (((cached == null ? void 0 : cached.node) || existing) && key === "state:streaming") {
       node = ((_b2 = cached == null ? void 0 : cached.node) == null ? void 0 : _b2.isConnected) ? cached.node : existing;
       const bubble = node == null ? void 0 : node.querySelector(".chat-bubble");
-      if (bubble) bubble.textContent = state.chat.streaming;
+      if (bubble && bubble.dataset.raw !== state.chat.streaming) {
+        bubble.dataset.raw = state.chat.streaming;
+        bubble.replaceChildren(richText(state.chat.streaming));
+      }
     } else if (((cached == null ? void 0 : cached.node) || existing) && key === "state:activity") {
       node = ((_c2 = cached == null ? void 0 : cached.node) == null ? void 0 : _c2.isConnected) ? cached.node : existing;
       const text = node == null ? void 0 : node.querySelector(".chat-activity-text");
@@ -2754,7 +2899,10 @@ function updateStreamingBubble() {
     bubble = h("div", { class: "chat-bubble streaming" });
     list.append(h("div", { class: "chat-msg assistant" }, bubble));
   }
-  if (bubble.textContent !== state.chat.streaming) bubble.textContent = state.chat.streaming;
+  if (bubble.dataset.raw !== state.chat.streaming) {
+    bubble.dataset.raw = state.chat.streaming;
+    bubble.replaceChildren(richText(state.chat.streaming));
+  }
   if (nearBottom) list.scrollTop = list.scrollHeight;
 }
 function updateChatChrome() {
@@ -2958,7 +3106,13 @@ async function refreshChat(sid = state.chat.sessionId) {
     api("/api/approvals").catch(() => null)
   ]);
   if (seq !== chatLoadSeq || sid !== state.chat.sessionId) return;
-  state.chat.messages = collapseAssistantFragments(normalizeChatMessages(data.messages || []));
+  const fetched = normalizeChatMessages(data.messages || []);
+  const fetchedIds = new Set(fetched.map((message) => message.id).filter(Boolean));
+  const newest = fetched.reduce((max, message) => Math.max(max, Date.parse(message.at) || 0), 0);
+  const keep = (state.chat.messages || []).filter((message) => (message == null ? void 0 : message.id) && !fetchedIds.has(message.id) && (Date.parse(message.at) || 0) >= newest);
+  state.chat.messages = collapseAssistantFragments(
+    normalizeChatMessages([...fetched, ...keep])
+  );
   state.chat.hasMore = Boolean(data.hasMore);
   state.chat.loaded = true;
   const known = new Set(state.chat.approvals.map((item) => item.id));
@@ -2973,8 +3127,16 @@ async function refreshSessions() {
   var _a2;
   const data = await api("/api/sessions").catch(() => null);
   if (!data) return;
-  state.chat.sessions = { main: data.main, tasks: data.tasks || [] };
-  trackSessionStatuses(data.tasks || []);
+  const tasks = data.tasks || [];
+  const subagents = data.subagents || [];
+  state.chat.sessions = { main: data.main, tasks, subagents };
+  trackSessionStatuses(tasks);
+  if (state.chat.sessionId !== "main" && !sessionById(state.chat.sessionId)) {
+    focusAssistantComposer();
+    void refreshChat("main").catch(() => {
+    });
+    toast("会话不存在，已返回主会话", true);
+  }
   if (state.chat.sessionId === "main") {
     if (((_a2 = data.main) == null ? void 0 : _a2.status) === "running") {
       state.chat.pending = true;
@@ -2988,7 +3150,7 @@ async function refreshSessions() {
       updateChatChrome();
     }
   } else {
-    const task = (data.tasks || []).find((item) => item.id === state.chat.sessionId);
+    const task = sessionById(state.chat.sessionId);
     state.chat.pending = (task == null ? void 0 : task.status) === "running";
     if (!state.chat.pending) {
       state.chat.activity = "";
@@ -3002,6 +3164,238 @@ async function refreshSessions() {
   if (state.route === "console") renderOfficeFooter();
   updateThreadHead();
   updateChatMeta();
+}
+async function refreshWorkers(force = false) {
+  try {
+    const data = await api(`/api/workers${force ? "?refresh=1" : ""}`);
+    state.workers = data.workers || [];
+    state.workerOptions = data.options || [];
+    state.workerDefault = data.default || "";
+  } catch (e) {
+  }
+}
+function scheduleLiveRefresh(delay = 350) {
+  if (state.liveDebounce) clearTimeout(state.liveDebounce);
+  state.liveDebounce = setTimeout(() => {
+    state.liveDebounce = null;
+    void refreshLive();
+  }, delay);
+}
+async function refreshLive() {
+  if (state.live.loading) return;
+  state.live.loading = true;
+  try {
+    const data = await api("/api/live");
+    state.live = {
+      tasks: data.tasks || [],
+      main: data.main || null,
+      updatedAt: (/* @__PURE__ */ new Date()).toISOString(),
+      loading: false
+    };
+    renderLiveWorkers();
+  } catch (e) {
+    state.live.loading = false;
+  }
+}
+function engineMetaOf(id) {
+  return state.workers.find((worker) => worker.id === id) || state.workers.find((worker) => worker.id === "builtin") || { id: id || "builtin", name: id || "内置", icon: id || "builtin", color: "#959595", available: true };
+}
+function engineLabelOf(id) {
+  return engineMetaOf(id).name || id || "内置";
+}
+function shortWorkerVersion(value) {
+  return String(value || "").replace(/^GitHub Copilot CLI\s*/i, "").replace(/^codex-cli\s*/i, "").replace(/^opencode\s*/i, "").replace(/\s*\(Claude Code\)\s*$/i, "").trim().split(/\s+/)[0] || "";
+}
+function liveTaskStatusTone(task) {
+  if (!task) return "off";
+  if (task.status === "running") return "run";
+  if (task.status === "waiting") return "wait";
+  if (task.status === "blocked") return "bad";
+  if (task.status === "review") return "review";
+  return "idle";
+}
+function renderLiveWorkers() {
+  const box = $("#live-workers");
+  if (!box) return;
+  const current = state.chat.sessionId || "main";
+  const tasks = (state.live.tasks || []).filter((task) => task.status === "running" && task.id !== current).slice(0, 6);
+  if (!tasks.length) {
+    box.classList.add("hidden");
+    box.replaceChildren();
+    return;
+  }
+  box.classList.remove("hidden");
+  box.replaceChildren(
+    h(
+      "div",
+      {
+        class: "live-workers-head",
+        role: "button",
+        tabindex: "0",
+        title: "查看所有正在干活的成员",
+        onclick: () => openLivePanel(""),
+        onkeydown: (event) => {
+          if (event.key === "Enter" || event.key === " ") {
+            event.preventDefault();
+            openLivePanel("");
+          }
+        }
+      },
+      h("b", {}, "正在干活"),
+      h("span", { class: "spacer" }),
+      h("span", {}, String(tasks.length))
+    ),
+    ...tasks.map(
+      (task) => h(
+        "button",
+        {
+          class: `live-task${task.id === current ? " current" : ""}`,
+          type: "button",
+          title: `${task.title}${task.lastLine ? ` · ${task.lastLine}` : ""}`,
+          onclick: () => switchSession(task.id)
+        },
+        h("span", { class: "live-task-title" }, task.title || "未命名任务"),
+        UI.agentStack(task.members || [], {
+          className: "live-task-stack",
+          max: 3,
+          size: 20,
+          onclick: (event) => {
+            var _a2;
+            (_a2 = event == null ? void 0 : event.stopPropagation) == null ? void 0 : _a2.call(event);
+            openLivePanel(task.id);
+          }
+        }),
+        h(
+          "span",
+          { class: "live-task-meta" },
+          h("span", { class: `dot ${liveTaskStatusTone(task)}` }),
+          h("span", {}, `${task.engineLabel || engineLabelOf(task.engine)}${task.model ? ` · ${task.model}` : ""}`),
+          (() => {
+            const running = (task.members || []).filter((member) => member.status === "running").length;
+            if (running) return h("span", {}, `${running} 个在跑`);
+            if (task.status === "idle") return h("span", {}, "排队");
+            return null;
+          })()
+        )
+      )
+    )
+  );
+}
+function liveMemberRow(member) {
+  const taskStatus = ["idle", "running", "waiting", "review", "blocked"].includes(member.status) ? member.status : "done";
+  return h(
+    "div",
+    { class: "live-member" },
+    UI.avatar({
+      name: member.employeeName || member.title || "成员",
+      avatar: member.employeeAvatar || (member.employeeName ? member.employeeName.slice(0, 1) : "·"),
+      color: member.employeeColor || member.workerColor || "var(--accent)",
+      size: "sm"
+    }),
+    h(
+      "div",
+      { class: "live-member-name" },
+      h("b", {}, member.employeeName || (member.isSubagent ? member.title : "主执行")),
+      h(
+        "small",
+        {},
+        `${member.workerLabel || engineLabelOf(member.worker)}${member.workerVersion ? ` ${shortWorkerVersion(member.workerVersion)}` : ""}${member.modelLabel || member.model ? ` · ${member.modelLabel || member.model}` : ""}${member.isSubagent ? " · 子 Agent" : ""}`
+      )
+    ),
+    h(
+      "div",
+      { class: "live-member-side" },
+      UI.taskTag(taskStatus),
+      h("button", {
+        class: "ghost sm",
+        onclick: () => {
+          closeModal();
+          switchSession(member.sessionId);
+        }
+      }, member.isSubagent ? "查看" : "进入")
+    )
+  );
+}
+function liveGroupNode(task) {
+  const head = h(
+    "div",
+    { class: "live-group-head" },
+    UI.engineBadge(task.engine || "builtin", { label: task.engineLabel || engineLabelOf(task.engine) }),
+    h("b", {}, task.title || "未命名任务"),
+    h("span", { class: "spacer" }),
+    UI.taskTag(task.status),
+    h("button", {
+      class: "ghost sm",
+      onclick: () => {
+        closeModal();
+        switchSession(task.id);
+      }
+    }, "进入任务")
+  );
+  return h(
+    "div",
+    { class: "live-group" },
+    head,
+    ...(task.members || []).map(liveMemberRow),
+    h(
+      "div",
+      { class: "live-member", style: "grid-template-columns:1fr" },
+      h(
+        "div",
+        { class: "live-member-name" },
+        h("small", {}, task.lastLine || (task.status === "review" ? "等待验收" : "正在执行"))
+      )
+    )
+  );
+}
+function renderLivePanel(taskId = "") {
+  const tasks = (state.live.tasks || []).filter((task) => !taskId || task.id === taskId);
+  const main = state.live.main;
+  const content = h(
+    "div",
+    { class: "live-panel" },
+    h(
+      "div",
+      { class: "live-panel-top" },
+      h("span", { class: "muted small" }, state.live.updatedAt ? `更新于 ${fmtTime(state.live.updatedAt)}` : "实时状态"),
+      h("span", { class: "spacer" }),
+      h("button", {
+        class: "ghost sm",
+        onclick: async () => {
+          await refreshLive();
+          openLivePanel(taskId);
+        }
+      }, "刷新"),
+      h("button", {
+        class: "ghost sm",
+        onclick: () => {
+          closeModal();
+        }
+      }, "关闭")
+    ),
+    main && !taskId ? liveGroupNode({
+      id: "main",
+      title: main.title || "主助理",
+      status: "running",
+      engine: "builtin",
+      engineLabel: "内置",
+      members: main.members || [],
+      lastLine: "正在和你对话"
+    }) : null,
+    ...tasks.map(liveGroupNode),
+    !tasks.length && !(main && !taskId) ? h("div", { class: "empty" }, h("span", { class: "big" }, "·"), "现在没有在干活的任务") : null
+  );
+  openModal(h(
+    "div",
+    { class: "modal-shell" },
+    h("div", { class: "modal-head" }, h("h3", {}, taskId ? "任务现场" : "正在干活")),
+    h("div", { class: "modal-body" }, content)
+  ), { className: "live-panel-modal", live: true });
+  state.liveOpenTask = taskId;
+}
+function openLivePanel(taskId = "") {
+  state.liveOpenTask = taskId;
+  renderLivePanel(taskId);
 }
 function balanceTone(provider) {
   if (provider.status === "error") return "bad";
@@ -3386,11 +3780,22 @@ function openBalanceModal(force = false) {
   const next = document.querySelector(".modal.balance-modal");
   if (next) next.scrollTop = scrollTop;
 }
+function sessionById(id) {
+  if (!id || id === "main") return state.chat.sessions.main || null;
+  for (const list of [state.chat.sessions.tasks, state.chat.sessions.subagents]) {
+    const hit = (list || []).find((item) => item.id === id);
+    if (hit) return hit;
+  }
+  return null;
+}
+function isMissingSessionError(err) {
+  return (err == null ? void 0 : err.status) === 404 || (err == null ? void 0 : err.code) === "session_missing" || /会话不存在|已不存在|已删除|not found/i.test(String((err == null ? void 0 : err.message) || ""));
+}
 function currentSession() {
   if (state.chat.sessionId === "main") {
     return state.chat.sessions.main || { id: "main", title: "主会话", kind: "main", status: "idle" };
   }
-  return state.chat.sessions.tasks.find((task) => task.id === state.chat.sessionId) || null;
+  return sessionById(state.chat.sessionId);
 }
 function chatBusy() {
   var _a2;
@@ -3757,6 +4162,11 @@ async function openSessionPickerAsync() {
             }
           },
           h("span", { class: `task-tag ${tone}` }, tagLabel),
+          UI.engineBadge(session.engine || session.worker || "builtin", {
+            label: session.engineLabel,
+            size: 14,
+            showLabel: false
+          }),
           h(
             "span",
             { class: "copy" },
@@ -4111,8 +4521,17 @@ function openSessionManager() {
   }
 }
 async function switchSession(sid) {
-  if (state.chat.sessionId === sid) return;
-  state.chat.sessionId = sid;
+  const id = String(sid || "main");
+  if (state.chat.sessionId === id) return;
+  if (id !== "main" && !sessionById(id)) {
+    await refreshSessions().catch(() => {
+    });
+    if (!sessionById(id)) {
+      toast("会话不存在，可能已被删除", true);
+      return;
+    }
+  }
+  state.chat.sessionId = id;
   state.chat.messages = [];
   state.chat.streaming = "";
   state.chat.pending = false;
@@ -4126,15 +4545,39 @@ async function switchSession(sid) {
   renderRunningTasks();
   updateThreadHead();
   try {
-    await refreshChat(sid);
+    await refreshChat(id);
     const session = currentSession();
     if ((session == null ? void 0 : session.worker) === "opencode" && session.workerSessionId) {
-      await api("/api/opencode/sync", { method: "POST", body: { sid } }).catch(() => null);
-      await refreshChat(sid);
+      await api("/api/opencode/sync", { method: "POST", body: { sid: id } }).catch(() => null);
+      await refreshChat(id);
     }
-    await api("/api/sessions/update", { method: "POST", body: { sid, action: "read" } });
+    await api("/api/sessions/update", { method: "POST", body: { sid: id, action: "read" } });
     await refreshSessions();
+    await refreshLive();
   } catch (err) {
+    if (id !== "main" && isMissingSessionError(err)) {
+      state.chat.sessionId = "main";
+      state.chat.messages = [];
+      state.chat.streaming = "";
+      state.chat.pending = false;
+      state.chat.activity = "";
+      state.chat.approvals = [];
+      state.chat.replyTo = null;
+      state.chat.loaded = false;
+      renderReplyBar();
+      updateChatChrome();
+      renderChatList();
+      renderSessionList();
+      renderRunningTasks();
+      updateThreadHead();
+      await refreshSessions().catch(() => {
+      });
+      await refreshChat("main").catch(() => {
+      });
+      navigate("assistant");
+      toast("会话不存在，已返回主会话", true);
+      return;
+    }
     toast(err.message, true);
   }
 }
@@ -4150,19 +4593,50 @@ function updateThreadHead() {
   head.classList.remove("hidden");
   const [label] = SESSION_STATUS[session.status] || ["", "idle"];
   const ended = ["done", "cancelled"].includes(session.status);
-  const engine = session.engine || (session.worker === "opencode" && session.workerReady !== false ? "opencode" : "builtin");
-  const engineLabel = engine === "opencode" ? "OpenCode" : session.worker === "opencode" ? "内置（OpenCode 不可用）" : "内置";
+  const engine = session.engine || session.worker || "builtin";
+  const engineLabel = session.engineLabel || (session.worker && engine === "builtin" ? "内置（引擎不可用）" : engineLabelOf(engine));
+  const workerModel = session.workerModel || session.modelLabel || session.model || "";
+  const liveGroup = (state.live.tasks || []).find((task) => task.id === session.id);
+  const members = (liveGroup == null ? void 0 : liveGroup.members) || (session ? [{
+    worker: engine,
+    workerLabel: engineLabel,
+    model: workerModel,
+    status: session.status,
+    title: session.title
+  }] : []);
   const showDetails = state.chat.threadDetail === true;
   const facts = [
     h("span", {}, "状态 ", h("b", {}, label)),
     session.employeeName || session.roleName ? h("span", {}, "执行者 ", h("b", {}, `${session.employeeName || ""}${session.roleName ? ` · ${session.roleName}` : ""}`)) : null,
-    session.modelLabel || session.model ? h("span", {}, "模型 ", h("b", { class: "mono" }, session.modelLabel || session.model)) : null,
-    engine === "opencode" || session.worker === "opencode" ? h("span", {}, "引擎 ", h("b", {}, engineLabel)) : null,
+    h("span", {}, "引擎 ", UI.engineBadge(engine, { label: engineLabel, size: 14 })),
+    workerModel ? (() => {
+      var _a2;
+      const provider = workerModel.includes("/") ? workerModel.split("/")[0] : ((_a2 = session.model) == null ? void 0 : _a2.includes("/")) ? session.model.split("/")[0] : "";
+      return h(
+        "span",
+        {},
+        "模型 ",
+        provider ? UI.providerDot(provider, { size: 12 }) : null,
+        h("b", { class: "mono", style: provider ? "margin-left:5px" : "" }, workerModel)
+      );
+    })() : null,
+    members.length > 1 ? h("span", {}, "参与者 ", UI.agentStack(members, {
+      max: 4,
+      size: 18,
+      onclick: (event) => {
+        var _a2;
+        (_a2 = event == null ? void 0 : event.preventDefault) == null ? void 0 : _a2.call(event);
+        openLivePanel(session.id);
+      }
+    })) : null,
     h("span", {
       class: "fact-goal",
       title: session.objective || ""
     }, "目标 ", h("b", {}, session.objective || "—"))
   ];
+  if (session.workerNote && ["fallback", "error"].includes(session.workerState)) {
+    facts.push(h("span", { class: "fact-goal", title: session.workerNote }, "引擎提示 ", h("b", { class: "error" }, session.workerNote)));
+  }
   if (session.acceptance && (showDetails || ["review", "waiting", "blocked"].includes(session.status))) {
     facts.push(h("span", {
       class: "fact-goal",
@@ -4172,14 +4646,11 @@ function updateThreadHead() {
   if (showDetails) {
     if (session.workdir) facts.push(h("span", {}, "目录 ", h("b", {}, session.workdir)));
     facts.push(h("span", {}, "预算 ", h("b", {}, `${session.rounds}/${session.maxRounds} 轮`)));
-    if (engine === "opencode" && session.workerModel) {
-      facts.push(h("span", {}, "模型 ", h("b", { class: "mono" }, session.workerModel)));
+    if (session.workerSessionId) {
+      facts.push(h("span", {}, "引擎会话 ", h("b", { class: "mono" }, session.workerSessionId)));
     }
-    if (engine === "opencode" && session.workerSessionId) {
-      facts.push(h("span", {}, "OpenCode 会话 ", h("b", { class: "mono" }, session.workerSessionId)));
-    }
-    if (engine === "opencode") {
-      facts.push(h("span", {}, "OpenCode 权限 ", h("b", {}, session.autoApprove ? "完全权限" : "需批准")));
+    if (engine !== "builtin") {
+      facts.push(h("span", {}, "引擎权限 ", h("b", {}, session.autoApprove ? "完全权限" : "引擎默认/工作区可写")));
     }
   }
   head.replaceChildren(
@@ -4191,6 +4662,10 @@ function updateThreadHead() {
     h(
       "div",
       { class: "thread-actions" },
+      h("button", {
+        class: "ghost sm",
+        onclick: () => openLivePanel(session.id)
+      }, "现场"),
       h("button", {
         class: "ghost sm",
         onclick: () => {
@@ -4260,7 +4735,7 @@ async function openReassignSession(session) {
             "span",
             { class: "copy", style: "margin-left:8px" },
             h("span", { class: "name" }, `${employee.name} · ${employee.role}`),
-            h("span", { class: "last" }, `${employee.modelLabel || "跟随默认模型"} · ${((_a3 = employee.workload) == null ? void 0 : _a3.total) || 0} 个任务`)
+            h("span", { class: "last" }, `${employee.engineLabel || "自动"} · ${employee.modelLabel || "跟随默认模型"} · ${((_a3 = employee.workload) == null ? void 0 : _a3.total) || 0} 个任务`)
           )
         );
       })
@@ -4360,6 +4835,7 @@ function openDirPicker(startPath, onPick) {
   void load(current);
 }
 function openTaskDialog(prefill = {}) {
+  var _a2;
   const title = h("input", { placeholder: "写发布说明" });
   const objective = h("textarea", { rows: "3", placeholder: "要做到什么，写清楚" });
   const acceptance = h("input", { placeholder: "怎么算做完（可选）" });
@@ -4368,12 +4844,22 @@ function openTaskDialog(prefill = {}) {
   objective.value = prefill.objective || "";
   acceptance.value = prefill.acceptance || "";
   workdir.value = prefill.workdir || "";
+  const workerOptions = ((_a2 = state.workerOptions) == null ? void 0 : _a2.length) ? state.workerOptions : [
+    { id: "builtin", name: "内置执行器", builtin: true, available: true },
+    { id: "opencode", name: "OpenCode", available: false }
+  ];
   const engine = h(
     "select",
     {},
     h("option", { value: "" }, "自动选择（推荐）"),
     h("option", { value: "builtin" }, "内置执行器"),
-    h("option", { value: "opencode" }, "OpenCode（未安装时自动回退）")
+    ...workerOptions.filter((worker) => !worker.builtin).map((worker) => {
+      const version = shortWorkerVersion(worker.version);
+      return h("option", {
+        value: worker.id,
+        disabled: !worker.available
+      }, `${worker.name}${version ? ` ${version}` : ""}${worker.available ? "" : "（未安装/未启用）"}`);
+    })
   );
   engine.value = prefill.engine || "";
   const templates = [
@@ -4404,14 +4890,16 @@ function openTaskDialog(prefill = {}) {
           objective: objective.value,
           acceptance: acceptance.value,
           workdir: workdir.value,
-          worker: engine.value === "opencode" ? "opencode" : "",
+          worker: engine.value || "",
+          engine: engine.value || "",
           autoApprove: state.chat.approvalMode === "auto"
         }
       });
       closeModal();
       await refreshSessions();
+      await refreshLive();
       await switchSession(data.session.id);
-      toast(engine.value === "opencode" ? "任务已开好，交给 OpenCode" : "任务已开好，正在跑");
+      toast(engine.value && engine.value !== "builtin" ? `任务已开好，交给 ${engineLabelOf(engine.value)}` : "任务已开好，正在跑");
     } catch (err) {
       toast(err.message, true);
     }
@@ -4615,6 +5103,7 @@ function applyVoiceState(voice = {}) {
   state.voice.phase = voice.phase || (voice.running ? "listening" : "idle");
   if (state.voice.phase !== "speaking") stopVoiceAudio({ quiet: true, server: false });
   updateVoiceOrb();
+  syncVoiceDemo(voice);
 }
 function updateVoiceOrb() {
   const orb = $("#voice-orb");
@@ -4638,9 +5127,101 @@ function updateVoiceOrb() {
     button.classList.toggle("recording", state.voice.ptt || phase === "listening");
   }
 }
+const voiceDemo = { finals: [], partial: "" };
+let voiceDemoAutoTried = false;
+function voiceDemoSeed(history2 = []) {
+  if (voiceDemo.finals.length) return;
+  for (const entry of history2) {
+    const text = String((entry == null ? void 0 : entry.text) || "").trim();
+    if (!text) continue;
+    voiceDemo.finals.push({
+      text,
+      at: entry.at || (/* @__PURE__ */ new Date()).toISOString(),
+      ms: Date.parse(entry.at) || Date.now()
+    });
+  }
+  if (voiceDemo.finals.length > 80) voiceDemo.finals = voiceDemo.finals.slice(-80);
+}
+function updateVoiceDemoPartial(text) {
+  voiceDemo.partial = String(text || "").trim();
+  const el = document.getElementById("voice-demo-partial");
+  if (!el) return;
+  el.textContent = voiceDemo.partial || "等待你说话…";
+  el.classList.toggle("live", Boolean(voiceDemo.partial));
+}
+function pushVoiceDemoFinal(text, at) {
+  const value = String(text || "").trim();
+  if (!value) return;
+  const now = Date.now();
+  const last = voiceDemo.finals[voiceDemo.finals.length - 1];
+  if (last && last.text === value && now - last.ms < 1200) return;
+  voiceDemo.finals.push({ text: value, at: at || new Date(now).toISOString(), ms: now });
+  if (voiceDemo.finals.length > 80) voiceDemo.finals.shift();
+  updateVoiceDemoPartial("");
+  renderVoiceDemoFinals();
+}
+function renderVoiceDemoFinals() {
+  const box = document.getElementById("voice-demo-finals");
+  if (!box) return;
+  const items = voiceDemo.finals.slice().reverse();
+  if (!items.length) {
+    box.replaceChildren(h(
+      "div",
+      { class: "voice-demo-empty muted small" },
+      "还没有识别记录。点「开始识别」后直接说话即可。"
+    ));
+    return;
+  }
+  box.replaceChildren(...items.map((item) => h(
+    "div",
+    { class: "voice-demo-item" },
+    h("span", { class: "voice-demo-time muted small" }, fmtTime(item.at)),
+    h("span", { class: "voice-demo-text" }, item.text)
+  )));
+}
+function syncVoiceDemo(voice = state.voice.status) {
+  const status = voice || {};
+  const running = Boolean(status.running);
+  const enabled = Boolean(status.enabled);
+  const toggle = document.getElementById("voice-demo-toggle");
+  if (toggle) {
+    toggle.textContent = running ? "暂停识别" : enabled ? "继续识别" : "开始识别";
+    toggle.classList.toggle("primary", !running);
+  }
+  const dot = document.getElementById("voice-demo-dot");
+  if (dot) dot.classList.toggle("on", running);
+  const meta = document.getElementById("voice-demo-meta");
+  if (meta) {
+    const bits = [running ? "正在监听" : enabled ? "已暂停" : "未开启"];
+    if (status.engine) bits.push("引擎 " + status.engine);
+    if (status.inputDevice) bits.push("麦克风 " + status.inputDevice);
+    if (status.wakeWord) bits.push("唤醒词「" + status.wakeWord + "」");
+    bits.push(status.chatEnabled ? "会送入对话" : "仅识别，不送入对话");
+    if (status.lastError) bits.push(status.lastError);
+    meta.textContent = bits.join(" · ");
+  }
+}
+async function toggleVoiceDemo() {
+  const status = state.voice.status || {};
+  const next = !status.running;
+  const button = document.getElementById("voice-demo-toggle");
+  if (button) button.disabled = true;
+  try {
+    const result = await api("/api/voice/config", { method: "PUT", body: { enabled: next } });
+    applyVoiceState(result);
+    syncVoiceDemo(result);
+    toast(result.running ? "语音识别已开启，直接说话即可" : "语音识别已暂停");
+  } catch (err) {
+    toast(err.message, true);
+  } finally {
+    if (button) button.disabled = false;
+  }
+}
 function queueVoiceSpeech(text) {
+  var _a2;
   const value = String(text || "").trim();
   if (!value || state.voice.muted) return;
+  if ((_a2 = state.voice.status) == null ? void 0 : _a2.consoleOpen) return;
   state.voice.queue.push(value);
   if (!state.voice.playing) void playNextVoice();
 }
@@ -4704,8 +5285,24 @@ async function playNextVoice() {
       if (state.voice.queue.length) void playNextVoice();
       else finishVoicePlayback();
     }
-  } catch (e) {
+  } catch (err) {
     state.voice.playing = false;
+    if (typeof speechSynthesis !== "undefined") {
+      try {
+        await new Promise((resolve) => {
+          const utterance = new SpeechSynthesisUtterance(text);
+          utterance.lang = "zh-CN";
+          utterance.onend = resolve;
+          utterance.onerror = resolve;
+          speechSynthesis.speak(utterance);
+        });
+        if (generation !== (state.voice.generation || 0)) return;
+        if (state.voice.queue.length) void playNextVoice();
+        else finishVoicePlayback();
+        return;
+      } catch (e) {
+      }
+    }
     if (state.voice.queue.length) void playNextVoice();
     else finishVoicePlayback();
   }
@@ -4791,6 +5388,16 @@ async function previewVoice(voice) {
   } catch (err) {
     state.voice.phase = ((_a2 = state.voice.status) == null ? void 0 : _a2.enabled) ? "listening" : "idle";
     updateVoiceOrb();
+    if (typeof speechSynthesis !== "undefined") {
+      try {
+        const utterance = new SpeechSynthesisUtterance("你好，我是坚果。现在的声音你听得清楚吗？");
+        utterance.lang = "zh-CN";
+        speechSynthesis.speak(utterance);
+        toast("Edge TTS 不可用，已切换系统语音试听");
+        return;
+      } catch (e) {
+      }
+    }
     toast(err.message || "试听失败", true);
   }
 }
@@ -4902,11 +5509,15 @@ async function sendChat() {
 }
 window.NutBotVoice = (text) => {
   state.voice.ptt = false;
-  updatePttButton();
+  const value = String(text || "").trim();
+  if (!value) return;
   const input = $("#chat-input");
-  if (!input) return;
-  input.value = String(text || "").trim();
-  if (input.value) void sendChat();
+  if (input) {
+    input.value = value;
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    if (shouldAutoFocusInput()) input.focus();
+  }
+  toast("语音已识别，确认后再发送");
 };
 window.NutBotOpenSettings = () => {
   if (state.bootstrap) navigate("settings");
@@ -5248,7 +5859,7 @@ function diagnoseCard() {
         ),
         h("div", { style: "display:grid;gap:6px" }, ...data.checks.map((item) => {
           const mark = item.ok ? item.warn ? "!" : "✓" : "✗";
-          const color = item.ok ? item.warn ? "#d19a66" : "var(--green)" : "var(--red)";
+          const color = item.ok ? item.warn ? "#a2a2a2" : "var(--green)" : "var(--red)";
           return h(
             "div",
             { class: "row", style: "gap:8px" },
@@ -5850,6 +6461,72 @@ const views = {
     setTimeout(() => sendOfficeAuth(frame), 150);
     return frame;
   },
+  async voice() {
+    let status = state.voice.status || null;
+    try {
+      status = await api("/api/voice/status");
+      applyVoiceState(status);
+    } catch (e) {
+    }
+    voiceDemoSeed((status == null ? void 0 : status.heardHistory) || []);
+    if (!voiceDemo.partial && (status == null ? void 0 : status.partial)) voiceDemo.partial = status.partial;
+    const toggle = h("button", { id: "voice-demo-toggle", class: "primary", onclick: () => toggleVoiceDemo() }, "开始识别");
+    const clear = h("button", {
+      class: "ghost",
+      onclick: () => {
+        voiceDemo.finals = [];
+        voiceDemo.partial = "";
+        updateVoiceDemoPartial("");
+        renderVoiceDemoFinals();
+      }
+    }, "清空记录");
+    const live = h(
+      "div",
+      { class: "voice-demo-live" },
+      h(
+        "div",
+        { class: "voice-demo-live-head" },
+        h("span", { id: "voice-demo-dot", class: "voice-demo-dot" }),
+        h("span", { class: "muted small" }, "实时识别")
+      ),
+      h("div", { id: "voice-demo-partial", class: "voice-demo-partial" }, "等待你说话…")
+    );
+    setTimeout(() => {
+      updateVoiceDemoPartial(voiceDemo.partial);
+      renderVoiceDemoFinals();
+      syncVoiceDemo(status || state.voice.status);
+      if (!voiceDemoAutoTried && !(status == null ? void 0 : status.running)) {
+        voiceDemoAutoTried = true;
+        setTimeout(() => {
+          var _a2;
+          if (state.route === "voice" && !((_a2 = state.voice.status) == null ? void 0 : _a2.running)) void toggleVoiceDemo();
+        }, 350);
+      }
+    }, 0);
+    return h(
+      "div",
+      { class: "voice-demo" },
+      h(
+        "div",
+        { class: "voice-demo-head" },
+        h(
+          "div",
+          {},
+          h("h2", {}, "语音识别测试"),
+          h("p", { class: "muted small", style: "margin:4px 0 0" }, "这里只做识别测试；真正的语音对话在中控台。")
+        ),
+        h("div", { class: "row", style: "gap:8px" }, toggle, clear)
+      ),
+      live,
+      h(
+        "div",
+        { class: "voice-demo-hint muted small" },
+        "直接说话即可，不用喊唤醒词。中控台开启「语音直接送入对话」后，说话会进入对话；本页只显示识别结果。"
+      ),
+      h("div", { id: "voice-demo-finals", class: "voice-demo-finals" }),
+      h("div", { id: "voice-demo-meta", class: "muted small" }, "正在读取语音状态…")
+    );
+  },
   async approvals() {
     var _a2;
     await refreshApprovals();
@@ -5923,20 +6600,6 @@ const views = {
     const input = h("textarea", { id: "chat-input", rows: "1", placeholder: "和坚果说点什么…" });
     const send = h("button", { id: "chat-send", class: "primary", title: "发送（Enter）", onclick: () => sendChat() }, "↑");
     const stop = h("button", { id: "chat-stop", class: "ghost sm hidden", onclick: () => stopChat() }, "停止");
-    const mic = h("button", {
-      id: "chat-mic",
-      class: "ghost sm",
-      title: "按住说话（默认快捷键 Ctrl+Shift+Space，可在设置里修改）",
-      onpointerdown: (event) => {
-        event.preventDefault();
-        startPushToTalk();
-      },
-      onpointerup: (event) => {
-        event.preventDefault();
-        stopPushToTalk();
-      },
-      onpointerleave: () => stopPushToTalk()
-    }, "🎤 按住说话");
     const status = h("span", { id: "chat-status", class: "muted small" }, "");
     const fileInput = h("input", { id: "chat-image-input", type: "file", multiple: true, class: "hidden" });
     const imagePreview = h("div", { id: "chat-images", class: "chat-images-preview hidden" });
@@ -6028,7 +6691,6 @@ const views = {
       { icon: "📎", label: "文件", hint: "图片、文档，也可以直接粘贴或拖进来", onSelect: () => fileInput.click() },
       { icon: "🎯", label: state.chat.goal ? "目标…" : "设置目标", hint: "让它一轮一轮往下做", onSelect: () => openGoalDialog() },
       { icon: "📋", label: state.chat.planMode ? "退出计划模式" : "计划模式", hint: "先出方案，批准后再执行", onSelect: () => togglePlan() },
-      { icon: "🎤", label: state.voice.ptt ? "停止录音" : "语音输入", hint: "Ctrl+Shift+Space 也可以", onSelect: () => state.voice.ptt ? stopPushToTalk() : startPushToTalk() },
       { icon: "🧹", label: "清空对话", hint: "记忆保留", onSelect: () => clearChat() }
     ]);
     const cyclePermission = () => {
@@ -6077,7 +6739,6 @@ const views = {
       autosizeInput();
       renderPendingImages();
       renderReplyBar();
-      updatePttButton();
       updateGoalBar();
       updateChatMeta();
       renderSessionList();
@@ -6140,20 +6801,6 @@ const views = {
       h(
         "div",
         {
-          id: "voice-orb",
-          class: "voice-orb hidden",
-          role: "button",
-          tabindex: "0",
-          onclick: () => toggleVoiceMode()
-        },
-        h("span", { class: "voice-orb-ring" }),
-        h("span", { class: "voice-orb-core" }),
-        h("span", { class: "voice-orb-label" }, "语音待命"),
-        h("span", { class: "voice-orb-hint" }, "")
-      ),
-      h(
-        "div",
-        {
           class: "chat-composer card",
           ondragover: (event) => event.preventDefault(),
           ondrop: (event) => {
@@ -6172,7 +6819,6 @@ const views = {
           { class: "composer-row" },
           plusMenu.el,
           approvalMenu.el,
-          mic,
           h("span", { class: "spacer" }),
           status,
           stop,
@@ -6449,7 +7095,7 @@ const views = {
     );
   },
   async devices() {
-    var _a2, _b2, _c2, _d2, _e2, _f2, _g, _h, _i, _j, _k, _l;
+    var _a2, _b2, _c2, _d2, _e2, _f2, _g2, _h, _i, _j, _k, _l;
     await refreshDevices();
     const isServer = ((_a2 = state.bootstrap) == null ? void 0 : _a2.mode) === "server";
     const self = (_b2 = state.bootstrap) == null ? void 0 : _b2.device;
@@ -6622,7 +7268,7 @@ const views = {
             h(
               "div",
               { class: "muted small", style: "margin-top:4px" },
-              `epoch ${((_g = (_f2 = state.bootstrap) == null ? void 0 : _f2.harness) == null ? void 0 : _g.keyEpoch) || 1} · 移除设备后更换`
+              `epoch ${((_g2 = (_f2 = state.bootstrap) == null ? void 0 : _f2.harness) == null ? void 0 : _g2.keyEpoch) || 1} · 移除设备后更换`
             )
           ),
           h("button", {
@@ -7045,7 +7691,7 @@ const views = {
     );
   },
   async automation() {
-    var _a2, _b2, _c2, _d2, _e2, _f2, _g, _h;
+    var _a2, _b2, _c2, _d2, _e2, _f2, _g2, _h;
     const [schedules, mcp, briefData, config] = await Promise.all([
       api("/api/schedules"),
       api("/api/mcp"),
@@ -7073,7 +7719,7 @@ const views = {
       const dailyTime = timeInput((_e2 = briefs.daily) == null ? void 0 : _e2.time);
       const weeklyTime = timeInput((_f2 = briefs.weekly) == null ? void 0 : _f2.time);
       const weeklyDay = menuSelect({
-        value: String((_h = (_g = briefs.weekly) == null ? void 0 : _g.weekday) != null ? _h : 0),
+        value: String((_h = (_g2 = briefs.weekly) == null ? void 0 : _g2.weekday) != null ? _h : 0),
         options: ["周日", "周一", "周二", "周三", "周四", "周五", "周六"].map((label, index) => ({ value: String(index), label }))
       });
       const saveBriefs = async (button) => {
@@ -7339,7 +7985,7 @@ const views = {
     );
   },
   async settings() {
-    var _a2, _b2, _c2, _d2, _e2, _f2, _g, _h, _i;
+    var _a2, _b2, _c2, _d2, _e2, _f2, _g2, _h, _i;
     const [harness, config, permissions] = await Promise.all([
       api("/api/harness"),
       api("/api/config"),
@@ -7769,7 +8415,7 @@ const views = {
         capabilityRow("跨设备操作", "需要批准", "warn"),
         capabilityRow("手机操作", "需要批准", "warn"),
         capabilityRow("配置变更", "需要批准", "warn"),
-        capabilityRow("完全权限", ((_f2 = permissions == null ? void 0 : permissions.summary) == null ? void 0 : _f2.fullAccess) ? "已开启" : "关闭", ((_g = permissions == null ? void 0 : permissions.summary) == null ? void 0 : _g.fullAccess) ? "danger" : "ok")
+        capabilityRow("完全权限", ((_f2 = permissions == null ? void 0 : permissions.summary) == null ? void 0 : _f2.fullAccess) ? "已开启" : "关闭", ((_g2 = permissions == null ? void 0 : permissions.summary) == null ? void 0 : _g2.fullAccess) ? "danger" : "ok")
       ),
       ((_h = permissions == null ? void 0 : permissions.devices) == null ? void 0 : _h.length) ? h(
         "div",
@@ -7988,71 +8634,182 @@ const views = {
         })()
       ]),
       only("connect", [
-        h("div", { class: "section-title" }, h("h2", {}, "执行引擎")),
+        h(
+          "div",
+          { class: "section-title" },
+          h("h2", {}, "本地模型网关"),
+          h("span", { class: "muted small" }, "Kimi / DeepSeek Harness / Gemini / Qwen 可以统一走这里，使用 NutBot 已配置的模型")
+        ),
         (() => {
-          const makeCard = (status) => {
-            const enabled = status.enabled !== false;
-            const ready = enabled && status.installed;
+          const gateway = config.gateway || {};
+          const url = gateway.url || `http://127.0.0.1:15722`;
+          return h(
+            "div",
+            { class: "card gateway-card" },
+            h(
+              "div",
+              { class: "row", style: "gap:8px;flex-wrap:wrap" },
+              h("span", { class: `dot ${gateway.running ? "on" : "off"}` }),
+              h("b", {}, gateway.running ? "运行中" : "未启动"),
+              h("span", { class: "mono small" }, url),
+              h("span", { class: "spacer" }),
+              h("button", {
+                class: "ghost sm",
+                onclick: async () => {
+                  const ok = await copy(url);
+                  toast(ok ? "网关地址已复制" : "复制失败", !ok);
+                }
+              }, "复制地址")
+            ),
+            h(
+              "div",
+              { class: "muted small" },
+              gateway.default ? `上游默认模型：${gateway.default}` : "还没有配置上游模型：先在「模型」页配置一个供应商和默认模型。"
+            ),
+            h(
+              "div",
+              { class: "muted small" },
+              "OpenAI 兼容：",
+              h("span", { class: "mono" }, `${url}/v1`),
+              " · Gemini 兼容：",
+              h("span", { class: "mono" }, url)
+            ),
+            h(
+              "div",
+              { class: "hint-box" },
+              "Kimi 的 base_url 填 ",
+              h("span", { class: "mono" }, `${url}/v1`),
+              "；DeepSeek Harness 的 baseURL 填同一地址；Gemini / Qwen 会自动使用这个网关。",
+              h("br"),
+              "网关只监听本机回环地址，外部 CLI 需要和 NutBot 跑在同一台设备上；需要鉴权时可在配置里写入 config/gateway/token。"
+            )
+          );
+        })(),
+        h(
+          "div",
+          { class: "section-title" },
+          h("h2", {}, "执行引擎"),
+          h("span", { class: "muted small" }, "把任务交给本机已安装的 Agent CLI；没装就继续用内置执行器"),
+          h("span", { class: "spacer" }),
+          h("button", {
+            class: "ghost sm",
+            onclick: async (event) => {
+              const button = event.currentTarget;
+              button.disabled = true;
+              button.textContent = "检测中…";
+              try {
+                await refreshWorkers(true);
+                toast("已重新检测本机引擎");
+                render({ silent: true });
+              } catch (err) {
+                toast(err.message, true);
+              } finally {
+                button.disabled = false;
+              }
+            }
+          }, "重新检测")
+        ),
+        (() => {
+          var _a3;
+          const workers = (((_a3 = state.workers) == null ? void 0 : _a3.length) ? state.workers : config.workers || []).filter((worker) => worker && worker.id);
+          if (!workers.length) {
+            return UI.emptyState("·", "还没有检测到执行引擎。装一个 Claude Code / Codex / OpenCode 后点「重新检测」。");
+          }
+          const toggleWorker = async (worker, enabled, input) => {
+            if (input) input.disabled = true;
+            try {
+              await api("/api/workers", { method: "POST", body: { id: worker.id, enabled } });
+              await refreshWorkers(true);
+              toast(enabled ? `已启用 ${worker.name}` : `已停用 ${worker.name}`);
+              render({ silent: true });
+            } catch (err) {
+              if (input) {
+                input.disabled = false;
+                input.checked = !input.checked;
+              }
+              toast(err.message, true);
+            }
+          };
+          const setDefault = async (worker) => {
+            try {
+              await api("/api/workers", { method: "POST", body: { id: worker.id, default: true } });
+              await refreshWorkers(true);
+              toast(`默认执行引擎：${worker.name}`);
+              render({ silent: true });
+            } catch (err) {
+              toast(err.message, true);
+            }
+          };
+          const testWorker = async (worker, button) => {
+            button.disabled = true;
+            button.textContent = "检测中…";
+            try {
+              const data = await api("/api/workers", { method: "POST", body: { id: worker.id, test: true } });
+              const result = data.worker || {};
+              toast(result.available ? `${result.name} 可用${result.version ? ` · ${result.version}` : ""}` : `${result.name} 不可用：${result.error || "未安装"}`);
+            } catch (err) {
+              toast(err.message, true);
+            } finally {
+              button.disabled = false;
+              button.textContent = "测试";
+            }
+          };
+          return h("div", { class: "worker-grid" }, ...workers.map((worker) => {
+            var _a4;
+            const ready = worker.available;
+            const enabled = worker.enabled !== false;
+            const caps = worker.capabilities || {};
             return h(
               "div",
-              { class: "card", style: "display:grid;gap:10px" },
+              { class: `worker-card${ready ? " ready" : ""}${worker.builtin ? " builtin" : ""}` },
               h(
-                "label",
-                { class: "row", style: "gap:8px" },
-                h("input", {
-                  type: "checkbox",
-                  checked: enabled,
-                  onchange: async (event) => {
-                    var _a3;
-                    const input = event.target;
-                    input.disabled = true;
-                    try {
-                      const next = await api("/api/opencode/enable", {
-                        method: "POST",
-                        body: { enabled: input.checked }
-                      });
-                      (_a3 = input.closest(".card")) == null ? void 0 : _a3.replaceWith(makeCard(next));
-                      toast(input.checked ? "代码任务可以交给 OpenCode" : "已切回内置执行器");
-                    } catch (err) {
-                      input.disabled = false;
-                      input.checked = !input.checked;
-                      toast(err.message, true);
-                    }
-                  }
-                }),
-                h("span", {}, "启用 OpenCode（可选）")
+                "div",
+                { class: "worker-card-head" },
+                UI.engineBadge(worker.id, { label: worker.name, size: 20 }),
+                h(
+                  "div",
+                  { class: "worker-card-title" },
+                  h("b", {}, worker.name),
+                  h("small", {}, `${worker.vendor || ""}${worker.version ? ` · ${shortWorkerVersion(worker.version)}` : ""}`)
+                ),
+                h("span", { class: "spacer" }),
+                worker.isDefault ? h("span", { class: "chip" }, "默认") : null,
+                worker.builtin ? h("span", { class: "chiptone ok" }, "始终可用") : h(
+                  "label",
+                  { class: "worker-switch", title: enabled ? "停用" : "启用" },
+                  h("input", {
+                    type: "checkbox",
+                    checked: enabled,
+                    onchange: (event) => void toggleWorker(worker, event.target.checked, event.target)
+                  }),
+                  h("span", { class: "worker-switch-track" })
+                )
+              ),
+              h("p", { class: "worker-desc" }, worker.description || ""),
+              h(
+                "div",
+                { class: "worker-state-row" },
+                h(
+                  "span",
+                  { class: `browser-state ${ready ? "ok" : "off"}` },
+                  h("span", { class: "dot" }),
+                  ready ? worker.builtin ? "内置循环，随软件可用" : `已就绪${shortWorkerVersion(worker.version) ? ` · ${shortWorkerVersion(worker.version)}` : ""}` : enabled ? worker.error || "未安装" : "已停用"
+                ),
+                h("span", { class: "spacer" }),
+                ...caps.stream ? [h("span", { class: "chip" }, "流式")] : [],
+                ...caps.resume ? [h("span", { class: "chip" }, "会话恢复")] : [],
+                ...caps.approvals ? [h("span", { class: "chip" }, "逐次授权")] : []
               ),
               h(
                 "div",
-                { class: "row", style: "gap:10px;flex-wrap:wrap" },
-                h(
-                  "span",
-                  { class: "browser-state " + (ready ? "ok" : "off") },
-                  h("span", { class: "dot" }),
-                  !enabled ? "已关闭，使用内置执行器" : status.installed ? `OpenCode${status.version ? ` ${status.version}` : ""} 可用` : "可选，未检测到（使用内置执行器）"
-                ),
-                h("span", { class: "spacer" }),
-                h("button", {
-                  class: "ghost sm",
-                  onclick: async (event) => {
-                    var _a3;
-                    const button = event.currentTarget;
-                    button.disabled = true;
-                    button.textContent = "检测中…";
-                    try {
-                      const next = await api("/api/opencode/status");
-                      (_a3 = button.closest(".card")) == null ? void 0 : _a3.replaceWith(makeCard(next));
-                    } catch (err) {
-                      button.disabled = false;
-                      button.textContent = "重新检测";
-                      toast(err.message, true);
-                    }
-                  }
-                }, "重新检测")
+                { class: "worker-actions" },
+                !worker.builtin && !worker.isDefault ? h("button", { class: "ghost sm", onclick: () => void setDefault(worker) }, "设为默认") : null,
+                !worker.builtin ? h("button", { class: "ghost sm", onclick: (event) => void testWorker(worker, event.currentTarget) }, "测试") : null,
+                !ready && worker.installHint ? h("span", { class: "worker-install-hint mono" }, worker.installHint) : null,
+                !ready && ((_a4 = worker.install) == null ? void 0 : _a4.url) ? h("a", { class: "link-btn", href: worker.install.url, target: "_blank", rel: "noreferrer" }, "安装文档") : null
               )
             );
-          };
-          return makeCard(config.opencode || {});
+          }));
         })()
       ]),
       only("assistant", [
@@ -8388,6 +9145,7 @@ function closeModal() {
   if (root.classList.contains("hidden")) return;
   (_a2 = state.modalCleanup) == null ? void 0 : _a2.call(state);
   state.modalCleanup = null;
+  state.liveOpenTask = void 0;
   state.openTask = null;
   clearInterval(state.openTaskPoller);
   root.classList.add("hidden");
@@ -9093,7 +9851,7 @@ function modelRequestsPanel() {
         return h(
           "div",
           { class: "req-row", style: "display:flex;align-items:center;gap:11px;padding:11px 16px;border-bottom:1px solid var(--line-soft)" },
-          UI.avatar({ name: request.employee || "主助理", avatar: (owner == null ? void 0 : owner.avatar) || (request.employee ? "" : "🤖"), color: (owner == null ? void 0 : owner.color) || "#d9855c", size: "sm" }),
+          UI.avatar({ name: request.employee || "主助理", avatar: (owner == null ? void 0 : owner.avatar) || (request.employee ? "" : "🤖"), color: (owner == null ? void 0 : owner.color) || "#949494", size: "sm" }),
           h(
             "div",
             { style: "flex:1;min-width:0" },
@@ -9125,8 +9883,8 @@ function teamView() {
   return h(
     "div",
     {},
-    UI.sectionTitle("员工模型分配", {
-      sub: `${employees.length} 个员工 · 配置会同步到所有设备`,
+    UI.sectionTitle("员工与引擎分配", {
+      sub: `${employees.length} 个员工 · 引擎和模型会同步到所有设备`,
       actions: [h("button", { class: "ghost sm", onclick: openHireEmployee }, "＋ 招聘员工")]
     }),
     employees.length ? h(
@@ -9137,7 +9895,7 @@ function teamView() {
         { class: "nut-team-head" },
         h("span"),
         h("span", {}, "员工"),
-        h("span", {}, "默认模型"),
+        h("span", {}, "引擎 / 模型"),
         h("span", {}, "负载"),
         h("span")
       ),
@@ -9146,7 +9904,7 @@ function teamView() {
     h(
       "p",
       { class: "muted small", style: "margin-top:12px" },
-      "员工可以同时做多个任务；这里只决定默认模型和岗位说明。模型被供应商限流时自动排队，不需要在这里设上限。"
+      "员工可以同时做多个任务；这里决定默认引擎、模型和岗位说明。外部引擎使用它自己的登录和工具，模型被供应商限流时自动排队。"
     )
   );
 }
@@ -9183,14 +9941,22 @@ function teamRow(employee) {
     h(
       "div",
       { class: "nut-team-model" },
-      UI.modelChip(modelLabel, {
-        tone: queued ? "is-full" : "",
-        onclick: (event) => {
-          event.stopPropagation();
-          openEmployeeDialog(employee.id, "model");
-        }
-      }),
-      h("div", { class: "muted small" }, modelDetail)
+      h(
+        "div",
+        { class: "row", style: "gap:6px;flex-wrap:wrap" },
+        UI.engineBadge(employee.engine && employee.engine !== "auto" ? employee.engine : "builtin", {
+          label: employee.engineLabel || (employee.engine === "auto" ? "自动" : "内置"),
+          size: 14
+        }),
+        UI.modelChip(modelLabel, {
+          tone: queued ? "is-full" : "",
+          onclick: (event) => {
+            event.stopPropagation();
+            openEmployeeDialog(employee.id, "model");
+          }
+        })
+      ),
+      h("div", { class: "muted small" }, `${modelDetail}${employee.engineModel ? ` · 引擎模型 ${employee.engineModel}` : ""}`)
     ),
     h("div", { class: "nut-team-status" }, UI.badge(status.text, status.tone)),
     h(
@@ -9240,7 +10006,7 @@ function modelValueToBinding(value, label = "") {
   return { provider, model, label: label || (option == null ? void 0 : option.name) || model };
 }
 async function openEmployeeDialog(id, initialTab = "basic") {
-  var _a2, _b2, _c2, _d2, _e2, _f2, _g;
+  var _a2, _b2, _c2, _d2, _e2, _f2, _g2, _h;
   const employee = (((_a2 = state.team) == null ? void 0 : _a2.employees) || []).find((item) => item.id === id);
   if (!employee) return;
   const tools = Array.isArray(employee.tools) ? [...employee.tools] : null;
@@ -9248,10 +10014,26 @@ async function openEmployeeDialog(id, initialTab = "basic") {
   const name = h("input", { value: employee.name, autocomplete: "off" });
   const role = h("input", { value: employee.role, autocomplete: "off" });
   const avatar = h("input", { value: employee.avatar || "", maxlength: "4" });
-  const color = h("input", { type: "color", value: /^#[0-9a-f]{6}$/i.test(employee.color || "") ? employee.color : "#8aafd4" });
+  const color = h("input", { type: "color", value: /^#[0-9a-f]{6}$/i.test(employee.color || "") ? employee.color : "#aaaaaa" });
   const whenToUse = h("input", { value: employee.whenToUse || "" });
   const instructions = h("textarea", { rows: "6" }, employee.instructions || "");
   const model = employeeModelSelect(selectedModel);
+  const workerOptions = ((_d2 = state.workerOptions) == null ? void 0 : _d2.length) ? state.workerOptions : [{ id: "builtin", name: "内置执行器", builtin: true, available: true }];
+  const engine = h(
+    "select",
+    {},
+    h("option", { value: "auto", selected: (employee.engine || "auto") === "auto" }, "自动（跟随任务/设置）"),
+    h("option", { value: "builtin", selected: employee.engine === "builtin" }, "内置执行器"),
+    ...workerOptions.filter((worker) => !worker.builtin).map((worker) => h("option", {
+      value: worker.id,
+      selected: employee.engine === worker.id,
+      disabled: !worker.available
+    }, `${worker.name}${shortWorkerVersion(worker.version) ? ` ${shortWorkerVersion(worker.version)}` : ""}${worker.available ? "" : "（未安装/未启用）"}`))
+  );
+  const engineModel = h("input", {
+    value: employee.engineModel || "",
+    placeholder: "留空由引擎自己选，例如 sonnet / opus / gpt-5-codex"
+  });
   const fallback = h(
     "select",
     {},
@@ -9259,15 +10041,15 @@ async function openEmployeeDialog(id, initialTab = "basic") {
     h("option", { value: "same-provider", selected: employee.fallback === "same-provider" }, "同供应商内换模型"),
     h("option", { value: "default", selected: employee.fallback === "default" }, "切到主助理模型")
   );
-  const temperature = h("input", { type: "range", min: "0", max: "1", step: "0.1", value: String((_d2 = employee.temperature) != null ? _d2 : 0.2), style: "width:100%" });
-  const tempValue = h("span", { class: "mono" }, String((_e2 = employee.temperature) != null ? _e2 : 0.2));
+  const temperature = h("input", { type: "range", min: "0", max: "1", step: "0.1", value: String((_e2 = employee.temperature) != null ? _e2 : 0.2), style: "width:100%" });
+  const tempValue = h("span", { class: "mono" }, String((_f2 = employee.temperature) != null ? _f2 : 0.2));
   temperature.addEventListener("input", () => {
     tempValue.textContent = temperature.value;
   });
   const maxRounds = h("input", { type: "number", min: "1", max: "60", value: String(employee.maxRounds || 20) });
   const enabled = h("input", { type: "checkbox", class: "switch", checked: employee.enabled !== false });
   if (employee.builtin) enabled.disabled = true;
-  const toolCatalog = ((_g = (_f2 = state.team) == null ? void 0 : _f2.tools) == null ? void 0 : _g.length) ? state.team.tools : [
+  const toolCatalog = ((_h = (_g2 = state.team) == null ? void 0 : _g2.tools) == null ? void 0 : _h.length) ? state.team.tools : [
     { name: "read_file", label: "读文件" },
     { name: "write_file", label: "写文件" },
     { name: "edit_file", label: "精确编辑" },
@@ -9311,7 +10093,13 @@ async function openEmployeeDialog(id, initialTab = "basic") {
       h(
         "div",
         { class: "grid", style: "grid-template-columns:1fr 1fr" },
-        UI.field("默认模型", model),
+        UI.field("执行引擎", engine, "自动：跟随任务或全局默认；外部引擎使用它自己的工具和登录。"),
+        UI.field("引擎模型", engineModel, "只对 Claude Code / Codex 等外部引擎生效；留空由引擎自己选。")
+      ),
+      h(
+        "div",
+        { class: "grid", style: "grid-template-columns:1fr 1fr" },
+        UI.field("内置模型", model),
         UI.field("模型不可用时", fallback)
       ),
       UI.field("温度", h("div", { class: "row", style: "gap:10px;flex-wrap:nowrap" }, temperature, tempValue), "写代码/验收建议 0.1–0.2；设计/创意可以 0.4–0.7。"),
@@ -9393,6 +10181,8 @@ async function openEmployeeDialog(id, initialTab = "basic") {
           whenToUse: whenToUse.value,
           instructions: instructions.value,
           model: modelValueToBinding(model.value),
+          engine: engine.value,
+          engineModel: engineModel.value.trim(),
           fallback: fallback.value,
           temperature: Number(temperature.value),
           tools: toolsValue,
@@ -11000,24 +11790,17 @@ window.addEventListener("hashchange", () => {
   route = normalizeRoute(route);
   if (route !== state.route) navigate(route, { push: false });
 });
-(_d = document.getElementById("device-summary")) == null ? void 0 : _d.addEventListener("click", () => {
+(_e = document.getElementById("device-summary")) == null ? void 0 : _e.addEventListener("click", () => {
   location.hash = "#connect";
 });
-(_e = document.getElementById("mobile-menu")) == null ? void 0 : _e.addEventListener("click", openMobileSidebar);
-(_f = document.getElementById("sidebar-backdrop")) == null ? void 0 : _f.addEventListener("click", closeMobileSidebar);
+(_f = document.getElementById("mobile-menu")) == null ? void 0 : _f.addEventListener("click", openMobileSidebar);
+(_g = document.getElementById("sidebar-backdrop")) == null ? void 0 : _g.addEventListener("click", closeMobileSidebar);
 window.addEventListener("keydown", (event) => {
-  if (state.route !== "assistant" || event.repeat) return;
+  if (state.route !== "voice" || event.repeat) return;
   if (!matchesHotkey(event, state.voice.hotkey)) return;
   event.preventDefault();
-  startPushToTalk();
+  void toggleVoiceDemo();
 });
-window.addEventListener("keyup", (event) => {
-  if (state.route !== "assistant") return;
-  if (!matchesHotkey(event, state.voice.hotkey)) return;
-  event.preventDefault();
-  stopPushToTalk();
-});
-window.addEventListener("blur", () => stopPushToTalk());
 $("#nav").addEventListener("click", (event) => {
   const button = event.target.closest("button[data-route]");
   if (button) navigate(button.dataset.route);

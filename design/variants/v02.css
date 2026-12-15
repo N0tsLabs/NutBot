@@ -1,0 +1,65 @@
+/* 方案 02 · 光标 —— 只有文字和光标；对话页去掉气泡和边框，输入框就是一行字 */
+
+:root {
+  --bg: #0c0c0d;
+  --surface: #131314;
+  --surface-2: #18181a;
+  --fg: #f0f0f0;
+  --dim: #a0a0a6;
+  --faint: #6a6a70;
+  --line: rgba(255, 255, 255, .07);
+  --line-2: rgba(255, 255, 255, .15);
+}
+html[data-theme="light"] {
+  --bg: #fcfcfa;
+  --surface: #ffffff;
+  --surface-2: #f2f2f0;
+  --fg: #131316;
+  --dim: #5e5e66;
+  --faint: #9a9aa2;
+  --line: rgba(0, 0, 0, .07);
+  --line-2: rgba(0, 0, 0, .15);
+}
+
+/* 块状光标：全站唯一的「闪烁」 */
+.cur {
+  display: inline-block; width: .5em; height: 1em; margin-left: .12em;
+  background: var(--accent); vertical-align: -.12em;
+  animation: blink 1.1s steps(1) infinite;
+}
+
+/* 对话页状态条：左边一个词，右边一条秒针尺 */
+.cur-status { display: flex; align-items: center; gap: var(--s-4); height: 30px; padding: 0 var(--s-6); }
+.cur-status canvas { flex: 1; height: 14px; min-width: 0; }
+.cur-word { font-size: var(--t-11); color: var(--faint); flex: none; }
+body.chat .orn-bg { display: none; }
+body.chat .empty .orn-hero { display: none; }
+
+/* 没有气泡：助手的话放大成正文，用户的话退成小字 */
+body.chat .msg-body { font-size: var(--t-20); line-height: 1.6; font-weight: 400; letter-spacing: .01em; }
+body.chat .msg.user .msg-body {
+  background: none; border: 0; padding: 0; max-width: none;
+  font-size: var(--t-15); color: var(--dim);
+}
+body.chat .msg.user { align-items: flex-start; }
+body.chat .msg-head { font-size: var(--t-11); }
+body.chat .tool { border-top: 0; padding: 2px 0; }
+
+/* 输入框：一行字 + 一条底线 */
+body.chat .composer { border: 0; border-bottom: 1px solid var(--line-2); border-radius: 0; background: none; }
+body.chat .composer:focus-within { border-color: var(--accent); }
+body.chat .composer textarea { padding: var(--s-3) 0 0; font-size: var(--t-20); min-height: 44px; }
+body.chat .composer-bar { padding: var(--s-2) 0 var(--s-3); }
+
+/* 中控台 */
+.cur-time {
+  position: fixed; left: 8vw; top: 20vh; z-index: 1;
+  font-size: calc(var(--u) * 8); font-weight: 300; letter-spacing: -.03em; line-height: 1; color: var(--fg);
+}
+.cur-state {
+  position: fixed; left: 8.3vw; top: calc(20vh + var(--u) * 9.2); z-index: 1;
+  font-size: calc(var(--u) * 2); color: var(--dim);
+}
+.cur-state .cur-word { font-size: inherit; color: inherit; }
+.orn-deck.ask .cur-state { color: var(--accent); }
+.cur-ruler { position: fixed; left: 8vw; bottom: 40vh; width: 84vw; height: 30px; z-index: 1; }

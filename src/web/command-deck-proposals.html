@@ -1,0 +1,1111 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>N0tsBot · 中控台（Command Deck）5 套高定交互方案</title>
+<style>
+  /* ==========================================================================
+     统一主题系统：Aether Cyan (暗色) ↔ Swiss Cyan (亮色)
+     ========================================================================== */
+  :root,
+  html[data-theme="dark"] {
+    color-scheme: dark;
+    --bg: #050a0f;
+    --bg-2: #081018;
+    --surface: rgba(11, 20, 29, 0.82);
+    --surface-solid: #0b141d;
+    --surface-2: rgba(17, 30, 43, 0.78);
+    --surface-3: #182a3b;
+    --line: rgba(56, 189, 248, 0.20);
+    --line-soft: rgba(56, 189, 248, 0.09);
+    --text: #eaf4fb;
+    --dim: #8fb4c9;
+    --faint: #57788c;
+    --accent: #38bdf8;
+    --accent-2: #06b6d4;
+    --accent-soft: rgba(56, 189, 248, 0.14);
+    --on-accent: #04131c;
+    --ok: #10b981;
+    --warn: #f59e0b;
+    --bad: #f43f5e;
+    --shadow: 0 20px 60px rgba(0, 8, 18, 0.55);
+    --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+    --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  }
+
+  html[data-theme="light"] {
+    color-scheme: light;
+    --bg: #f3f6fa;
+    --bg-2: #eaf0f7;
+    --surface: rgba(255, 255, 255, 0.86);
+    --surface-solid: #ffffff;
+    --surface-2: rgba(235, 242, 249, 0.86);
+    --surface-3: #dce6f1;
+    --line: rgba(2, 132, 199, 0.18);
+    --line-soft: rgba(15, 23, 42, 0.07);
+    --text: #0f172a;
+    --dim: #475569;
+    --faint: #8494a7;
+    --accent: #0284c7;
+    --accent-2: #0ea5e9;
+    --accent-soft: rgba(2, 132, 199, 0.11);
+    --on-accent: #ffffff;
+    --ok: #16a34a;
+    --warn: #d97706;
+    --bad: #dc2626;
+    --shadow: 0 14px 40px rgba(15, 23, 42, 0.08);
+  }
+
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  html, body {
+    margin: 0; padding: 0; background: var(--bg); color: var(--text);
+    font-family: var(--sans); font-size: 14px; line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+    transition: background 0.25s ease, color 0.25s ease;
+  }
+  button, input, select { font: inherit; color: inherit; }
+  button { cursor: pointer; }
+
+  /* ---------------- 顶部方案导览控制条 ---------------- */
+  .studio-bar {
+    position: sticky; top: 0; z-index: 80;
+    display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+    padding: 10px 20px;
+    background: color-mix(in srgb, var(--bg) 88%, transparent);
+    backdrop-filter: blur(18px);
+    border-bottom: 1px solid var(--line);
+  }
+  .studio-title { display: flex; align-items: center; gap: 9px; margin-right: 6px; }
+  .studio-logo {
+    width: 30px; height: 30px; border-radius: 8px; display: grid; place-items: center;
+    background: linear-gradient(135deg, var(--accent-2), var(--accent)); color: #fff; font-weight: 800;
+  }
+  .studio-title b { font-size: 14px; display: block; line-height: 1.15; }
+  .studio-title span { font-size: 11px; color: var(--dim); }
+
+  .seg {
+    display: inline-flex; gap: 3px; padding: 3px; border-radius: 10px;
+    background: var(--surface-solid); border: 1px solid var(--line);
+  }
+  .seg button {
+    border: 0; background: transparent; color: var(--dim);
+    padding: 5px 10px; border-radius: 7px; font-size: 12px; font-weight: 550; transition: 0.15s;
+    white-space: nowrap;
+  }
+  .seg button:hover { color: var(--text); }
+  .seg button.active { background: var(--accent); color: var(--on-accent); font-weight: 600; }
+
+  .pill-btn {
+    display: inline-flex; align-items: center; gap: 6px;
+    padding: 6px 11px; border-radius: 999px;
+    border: 1px solid var(--line); background: var(--surface-solid); color: var(--text);
+    font-size: 12px; font-weight: 550; transition: 0.15s; white-space: nowrap;
+  }
+  .pill-btn:hover { border-color: var(--accent); background: var(--accent-soft); }
+  .pill-btn.active { background: var(--accent); border-color: transparent; color: var(--on-accent); font-weight: 600; }
+
+  .demo-strip {
+    display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+    padding: 10px 20px; background: var(--bg-2); border-bottom: 1px solid var(--line-soft);
+  }
+  .demo-label { font-family: var(--mono); font-size: 10.5px; letter-spacing: 0.08em; color: var(--faint); margin-right: 2px; }
+
+  /* ---------------- 真实比例中控台交互舞台 ---------------- */
+  .stage-shell {
+    padding: 18px 20px 26px;
+    max-width: 1520px; margin: 0 auto;
+  }
+  .deck-frame {
+    position: relative;
+    height: 670px;
+    border-radius: 20px;
+    border: 1px solid var(--line);
+    background: var(--bg);
+    overflow: hidden;
+    box-shadow: var(--shadow);
+    display: flex;
+    flex-direction: column;
+  }
+  /* 宏大的无边界氛围光，不截断小球辉光 */
+  .deck-ambient {
+    position: absolute; inset: -25%; pointer-events: none; z-index: 0;
+    background:
+      radial-gradient(45% 45% at 50% 46%, color-mix(in srgb, var(--accent) 16%, transparent), transparent 72%),
+      radial-gradient(30% 30% at 15% 85%, color-mix(in srgb, var(--accent-2) 9%, transparent), transparent 70%);
+    transition: opacity 0.4s ease, transform 0.5s ease;
+  }
+  .deck-frame[data-phase="listening"] .deck-ambient { opacity: 1; transform: scale(1.06); }
+  .deck-frame[data-phase="thinking"] .deck-ambient { opacity: 0.9; transform: scale(0.98); }
+  .deck-frame[data-phase="speaking"] .deck-ambient { opacity: 1; transform: scale(1.04); }
+
+  /* 中控台顶栏 */
+  .dk-top {
+    position: relative; z-index: 15; flex: none;
+    height: 56px; padding: 0 20px;
+    display: flex; align-items: center; gap: 12px;
+    border-bottom: 1px solid var(--line-soft);
+    background: color-mix(in srgb, var(--bg) 70%, transparent);
+    backdrop-filter: blur(14px);
+  }
+  .dk-brand { display: flex; align-items: center; gap: 10px; }
+  .dk-dot {
+    width: 9px; height: 9px; border-radius: 50%; background: var(--accent);
+    box-shadow: 0 0 12px var(--accent);
+  }
+  .dk-brand b { font-size: 14px; font-weight: 650; }
+  .dk-brand span { font-family: var(--mono); font-size: 10.5px; color: var(--faint); letter-spacing: 0.1em; }
+  .dk-status-chip {
+    display: inline-flex; align-items: center; gap: 7px; padding: 4px 11px; border-radius: 999px;
+    border: 1px solid var(--line); background: var(--surface); font-size: 11.5px; color: var(--dim);
+  }
+  .dk-status-chip i { width: 6px; height: 6px; border-radius: 50%; background: var(--ok); }
+  .dk-top-right { margin-left: auto; display: flex; align-items: center; gap: 8px; }
+  .dk-clock { font-family: var(--mono); font-size: 12.5px; color: var(--dim); margin-right: 4px; }
+  .dk-icon-btn {
+    height: 32px; padding: 0 10px; border-radius: 9px;
+    border: 1px solid var(--line-soft); background: var(--surface); color: var(--dim);
+    font-size: 12px; display: inline-flex; align-items: center; gap: 6px;
+  }
+  .dk-icon-btn:hover { border-color: var(--accent); color: var(--text); }
+
+  /* ---------------- 核心主舞台容器：随 5 种布局变化 ---------------- */
+  .dk-main {
+    position: relative; z-index: 5; flex: 1; min-height: 0;
+    display: flex; overflow: hidden;
+  }
+
+  /* 左侧翼（按布局显示/自动展开） */
+  .dk-left {
+    width: 268px; flex: none; padding: 14px; display: flex; flex-direction: column; gap: 10px;
+    border-right: 1px solid var(--line-soft);
+    background: color-mix(in srgb, var(--bg-2) 60%, transparent);
+    backdrop-filter: blur(14px);
+    overflow-y: auto;
+    transition: width 0.35s cubic-bezier(0.2, 0.8, 0.2, 1), padding 0.35s, opacity 0.25s;
+  }
+  /* 方案 A/D 隐藏固定左栏，改用轻浮层或底部时间轴 */
+  .deck-frame[data-layout="A"] .dk-left,
+  .deck-frame[data-layout="D"] .dk-left {
+    width: 0; padding: 0; border-right: 0; opacity: 0; pointer-events: none; overflow: hidden;
+  }
+  /* 方案 C 变成紧凑悬浮卡片列 */
+  .deck-frame[data-layout="C"] .dk-left {
+    width: 256px; background: transparent; border-right: 0; padding: 16px 0 16px 16px;
+  }
+  /* 方案 B 左栏更窄或合并进右侧工作区 */
+  .deck-frame[data-layout="B"] .dk-left { display: none; }
+  /* 方案 E 默认缩成 56px 图标条，有任务/审批才展开 */
+  .deck-frame[data-layout="E"]:not(.has-cards) .dk-left {
+    width: 58px; padding: 12px 8px; align-items: center;
+  }
+  .deck-frame[data-layout="E"]:not(.has-cards) .dk-left .wing-full { display: none; }
+  .deck-frame[data-layout="E"]:not(.has-cards) .dk-left .wing-mini { display: flex; }
+  .wing-mini { display: none; flex-direction: column; gap: 10px; align-items: center; }
+  .mini-badge-btn {
+    width: 38px; height: 38px; border-radius: 10px; border: 1px solid var(--line);
+    background: var(--surface); display: grid; place-items: center; font-size: 14px; position: relative;
+  }
+  .mini-badge-btn em {
+    position: absolute; top: -4px; right: -4px; font-style: normal; font-size: 9px; font-weight: 700;
+    padding: 1px 4px; border-radius: 99px; background: var(--accent); color: var(--on-accent);
+  }
+
+  /* 中央核心区（小球 + 声纹 + 对话字幕 + 输入条） */
+  .dk-center {
+    flex: 1; min-width: 0; position: relative;
+    display: flex; flex-direction: column; align-items: center; justify-content: space-between;
+    padding: 16px 24px 16px;
+    transition: all 0.35s cubic-bezier(0.2, 0.8, 0.2, 1);
+  }
+  /* 方案 B 分屏时，中央核心区锁定在左侧 ~44% */
+  .deck-frame[data-layout="B"] .dk-center {
+    flex: 0 0 43%; border-right: 1px solid var(--line-soft);
+    background: color-mix(in srgb, var(--bg-2) 35%, transparent);
+  }
+
+  /* 语音状态头 */
+  .orb-status-pill {
+    display: inline-flex; align-items: center; gap: 8px;
+    padding: 5px 14px; border-radius: 999px;
+    background: var(--surface); border: 1px solid var(--line);
+    font-size: 12px; color: var(--dim); backdrop-filter: blur(12px);
+    z-index: 4;
+  }
+  .orb-status-pill .pulse-dot {
+    width: 7px; height: 7px; border-radius: 50%; background: var(--accent);
+    box-shadow: 0 0 10px var(--accent);
+  }
+  .deck-frame[data-phase="listening"] .orb-status-pill .pulse-dot { background: var(--ok); box-shadow: 0 0 12px var(--ok); animation: dotPulse 1s infinite; }
+  .deck-frame[data-phase="thinking"] .orb-status-pill .pulse-dot { background: var(--warn); box-shadow: 0 0 12px var(--warn); animation: dotPulse 0.7s infinite; }
+  .deck-frame[data-phase="speaking"] .orb-status-pill .pulse-dot { background: var(--accent); box-shadow: 0 0 14px var(--accent); animation: dotPulse 0.6s infinite; }
+  @keyframes dotPulse { 50% { transform: scale(1.45); opacity: 0.55; } }
+
+  /* 核心小球舞台：保证绝对不裁剪辉光 */
+  .orb-stage {
+    position: relative; flex: 1; min-height: 0; width: 100%;
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    overflow: visible;
+  }
+  .orb-canvas-wrap {
+    position: relative;
+    width: 310px; height: 310px;
+    display: grid; place-items: center;
+    overflow: visible; cursor: pointer;
+    transition: transform 0.35s cubic-bezier(0.2, 0.8, 0.2, 1);
+  }
+  .deck-frame[data-layout="B"] .orb-canvas-wrap { width: 260px; height: 260px; }
+  .orb-canvas-wrap canvas {
+    width: 440px; height: 440px; /* 画布故意比视觉球大很多，辉光自然渐隐为0，绝不撞框 */
+    pointer-events: none;
+    display: block;
+  }
+  .deck-frame[data-layout="B"] .orb-canvas-wrap canvas { width: 380px; height: 380px; }
+
+  /* 实时声纹条（我说话时直接波动） */
+  .mic-eq {
+    display: flex; align-items: center; justify-content: center; gap: 3px;
+    height: 24px; margin-top: -12px; opacity: 0.35; transition: opacity 0.25s;
+  }
+  .deck-frame[data-phase="listening"] .mic-eq,
+  .deck-frame[data-phase="speaking"] .mic-eq { opacity: 1; }
+  .mic-eq i {
+    width: 3px; height: 4px; border-radius: 99px; background: var(--accent);
+    transition: height 0.08s linear;
+  }
+
+  /* 对话字幕聚焦卡 */
+  .speech-stage {
+    width: min(580px, 96%); text-align: center;
+    padding: 10px 16px; border-radius: 14px;
+    background: color-mix(in srgb, var(--surface) 74%, transparent);
+    border: 1px solid var(--line-soft); backdrop-filter: blur(12px);
+    z-index: 4;
+  }
+  .speech-me { font-size: 11.5px; color: var(--dim); margin-bottom: 3px; }
+  .speech-ai { font-size: 14.5px; font-weight: 550; color: var(--text); line-height: 1.5; }
+
+  /* 方案 D 底部执行时间轴 */
+  .timeline-rail {
+    display: none; width: min(680px, 98%); gap: 8px; overflow-x: auto; padding: 4px 2px;
+    z-index: 4;
+  }
+  .deck-frame[data-layout="D"] .timeline-rail { display: flex; }
+  .tl-chip {
+    flex: none; display: inline-flex; align-items: center; gap: 6px;
+    padding: 5px 11px; border-radius: 999px;
+    background: var(--surface); border: 1px solid var(--line); font-size: 11.5px; color: var(--dim);
+  }
+  .tl-chip i { width: 6px; height: 6px; border-radius: 50%; background: var(--ok); }
+  .tl-chip.live i { background: var(--accent); animation: dotPulse 1s infinite; }
+
+  /* 底部输入与快捷指令舱 */
+  .dk-composer {
+    width: min(580px, 98%); z-index: 6;
+    display: flex; align-items: center; gap: 8px; padding: 7px 9px;
+    border-radius: 999px; background: var(--surface); border: 1px solid var(--line);
+    box-shadow: var(--shadow); margin-top: 8px;
+  }
+  .dk-mic {
+    width: 36px; height: 36px; border-radius: 50%; border: 0;
+    background: var(--accent-soft); color: var(--accent); font-size: 15px;
+    display: grid; place-items: center; flex: none;
+  }
+  .deck-frame[data-phase="listening"] .dk-mic { background: var(--ok); color: #fff; }
+  .dk-composer input {
+    flex: 1; min-width: 0; border: 0; outline: 0; background: transparent; font-size: 13px;
+  }
+  .dk-send {
+    width: 34px; height: 34px; border-radius: 50%; border: 0;
+    background: var(--accent); color: var(--on-accent); font-weight: 700; flex: none;
+  }
+
+  /* ---------------- 右侧滑入式“动态情报卡片 + 实时浏览器视口” ---------------- */
+  .dk-right {
+    width: 0; flex: none; opacity: 0; pointer-events: none; overflow: hidden;
+    display: flex; flex-direction: column; gap: 12px;
+    border-left: 0 solid var(--line-soft);
+    background: color-mix(in srgb, var(--bg-2) 72%, transparent);
+    backdrop-filter: blur(18px);
+    transition: width 0.38s cubic-bezier(0.2, 0.8, 0.2, 1), padding 0.38s, opacity 0.28s;
+  }
+  /* 方案 B 永远保留右侧工作视口 */
+  .deck-frame[data-layout="B"] .dk-right {
+    flex: 1; width: auto; opacity: 1; pointer-events: auto; padding: 16px; overflow-y: auto;
+  }
+  /* 其他布局只要触发了浏览器或结果卡片，右侧平滑滑入 */
+  .deck-frame.has-right .dk-right {
+    width: 410px; opacity: 1; pointer-events: auto; padding: 14px;
+    border-left-width: 1px; overflow-y: auto;
+  }
+  /* 方案 C 右侧做成悬浮卡叠层（不推挤画布） */
+  .deck-frame[data-layout="C"].has-right .dk-right {
+    position: absolute; top: 56px; right: 0; bottom: 0; z-index: 12;
+    width: 390px; background: transparent; border-left: 0; backdrop-filter: none;
+  }
+
+  /* 通用玻璃卡片 */
+  .g-card {
+    padding: 13px 14px; border-radius: 14px;
+    background: var(--surface); border: 1px solid var(--line);
+    box-shadow: var(--shadow); display: grid; gap: 8px;
+  }
+  .g-card.slide-in {
+    animation: slideCard 0.4s cubic-bezier(0.16, 1, 0.3, 1) both;
+  }
+  @keyframes slideCard {
+    from { opacity: 0; transform: translateX(36px) scale(0.97); }
+    to { opacity: 1; transform: none; }
+  }
+  .g-card-head {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    font-size: 11px; color: var(--dim);
+  }
+  .g-card-head b { font-family: var(--mono); font-size: 10px; letter-spacing: 0.1em; color: var(--accent); }
+  .g-close {
+    border: 0; background: transparent; color: var(--faint); font-size: 15px; line-height: 1; padding: 2px 5px; border-radius: 6px;
+  }
+  .g-close:hover { background: var(--surface-2); color: var(--text); }
+
+  /* 天气结果卡片（示例：侧滑汇报卡片） */
+  .weather-main { display: flex; align-items: center; gap: 14px; }
+  .weather-temp { font-size: 36px; font-weight: 700; letter-spacing: -0.03em; line-height: 1; }
+  .weather-meta b { display: block; font-size: 14px; }
+  .weather-meta span { font-size: 11.5px; color: var(--dim); }
+  .weather-hours {
+    display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; padding-top: 8px;
+    border-top: 1px solid var(--line-soft); text-align: center; font-size: 11px;
+  }
+  .weather-hours div { padding: 6px 4px; border-radius: 8px; background: var(--surface-2); }
+  .weather-hours small { display: block; color: var(--faint); font-size: 10px; }
+
+  /* 实时浏览器操作卡 */
+  .browser-card { gap: 10px; }
+  .br-url {
+    display: flex; align-items: center; gap: 6px; padding: 6px 10px; border-radius: 8px;
+    background: var(--bg-2); border: 1px solid var(--line-soft);
+    font-family: var(--mono); font-size: 11px; color: var(--dim);
+  }
+  .br-url i { width: 7px; height: 7px; border-radius: 50%; background: var(--ok); animation: dotPulse 1.2s infinite; }
+  .br-viewport {
+    position: relative; height: 175px; border-radius: 10px; overflow: hidden;
+    border: 1px solid var(--line); background: var(--bg);
+    padding: 12px; display: flex; flex-direction: column; gap: 8px;
+  }
+  .br-skeleton { height: 10px; border-radius: 4px; background: var(--surface-3); }
+  .br-cursor {
+    position: absolute; width: 14px; height: 14px; border-radius: 50%;
+    background: var(--accent); box-shadow: 0 0 0 6px var(--accent-soft), 0 0 18px var(--accent);
+    animation: brMove 4.5s ease-in-out infinite;
+  }
+  @keyframes brMove {
+    0%, 100% { left: 26%; top: 34%; }
+    35% { left: 68%; top: 28%; }
+    70% { left: 52%; top: 72%; }
+  }
+  .br-steps { display: grid; gap: 4px; font-size: 11.5px; color: var(--dim); }
+  .br-step { display: flex; align-items: center; gap: 7px; }
+  .br-step.done { color: var(--ok); }
+  .br-step.doing { color: var(--accent); font-weight: 600; }
+
+  /* 审批卡 */
+  .ap-card { border-left: 3px solid var(--warn); }
+  .ap-cmd {
+    padding: 7px 9px; border-radius: 7px; background: var(--bg-2); border: 1px solid var(--line-soft);
+    font-family: var(--mono); font-size: 11px; color: var(--dim);
+  }
+  .ap-btns { display: flex; gap: 8px; justify-content: flex-end; }
+
+  /* 方案对比卡片区 */
+  .compare-grid {
+    display: grid; grid-template-columns: repeat(auto-fill, minmax(265px, 1fr)); gap: 14px; margin-top: 20px;
+  }
+  .cmp-card {
+    padding: 16px; border-radius: 16px; border: 1px solid var(--line);
+    background: var(--surface-solid); display: flex; flex-direction: column; gap: 8px;
+  }
+  .cmp-card.active { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
+  .cmp-card h3 { margin: 0; font-size: 14.5px; display: flex; align-items: center; justify-content: space-between; }
+  .cmp-card p { margin: 0; font-size: 12px; color: var(--dim); line-height: 1.55; flex: 1; }
+  .cmp-tag { font-family: var(--mono); font-size: 10px; padding: 2px 7px; border-radius: 99px; background: var(--accent-soft); color: var(--accent); }
+
+  /* 设置抽屉弹窗（选择小球等） */
+  .settings-back {
+    position: fixed; inset: 0; z-index: 120; background: rgba(2, 6, 12, 0.68); backdrop-filter: blur(12px);
+    display: grid; place-items: center; padding: 20px;
+  }
+  .settings-modal {
+    width: min(760px, 95vw); max-height: 88vh; overflow: auto;
+    border-radius: 20px; border: 1px solid var(--line); background: var(--surface-solid);
+    padding: 20px 22px; box-shadow: 0 30px 90px rgba(0, 0, 0, 0.55); display: grid; gap: 16px;
+  }
+  .orb-pick-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
+  .orb-opt {
+    padding: 10px; border-radius: 12px; border: 1px solid var(--line); background: var(--bg-2);
+    text-align: center; display: grid; gap: 6px; justify-items: center;
+  }
+  .orb-opt.active { border-color: var(--accent); background: var(--accent-soft); }
+  .orb-opt canvas { width: 108px; height: 108px; }
+  .orb-opt b { font-size: 12px; }
+
+  .btn {
+    padding: 6px 12px; border-radius: 8px; border: 1px solid var(--line);
+    background: var(--surface-2); color: var(--text); font-size: 12px; font-weight: 550;
+  }
+  .btn.primary { background: var(--accent); border-color: transparent; color: var(--on-accent); font-weight: 600; }
+
+  .toast {
+    position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%) translateY(16px);
+    padding: 9px 18px; border-radius: 999px; background: var(--text); color: var(--bg);
+    font-size: 12.5px; font-weight: 600; opacity: 0; pointer-events: none; transition: 0.2s; z-index: 200;
+  }
+  .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+
+  @media (max-width: 980px) {
+    .deck-frame { height: auto; min-height: 620px; }
+    .dk-main { flex-direction: column; }
+    .dk-left, .dk-right, .deck-frame.has-right .dk-right { width: 100% !important; position: static !important; border: 0; }
+  }
+</style>
+</head>
+<body>
+
+<header class="studio-bar">
+  <div class="studio-title">
+    <div class="studio-logo">N</div>
+    <div>
+      <b>N0tsBot 中控台 5 套高定交互方案</b>
+      <span>默认小球：Swarm Synaptic Cloud（无边缘裁切辉光）· 支持动效与侧滑卡片模拟</span>
+    </div>
+  </div>
+
+  <div class="seg" id="layoutSeg" title="切换中控台 5 套布局架构">
+    <button class="active" data-layout="A">A · 空间侧滑</button>
+    <button data-layout="B">B · 双核分屏</button>
+    <button data-layout="C">C · 悬浮座舱</button>
+    <button data-layout="D">D · 影院焦点</button>
+    <button data-layout="E">E · 自适应双翼</button>
+  </div>
+
+  <button class="pill-btn" id="themeBtn" type="button">🌙 暗色（以太蓝）</button>
+  <button class="pill-btn" id="openSettingsBtn" type="button">⚙ 更换小球（当前 J06）</button>
+  <button class="pill-btn active" id="copyPlanBtn" type="button">复制选中方案</button>
+</header>
+
+<div class="demo-strip">
+  <span class="demo-label">语音交互动效测试</span>
+  <button class="pill-btn" data-phase="idle">待命 Idle</button>
+  <button class="pill-btn active" data-phase="listening">🎙️ 我在说话（捕获声波）</button>
+  <button class="pill-btn" data-phase="thinking">🧠 AI 思考中（聚拢推演）</button>
+  <button class="pill-btn" data-phase="speaking">🔊 AI 说话中（声浪输出）</button>
+
+  <span class="demo-label" style="margin-left:10px;">操作可视化 / 侧滑卡片演示</span>
+  <button class="pill-btn" id="simWeatherBtn">🌤️ 查天气（侧滑汇报卡）</button>
+  <button class="pill-btn" id="simBrowserBtn">🌐 浏览器搜索（侧滑实时视口）</button>
+  <button class="pill-btn" id="simApprovalBtn">🔐 触发审批卡片</button>
+  <button class="pill-btn" id="simResetBtn">↺ 清空恢复待命</button>
+</div>
+
+<main class="stage-shell">
+  <!-- 真实感交互舞台 -->
+  <section class="deck-frame" id="deckFrame" data-layout="A" data-phase="listening">
+    <div class="deck-ambient"></div>
+
+    <header class="dk-top">
+      <div class="dk-brand">
+        <span class="dk-dot"></span>
+        <b>坚果 · COMMAND DECK</b>
+        <span>AETHER // VOICE LINK</span>
+      </div>
+      <div class="dk-status-chip"><i></i><span id="topStatusText">全双工语音待命 · 2 设备在线</span></div>
+      <div class="dk-top-right">
+        <span class="dk-clock" id="dkClock">14:35:00</span>
+        <button class="dk-icon-btn" id="dkOrbBtn" type="button">◉ 切换小球</button>
+        <button class="dk-icon-btn" id="dkThemeBtn" type="button">☀/☾ 主题</button>
+      </div>
+    </header>
+
+    <div class="dk-main">
+      <!-- 左侧翼（C/E 布局使用） -->
+      <aside class="dk-left">
+        <div class="wing-mini">
+          <button class="mini-badge-btn" title="运行中任务">⚡<em>2</em></button>
+          <button class="mini-badge-btn" title="设备在线">💻<em>2</em></button>
+        </div>
+        <div class="wing-full" style="display:grid;gap:10px;">
+          <div class="g-card">
+            <div class="g-card-head"><b>ACTIVE TASKS</b><span>02</span></div>
+            <div style="font-size:12px;font-weight:600;">● 检索北京天气与穿衣建议</div>
+            <div style="height:3px;border-radius:99px;background:var(--surface-3);overflow:hidden;">
+              <i style="display:block;width:72%;height:100%;background:var(--accent);"></i>
+            </div>
+            <div style="font-size:11px;color:var(--dim);">○ 同步前端 tokens.css 到手机端</div>
+          </div>
+          <div class="g-card">
+            <div class="g-card-head"><b>DEVICES</b><span>ONLINE</span></div>
+            <div style="font-size:11.5px;display:flex;justify-content:space-between;"><span>● 主力工作站</span><span style="color:var(--ok);">本机</span></div>
+            <div style="font-size:11.5px;display:flex;justify-content:space-between;"><span>● NutPhone Android</span><span style="color:var(--dim);">18ms</span></div>
+          </div>
+        </div>
+      </aside>
+
+      <!-- 中央语音与对话核心 -->
+      <section class="dk-center">
+        <div class="orb-status-pill">
+          <span class="pulse-dot"></span>
+          <span id="phaseLabel">正在聆听你的声音…</span>
+        </div>
+
+        <div class="orb-stage">
+          <div class="orb-canvas-wrap" id="orbTapArea" title="点击切换 待命 / 聆听 / 思考 / 说话">
+            <canvas id="mainOrbCanvas" width="880" height="880"></canvas>
+          </div>
+          <div class="mic-eq" id="micEq"></div>
+        </div>
+
+        <div class="speech-stage">
+          <div class="speech-me" id="speechMe">你 · “帮我查一下今天北京的天气，看看需不需要带伞？”</div>
+          <div class="speech-ai" id="speechAi">正在实时捕获你的语音波形，松开或停顿后立即为你检索…</div>
+        </div>
+
+        <div class="timeline-rail" id="timelineRail">
+          <div class="tl-chip live"><i></i>正在监听麦克风</div>
+          <div class="tl-chip"><i></i>浏览器就绪</div>
+          <div class="tl-chip"><i></i>天气技能可用</div>
+        </div>
+
+        <div class="dk-composer">
+          <button class="dk-mic" id="micBtn" type="button" title="按住说话 / 切换聆听">🎙</button>
+          <input id="cmdInput" placeholder="直接说话、按住空格，或输入 / 唤醒任意操作…" />
+          <button class="dk-send" id="cmdSend" type="button">↑</button>
+        </div>
+      </section>
+
+      <!-- 右侧动态操作区：平时隐藏不占位，有操作或卡片时滑入！ -->
+      <aside class="dk-right" id="dkRight">
+        <div id="rightEmptyHint" class="g-card" style="opacity:0.75;" hidden>
+          <div class="g-card-head"><b>LIVE WORKSPACE</b><span>IDLE</span></div>
+          <div style="font-size:12px;color:var(--dim);line-height:1.6;">
+            当前没有进行中的外部操作。试试点击上方的 <b>「🌤️ 查天气」</b> 或 <b>「🌐 浏览器搜索」</b>，观察右侧如何动态滑入天气卡片或实时浏览器操作流。
+          </div>
+        </div>
+      </aside>
+    </div>
+  </section>
+
+  <!-- 5 种布局优缺点对照卡片 -->
+  <section class="compare-grid" id="compareGrid"></section>
+</main>
+
+<!-- 中控台设置弹窗：自由选择语音球 -->
+<div class="settings-back" id="settingsModal" hidden>
+  <div class="settings-modal">
+    <div style="display:flex;align-items:center;justify-content:space-between;">
+      <div>
+        <h3 style="margin:0;font-size:16px;">中控台设置 · 语音小球风格选择</h3>
+        <p style="margin:3px 0 0;font-size:12px;color:var(--dim);">默认使用「Swarm Synaptic Cloud · 蜂群动态连线球」，用户可随时在这里自由切换不同科技感内核。</p>
+      </div>
+      <button class="btn" id="closeSettingsBtn" type="button">完成</button>
+    </div>
+    <div class="orb-pick-grid" id="orbPickGrid"></div>
+  </div>
+</div>
+
+<div class="toast" id="toast">已复制</div>
+
+<script>
+(function () {
+  'use strict';
+
+  var LAYOUTS = [
+    { id: 'A', name: 'A · 空间舞台 + 侧滑情报流（最推荐）', desc: '平时 100% 留白给小球和极简字幕，没有任何死板的左右栏边框；查天气、开浏览器、要审批时，玻璃卡片和实时视口从右侧丝滑推入。' },
+    { id: 'B', name: 'B · 双核分屏工作台', desc: '左 43% 专注语音球与声纹，右 57% 常驻为操作/卡片/浏览器画布，适合语音下达连续指令并盯紧每一步操作的场景。' },
+    { id: 'C', name: 'C · 悬浮玻璃驾驶舱', desc: '左侧保留紧凑任务与设备浮窗，右侧卡片以悬浮气泡形态贴边滑入而不挤压小球居中位置，科技座舱感很强。' },
+    { id: 'D', name: 'D · 影院焦点 + 底部时间轴', desc: '极度克制的电影级 HUD：过程状态全部收在底部的透明胶囊时间轴上，点击任意胶囊再侧滑展开详细卡片。' },
+    { id: 'E', name: 'E · 自适应折叠双翼', desc: '待命时左右收缩成极窄状态条；一旦后台跑任务、开浏览器或出结果卡片，双翼自动舒展，结束后自动收起。' }
+  ];
+
+  var ORBS = [
+    { id: 'J06', name: '蜂群动态连线球（默认）' },
+    { id: 'J01', name: '贾维斯神经蛛网核' },
+    { id: 'J02', name: '方舟反应堆 Mk.VII' },
+    { id: 'J03', name: '全息经纬扫描球' },
+    { id: 'J07', name: 'F.R.I.D.A.Y. 声浪丝带' }
+  ];
+
+  var state = {
+    theme: 'dark',
+    layout: 'A',
+    phase: 'listening',
+    orb: 'J06',
+    cards: [] // 'weather' | 'browser' | 'approval'
+  };
+
+  /* ---------------- 声纹 EQ 初始化 ---------------- */
+  var eqBox = document.getElementById('micEq');
+  var eqBars = [];
+  for (var i = 0; i < 28; i++) {
+    var bar = document.createElement('i');
+    eqBox.appendChild(bar);
+    eqBars.push(bar);
+  }
+
+  /* ---------------- 3D 球体几何预计算 ---------------- */
+  var SWARM = (function () {
+    var pts = [], n = 82, g = Math.PI * (3 - Math.sqrt(5));
+    for (var i = 0; i < n; i++) {
+      var y = 1 - (i / (n - 1)) * 2;
+      var r = Math.sqrt(1 - y * y);
+      var th = g * i;
+      pts.push([Math.cos(th) * r, y, Math.sin(th) * r, i]);
+    }
+    return pts;
+  })();
+
+  var WEB = (function () {
+    var nodes = [], count = 34;
+    for (var i = 0; i < count; i++) {
+      var phi = Math.acos(1 - 2 * (i + 0.5) / count);
+      var th = Math.PI * (1 + Math.sqrt(5)) * i;
+      var rad = 0.74 + ((i * 19) % 7) * 0.04;
+      nodes.push([Math.sin(phi) * Math.cos(th) * rad, Math.cos(phi) * rad, Math.sin(phi) * Math.sin(th) * rad]);
+    }
+    var edges = [];
+    for (var a = 0; a < nodes.length; a++) {
+      for (var b = a + 1; b < nodes.length; b++) {
+        var dx = nodes[a][0] - nodes[b][0], dy = nodes[a][1] - nodes[b][1], dz = nodes[a][2] - nodes[b][2];
+        if (dx * dx + dy * dy + dz * dz < 0.56) edges.push([a, b]);
+      }
+    }
+    return { nodes: nodes, edges: edges };
+  })();
+
+  function rgba(rgb, a) {
+    return 'rgba(' + rgb[0] + ',' + rgb[1] + ',' + rgb[2] + ',' + Math.max(0, Math.min(1, a)).toFixed(3) + ')';
+  }
+
+  function pal() {
+    if (state.theme === 'light') {
+      return { c1: [2, 132, 199], c2: [14, 165, 233], c3: [3, 105, 161], core: '#ffffff' };
+    }
+    return { c1: [6, 182, 212], c2: [56, 189, 248], c3: [186, 230, 253], core: '#ffffff' };
+  }
+
+  function proj3(x, y, z, rx, ry, cx, cy, scale) {
+    var x1 = x * Math.cos(ry) - z * Math.sin(ry);
+    var z1 = x * Math.sin(ry) + z * Math.cos(ry);
+    var y2 = y * Math.cos(rx) - z1 * Math.sin(rx);
+    var z2 = y * Math.sin(rx) + z1 * Math.cos(rx);
+    var p = 2.4 / (2.7 - z2);
+    return [cx + x1 * scale * p, cy + y2 * scale * p, z2];
+  }
+
+  /* ---------------- 核心：无边界裁切辉光 + 4 态强区分动画 ---------------- */
+  function drawOrb(canvas, orbId, now) {
+    var ctx = canvas.getContext('2d');
+    var w = canvas.width, h = canvas.height;
+    var cx = w / 2, cy = h / 2;
+    // 关键：把视觉球半径控制在画布的 20.5%，这样最大 2.2R 辉光仍在画布内部平滑归零，绝不产生方框切边！
+    var R = Math.min(w, h) * 0.205;
+    var t = now / 1000;
+    var P = pal();
+
+    var amp = state.phase === 'listening' ? 0.58 + 0.35 * Math.sin(t * 7.2) + 0.16 * Math.sin(t * 14.5)
+      : state.phase === 'speaking' ? 0.62 + 0.42 * Math.abs(Math.sin(t * 5.4))
+      : state.phase === 'thinking' ? 0.48 + 0.16 * Math.sin(t * 4.2)
+      : 0.14 + 0.05 * Math.sin(t * 1.4);
+
+    var speed = state.phase === 'thinking' ? 2.3 : state.phase === 'speaking' ? 1.55 : state.phase === 'listening' ? 1.4 : 0.6;
+
+    ctx.clearRect(0, 0, w, h);
+
+    // 4 阶平滑衰减辉光（在 0.47 * w 之前彻底衰减为 0，零裁切边缘）
+    var maxHalo = Math.min(w, h) * 0.47;
+    var halo = ctx.createRadialGradient(cx, cy, R * 0.2, cx, cy, maxHalo);
+    halo.addColorStop(0, rgba(P.c2, 0.20 + amp * 0.22));
+    halo.addColorStop(0.38, rgba(P.c1, 0.08 + amp * 0.09));
+    halo.addColorStop(0.72, rgba(P.c1, 0.018));
+    halo.addColorStop(1, rgba(P.c1, 0));
+    ctx.fillStyle = halo;
+    ctx.beginPath(); ctx.arc(cx, cy, maxHalo, 0, Math.PI * 2); ctx.fill();
+
+    if (orbId === 'J06') {
+      // 默认：Swarm Synaptic Cloud（蜂群动态连线球）
+      // 1) 思考时向中心聚拢并产生高速旋转能量环；聆听/说话时随声音向外脉动
+      var spread = state.phase === 'thinking' ? 0.74 : state.phase === 'idle' ? 0.96 : 1.0 + amp * 0.28;
+      var ry = t * 0.52 * speed;
+      var rx = Math.sin(t * 0.36) * 0.32;
+      var pts = SWARM.map(function (p) {
+        var ripple = (state.phase === 'listening' || state.phase === 'speaking')
+          ? Math.sin(t * 6.5 + p[3] * 0.35) * amp * 0.15
+          : Math.sin(t * 2.5 + p[3]) * 0.04;
+        var rad = spread + ripple;
+        return proj3(p[0] * rad, p[1] * rad, p[2] * rad, rx, ry, cx, cy, R);
+      });
+
+      // 动态蛛网连线
+      var maxDist = R * (state.phase === 'thinking' ? 0.44 : 0.48);
+      var maxD2 = maxDist * maxDist;
+      for (var i = 0; i < pts.length; i++) {
+        for (var j = i + 1; j < pts.length; j++) {
+          var dx = pts[i][0] - pts[j][0], dy = pts[i][1] - pts[j][1];
+          var d2 = dx * dx + dy * dy;
+          if (d2 < maxD2) {
+            var strength = 1 - Math.sqrt(d2) / maxDist;
+            ctx.beginPath(); ctx.moveTo(pts[i][0], pts[i][1]); ctx.lineTo(pts[j][0], pts[j][1]);
+            ctx.strokeStyle = rgba(state.phase === 'thinking' ? P.c3 : P.c2, strength * (0.42 + amp * 0.35));
+            ctx.lineWidth = 0.8 + strength * 0.9;
+            ctx.stroke();
+          }
+        }
+      }
+      // 粒子点
+      pts.forEach(function (pt) {
+        var zFade = Math.max(0.22, (pt[2] + 1.1) * 0.48);
+        ctx.fillStyle = rgba(pt[2] > 0.25 ? P.c3 : P.c1, zFade);
+        ctx.beginPath(); ctx.arc(pt[0], pt[1], (1.7 + (pt[2] + 1) * 1.15) * (1 + amp * 0.18), 0, Math.PI * 2); ctx.fill();
+      });
+
+      // 2) 思考状态专属：双轨道高速聚拢脉冲弧
+      if (state.phase === 'thinking') {
+        ctx.save(); ctx.translate(cx, cy);
+        ctx.rotate(t * 2.8);
+        ctx.beginPath(); ctx.arc(0, 0, R * 1.24, 0, Math.PI * 0.65);
+        ctx.strokeStyle = rgba(P.c3, 0.85); ctx.lineWidth = 2.4; ctx.lineCap = 'round'; ctx.stroke();
+        ctx.rotate(-t * 4.5);
+        ctx.beginPath(); ctx.arc(0, 0, R * 1.38, Math.PI * 0.3, Math.PI * 0.9);
+        ctx.strokeStyle = rgba(P.c1, 0.55); ctx.lineWidth = 1.6; ctx.stroke();
+        ctx.restore();
+      }
+
+      // 3) 聆听/说话状态专属：外圈声纹扩散涟漪
+      if (state.phase === 'listening' || state.phase === 'speaking') {
+        for (var rIdx = 0; rIdx < 2; rIdx++) {
+          var prog = ((t * (state.phase === 'speaking' ? 1.1 : 0.8) + rIdx * 0.5) % 1);
+          var rr = R * (1.05 + prog * (0.55 + amp * 0.2));
+          ctx.beginPath(); ctx.arc(cx, cy, rr, 0, Math.PI * 2);
+          ctx.strokeStyle = rgba(P.c2, (1 - prog) * (0.35 + amp * 0.25));
+          ctx.lineWidth = 1.5;
+          ctx.stroke();
+        }
+      }
+    } else if (orbId === 'J01') {
+      var ry1 = t * 0.55 * speed, rx1 = Math.sin(t * 0.4) * 0.35;
+      var pNodes = WEB.nodes.map(function (n) {
+        var wv = 1 + Math.sin(n[1] * 5 + t * 5) * amp * 0.12;
+        return proj3(n[0] * wv, n[1] * wv, n[2] * wv, rx1, ry1, cx, cy, R * 1.06);
+      });
+      WEB.edges.forEach(function (edge, idx) {
+        var a = pNodes[edge[0]], b = pNodes[edge[1]];
+        var pulse = Math.sin(t * 5.2 + idx * 0.55) > (1.05 - amp * 0.95);
+        ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]);
+        ctx.strokeStyle = pulse ? rgba(P.c3, 0.92) : rgba(P.c1, 0.28);
+        ctx.lineWidth = pulse ? 2 : 1.1; ctx.stroke();
+      });
+      pNodes.forEach(function (pt) {
+        ctx.fillStyle = rgba(P.c3, Math.max(0.25, (pt[2] + 1) * 0.45));
+        ctx.beginPath(); ctx.arc(pt[0], pt[1], 2 + (pt[2] + 1) * 1.3, 0, Math.PI * 2); ctx.fill();
+      });
+    } else if (orbId === 'J02') {
+      var core = ctx.createRadialGradient(cx, cy, 0, cx, cy, R * 0.6);
+      core.addColorStop(0, P.core); core.addColorStop(0.5, rgba(P.c2, 0.85)); core.addColorStop(1, rgba(P.c1, 0));
+      ctx.fillStyle = core; ctx.beginPath(); ctx.arc(cx, cy, R * 0.6 * (1 + amp * 0.15), 0, Math.PI * 2); ctx.fill();
+      ctx.save(); ctx.translate(cx, cy);
+      [1.0, 1.18, 1.36].forEach(function (rr, idx) {
+        ctx.save(); ctx.rotate(t * (idx % 2 ? -0.75 : 0.6) * speed);
+        for (var s = 0; s < 3; s++) {
+          ctx.beginPath();
+          ctx.arc(0, 0, R * rr, s * (Math.PI * 2 / 3) + 0.18, (s + 1) * (Math.PI * 2 / 3) - 0.18);
+          ctx.strokeStyle = rgba(idx === 1 ? P.c3 : P.c1, 0.45 + amp * 0.45);
+          ctx.lineWidth = idx === 1 ? 3 : 1.8; ctx.stroke();
+        }
+        ctx.restore();
+      });
+      ctx.restore();
+    } else if (orbId === 'J03') {
+      var ry3 = t * 0.5 * speed;
+      for (var lat = -3; lat <= 3; lat++) {
+        var yy = lat * 0.28, rr3 = Math.sqrt(1 - yy * yy);
+        ctx.beginPath();
+        for (var s = 0; s <= 36; s++) {
+          var a = (s / 36) * Math.PI * 2;
+          var p = proj3(Math.cos(a) * rr3, yy, Math.sin(a) * rr3, 0.28, ry3, cx, cy, R * 1.12);
+          if (s === 0) ctx.moveTo(p[0], p[1]); else ctx.lineTo(p[0], p[1]);
+        }
+        ctx.strokeStyle = rgba(P.c1, lat === 0 ? 0.72 : 0.3); ctx.lineWidth = 1.2; ctx.stroke();
+      }
+      var sy = Math.sin(t * 2.1 * speed) * 0.85, sr = Math.sqrt(Math.max(0.05, 1 - sy * sy));
+      ctx.beginPath();
+      for (var s2 = 0; s2 <= 36; s2++) {
+        var a2 = (s2 / 36) * Math.PI * 2;
+        var p2 = proj3(Math.cos(a2) * sr, sy, Math.sin(a2) * sr, 0.28, ry3, cx, cy, R * 1.15);
+        if (s2 === 0) ctx.moveTo(p2[0], p2[1]); else ctx.lineTo(p2[0], p2[1]);
+      }
+      ctx.strokeStyle = rgba(P.c3, 0.95); ctx.lineWidth = 2.6; ctx.stroke();
+    } else if (orbId === 'J07') {
+      ctx.beginPath(); ctx.arc(cx, cy, R * 1.22, 0, Math.PI * 2);
+      ctx.strokeStyle = rgba(P.c1, 0.35); ctx.lineWidth = 1.6; ctx.stroke();
+      ctx.save(); ctx.beginPath(); ctx.arc(cx, cy, R * 1.2, 0, Math.PI * 2); ctx.clip();
+      for (var wv = 0; wv < 5; wv++) {
+        ctx.beginPath();
+        for (var x = -R * 1.2; x <= R * 1.2; x += 3) {
+          var env = Math.pow(Math.cos((x / (R * 1.2)) * (Math.PI / 2)), 1.4);
+          var y = Math.sin(x * (0.045 + wv * 0.012) + t * (3.6 + wv * 0.8) * speed + wv) * env * R * (0.2 + amp * 0.62);
+          if (x === -R * 1.2) ctx.moveTo(cx + x, cy + y); else ctx.lineTo(cx + x, cy + y);
+        }
+        ctx.strokeStyle = rgba(wv === 0 ? P.c3 : P.c2, 0.85 - wv * 0.13); ctx.lineWidth = wv === 0 ? 3 : 1.5; ctx.stroke();
+      }
+      ctx.restore();
+    }
+  }
+
+  /* ---------------- 交互逻辑：侧滑卡片 & 浏览器操作模拟 ---------------- */
+  function renderRightCards() {
+    var box = document.getElementById('dkRight');
+    var frame = document.getElementById('deckFrame');
+    var has = state.cards.length > 0;
+    frame.classList.toggle('has-right', has);
+    frame.classList.toggle('has-cards', has);
+
+    // 清空除了 emptyHint 外的卡片
+    Array.prototype.slice.call(box.querySelectorAll('.dyn-card')).forEach(function (n) { n.remove(); });
+    document.getElementById('rightEmptyHint').hidden = has || state.layout !== 'B';
+
+    state.cards.forEach(function (kind) {
+      var card = document.createElement('div');
+      card.className = 'g-card dyn-card slide-in';
+      if (kind === 'weather') {
+        card.innerHTML = ''
+          + '<div class="g-card-head"><b>CARD // WEATHER</b><button class="g-close" data-dismiss="weather">×</button></div>'
+          + '<div class="weather-main">'
+          + '  <div style="font-size:34px;">⛅</div>'
+          + '  <div class="weather-temp">22°</div>'
+          + '  <div class="weather-meta"><b>北京 · 多云转晴</b><span>空气优 AQI 34 · 东北风 2 级</span></div>'
+          + '</div>'
+          + '<div style="font-size:12px;color:var(--dim);line-height:1.5;">下午降水概率仅 10%，无需带伞；晚间降温至 14°，出门可带薄外套。</div>'
+          + '<div class="weather-hours">'
+          + '  <div><small>15:00</small><b>22°</b></div>'
+          + '  <div><small>18:00</small><b>19°</b></div>'
+          + '  <div><small>21:00</small><b>16°</b></div>'
+          + '  <div><small>00:00</small><b>14°</b></div>'
+          + '</div>';
+      } else if (kind === 'browser') {
+        card.className += ' browser-card';
+        card.innerHTML = ''
+          + '<div class="g-card-head"><b>LIVE BROWSER // BUILTIN</b><button class="g-close" data-dismiss="browser">×</button></div>'
+          + '<div class="br-url"><i></i><span>https://cn.bing.com/search?q=北京今日天气</span></div>'
+          + '<div class="br-viewport">'
+          + '  <div class="br-skeleton" style="width:48%;background:var(--accent-soft);"></div>'
+          + '  <div class="br-skeleton" style="width:88%;"></div>'
+          + '  <div class="br-skeleton" style="width:74%;"></div>'
+          + '  <div class="br-skeleton" style="width:62%;"></div>'
+          + '  <div class="br-cursor"></div>'
+          + '</div>'
+          + '<div class="br-steps">'
+          + '  <div class="br-step done">✓ 已打开搜索引擎并输入关键词</div>'
+          + '  <div class="br-step done">✓ 已提取中国天气网实时数据</div>'
+          + '  <div class="br-step doing">● 正在整理结构化天气卡片…</div>'
+          + '</div>'
+          + '<div style="display:flex;justify-content:flex-end;gap:8px;">'
+          + '  <button class="btn" type="button">手动接管</button>'
+          + '</div>';
+      } else if (kind === 'approval') {
+        card.className += ' ap-card';
+        card.innerHTML = ''
+          + '<div class="g-card-head"><b style="color:var(--warn);">APPROVAL REQUIRED</b><button class="g-close" data-dismiss="approval">×</button></div>'
+          + '<div style="font-size:13px;font-weight:600;">运行终端命令需要你的确认</div>'
+          + '<div class="ap-cmd">npm run check && npm run build</div>'
+          + '<div class="ap-btns">'
+          + '  <button class="btn" data-dismiss="approval" type="button">拒绝</button>'
+          + '  <button class="btn primary" data-dismiss="approval" type="button">仅这次允许</button>'
+          + '</div>';
+      }
+      box.appendChild(card);
+    });
+  }
+
+  function addCard(kind) {
+    if (state.cards.indexOf(kind) === -1) state.cards.unshift(kind);
+    renderRightCards();
+  }
+
+  function setPhase(ph) {
+    state.phase = ph;
+    document.getElementById('deckFrame').dataset.phase = ph;
+    document.querySelectorAll('[data-phase]').forEach(function (b) { b.classList.toggle('active', b.dataset.phase === ph); });
+    var map = {
+      idle: ['待命 · 按住空格或点小球说话', '等待你的下一个指令…', '我在。随时告诉我需要处理的事。'],
+      listening: ['正在聆听 · 实时捕获声纹波形', '你 · “帮我查一下今天北京的天气，顺便搜一下新闻”', '正在实时捕获你的语音，球体随声音振幅同步波动…'],
+      thinking: ['正在推演 · 调用技能与工具中', '你 · “帮我查一下今天北京的天气”', 'Swarm 核心已聚拢加速，正在检索实时气象数据…'],
+      speaking: ['正在语音回复 · 声浪同步输出', '你 · “今天北京天气怎么样？”', '北京今天多云转晴 22°C，空气优，傍晚微凉建议带件薄外套。']
+    };
+    document.getElementById('phaseLabel').textContent = map[ph][0];
+    document.getElementById('speechMe').textContent = map[ph][1];
+    document.getElementById('speechAi').textContent = map[ph][2];
+  }
+
+  function setLayout(id) {
+    state.layout = id;
+    document.getElementById('deckFrame').dataset.layout = id;
+    document.querySelectorAll('#layoutSeg button').forEach(function (b) { b.classList.toggle('active', b.dataset.layout === id); });
+    document.querySelectorAll('.cmp-card').forEach(function (c) { c.classList.toggle('active', c.dataset.cmp === id); });
+    renderRightCards();
+  }
+
+  function buildCompareCards() {
+    var grid = document.getElementById('compareGrid');
+    grid.innerHTML = LAYOUTS.map(function (l) {
+      return '<article class="cmp-card' + (l.id === state.layout ? ' active' : '') + '" data-cmp="' + l.id + '">'
+        + '<h3><span>' + l.name + '</span><span class="cmp-tag">LAYOUT ' + l.id + '</span></h3>'
+        + '<p>' + l.desc + '</p>'
+        + '<div style="display:flex;gap:8px;margin-top:4px;">'
+        + '  <button class="btn primary" data-pick-layout="' + l.id + '" type="button">在上方试玩方案 ' + l.id + '</button>'
+        + '</div>'
+        + '</article>';
+    }).join('');
+  }
+
+  function buildOrbSettings() {
+    var box = document.getElementById('orbPickGrid');
+    box.innerHTML = ORBS.map(function (o) {
+      return '<button class="orb-opt' + (o.id === state.orb ? ' active' : '') + '" data-pick-orb="' + o.id + '" type="button">'
+        + '<canvas width="216" height="216" data-opt-orb="' + o.id + '"></canvas>'
+        + '<b>' + o.id + ' · ' + o.name + '</b>'
+        + '</button>';
+    }).join('');
+  }
+
+  function toast(msg) {
+    var el = document.getElementById('toast');
+    el.textContent = msg; el.classList.add('show');
+    clearTimeout(toast._t);
+    toast._t = setTimeout(function () { el.classList.remove('show'); }, 2200);
+  }
+
+  function toggleTheme() {
+    state.theme = state.theme === 'dark' ? 'light' : 'dark';
+    document.documentElement.dataset.theme = state.theme;
+    document.getElementById('themeBtn').textContent = state.theme === 'dark' ? '🌙 暗色（以太蓝）' : '☀ 亮色（瑞士浅蓝）';
+  }
+
+  document.getElementById('themeBtn').addEventListener('click', toggleTheme);
+  document.getElementById('dkThemeBtn').addEventListener('click', toggleTheme);
+
+  document.getElementById('orbTapArea').addEventListener('click', function () {
+    var order = ['idle', 'listening', 'thinking', 'speaking'];
+    setPhase(order[(order.indexOf(state.phase) + 1) % order.length]);
+  });
+
+  document.getElementById('micBtn').addEventListener('click', function () {
+    setPhase(state.phase === 'listening' ? 'thinking' : 'listening');
+  });
+
+  document.getElementById('simWeatherBtn').addEventListener('click', function () {
+    setPhase('speaking');
+    document.getElementById('speechMe').textContent = '你 · “今天北京天气怎么样？”';
+    document.getElementById('speechAi').textContent = '已为你从右侧弹出今日天气预报卡片：多云转晴 22°C，空气优。';
+    addCard('weather');
+  });
+
+  document.getElementById('simBrowserBtn').addEventListener('click', function () {
+    setPhase('thinking');
+    document.getElementById('speechMe').textContent = '你 · “打开浏览器帮我搜一下今天北京天气”';
+    document.getElementById('speechAi').textContent = '已在侧边打开实时浏览器视口，你可以直接看到我的每一步操作…';
+    addCard('browser');
+  });
+
+  document.getElementById('simApprovalBtn').addEventListener('click', function () {
+    addCard('approval');
+  });
+
+  document.getElementById('simResetBtn').addEventListener('click', function () {
+    state.cards = [];
+    renderRightCards();
+    setPhase('idle');
+  });
+
+  document.getElementById('openSettingsBtn').addEventListener('click', function () {
+    document.getElementById('settingsModal').hidden = false;
+  });
+  document.getElementById('dkOrbBtn').addEventListener('click', function () {
+    document.getElementById('settingsModal').hidden = false;
+  });
+  document.getElementById('closeSettingsBtn').addEventListener('click', function () {
+    document.getElementById('settingsModal').hidden = true;
+  });
+  document.getElementById('settingsModal').addEventListener('click', function (e) {
+    if (e.target.id === 'settingsModal') document.getElementById('settingsModal').hidden = true;
+  });
+
+  document.getElementById('copyPlanBtn').addEventListener('click', function () {
+    var l = LAYOUTS.find(function (x) { return x.id === state.layout; });
+    var o = ORBS.find(function (x) { return x.id === state.orb; });
+    var txt = '中控台确定采用「' + l.name + '」，默认语音球为 ' + o.id + '（' + o.name + '），搭配暗色 Aether Cyan / 亮色 Swiss Cyan 浅蓝主题，请开始正式改造！';
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(txt).then(function () { toast('已复制中控台方案选择！'); }).catch(function () { toast(txt); });
+    } else { toast(txt); }
+  });
+
+  document.addEventListener('click', function (e) {
+    var lb = e.target.closest('#layoutSeg button');
+    if (lb) { setLayout(lb.dataset.layout); return; }
+    var pl = e.target.closest('[data-pick-layout]');
+    if (pl) { setLayout(pl.dataset.pickLayout); window.scrollTo({ top: 0, behavior: 'smooth' }); return; }
+    var pb = e.target.closest('[data-phase]');
+    if (pb) { setPhase(pb.dataset.phase); return; }
+    var dm = e.target.closest('[data-dismiss]');
+    if (dm) {
+      var k = dm.dataset.dismiss;
+      state.cards = state.cards.filter(function (c) { return c !== k; });
+      renderRightCards();
+      return;
+    }
+    var po = e.target.closest('[data-pick-orb]');
+    if (po) {
+      state.orb = po.dataset.pickOrb;
+      document.getElementById('openSettingsBtn').textContent = '⚙ 更换小球（当前 ' + state.orb + '）';
+      document.querySelectorAll('.orb-opt').forEach(function (el) { el.classList.toggle('active', el.dataset.pickOrb === state.orb); });
+      toast('已切换语音球为 ' + state.orb);
+    }
+  });
+
+  setInterval(function () {
+    var d = new Date();
+    var p = function (n) { return n < 10 ? '0' + n : n; };
+    document.getElementById('dkClock').textContent = p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds());
+  }, 1000);
+
+  buildCompareCards();
+  buildOrbSettings();
+  setPhase('listening');
+  renderRightCards();
+
+  function loop(now) {
+    drawOrb(document.getElementById('mainOrbCanvas'), state.orb, now);
+
+    // 实时 EQ 条动效
+    var t = now / 1000;
+    for (var i = 0; i < eqBars.length; i++) {
+      var h = 4;
+      if (state.phase === 'listening') {
+        h = 4 + Math.abs(Math.sin(t * 9 + i * 0.48) * Math.cos(t * 4.1 - i * 0.2)) * 18;
+      } else if (state.phase === 'speaking') {
+        var distCenter = 1 - Math.abs(i - eqBars.length / 2) / (eqBars.length / 2);
+        h = 4 + Math.abs(Math.sin(t * 7.2 + i * 0.42)) * 20 * (0.4 + distCenter * 0.7);
+      }
+      eqBars[i].style.height = h.toFixed(1) + 'px';
+    }
+
+    if (!document.getElementById('settingsModal').hidden) {
+      document.querySelectorAll('[data-opt-orb]').forEach(function (c) {
+        drawOrb(c, c.dataset.optOrb, now);
+      });
+    }
+    requestAnimationFrame(loop);
+  }
+  requestAnimationFrame(loop);
+})();
+</script>
+</body>
+</html>

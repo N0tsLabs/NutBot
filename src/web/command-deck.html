@@ -580,13 +580,15 @@ button.orb-hit:hover,button.orb-hit:active{background:transparent;border-color:t
 .toast.show{opacity:1;transform:translate(-50%,0)}
 
 /* ---------- 顶部：风格切换 ---------- */
+/* 顶栏：品牌 ｜ 在办 ｜ 风格切换 ｜ 控制钮，全部排在一条流里，不再绝对定位打架 */
 .layout-switch{
-  position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);
+  position:static;transform:none;margin-left:auto;
   display:flex;gap:2px;padding:3px;border:1px solid var(--line-soft);border-radius:999px;
   background:color-mix(in srgb,var(--surface-2) 42%,transparent);
   backdrop-filter:blur(14px);
   transition:opacity .2s;
 }
+.top-right{margin-left:14px}
 .layout-btn{
   display:inline-flex;align-items:center;gap:6px;height:27px;padding:0 10px;
   border-radius:999px;color:var(--text-faint);font-size:11px;line-height:1;
@@ -1257,6 +1259,440 @@ body.composer-open .composer-toggle{opacity:0;pointer-events:none}
 .search-hit a{display:block;margin-top:1px;font-family:var(--mono);font-size:8px;color:var(--text-faint);text-decoration:none;overflow-wrap:anywhere}
 .search-hit a:hover{color:var(--text);text-decoration:underline}
 .search-hit p{margin:4px 0 0;font-size:10.5px;line-height:1.55;color:var(--text-dim);white-space:pre-wrap;overflow-wrap:anywhere}
+/* ==========================================================================
+   值班台（方案 04 · 点阵）
+   这不是仪表盘，是一张值班台：左边一列是在办的事，右边是坚果自己。
+   点是唯一的像素 —— 进度、刻度、状态标记都落在同一套点阵语言里。
+   ========================================================================== */
+
+/* 字号随屏高缩放：跟设计稿同一套比例 */
+:root{--u:clamp(11px,1.48vh,18px)}
+
+/* ---------- 底子：去掉网格和辉光，改成上下渐隐 ---------- */
+body::before{
+  content:"";position:fixed;top:auto;left:0;right:0;bottom:0;height:22vh;z-index:0;pointer-events:none;
+  background:linear-gradient(to bottom,transparent,var(--bg) 62%);
+  -webkit-mask-image:none;mask-image:none;
+}
+body::after{
+  content:"";position:fixed;left:0;right:0;top:0;height:11vh;z-index:0;pointer-events:none;
+  background:linear-gradient(to bottom,var(--bg) 34%,transparent);
+  -webkit-mask-image:none;mask-image:none;
+}
+.stage::before{display:none}
+
+/* ---------- 骨架：两栏（比例照设计稿：左 44 右 43，中间只留 2.2） ---------- */
+.deck{
+  position:absolute;inset:0;z-index:1;display:grid;
+  grid-template-columns:44fr 43fr;
+  grid-template-rows:minmax(0,1fr);
+  column-gap:2.2vw;
+  padding:11.5vh 5.4vw 8vh;
+}
+/* 每个格子的 min-height 都要放开，否则内容比格子高时就会盖到下一行 */
+.board{grid-column:1;grid-row:1;min-height:0}
+.core{grid-column:2;grid-row:1;min-height:0}
+.legacy-panels{display:none!important}
+
+/* ---------- 顶栏：品牌 ｜ 在办（正中） ｜ 时间 ---------- */
+.topbar{
+  position:absolute;top:5.2vh;left:5.4vw;right:5.4vw;z-index:6;
+  height:auto;gap:18px;
+  display:grid;grid-template-columns:1fr auto 1fr;align-items:start;
+  padding:0;background:none;border-bottom:none;backdrop-filter:none;
+}
+.brand-text{gap:3px}
+.brand-text i{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:calc(var(--u)*.72);letter-spacing:.14em}
+.brand-text b{white-space:nowrap;font-size:calc(var(--u)*1.06);font-weight:500;letter-spacing:.04em}
+.top-mid{display:flex;flex-direction:column;align-items:center;gap:3px;text-align:center}
+.top-count{
+  font-size:calc(var(--u)*.92);letter-spacing:.1em;color:var(--text-faint);
+  transition:color .25s ease;
+}
+.top-count.urgent{color:var(--accent)}
+.top-sub{
+  font-size:calc(var(--u)*.7);letter-spacing:.1em;color:var(--text-faint);opacity:.6;white-space:nowrap;
+}
+.top-right{margin-left:0;justify-content:flex-end;align-items:flex-start}
+.clock-block{align-items:flex-end;gap:2px}
+.clock-block b{font-size:calc(var(--u)*.98);letter-spacing:.08em}
+.clock-block span{font-size:calc(var(--u)*.7)}
+
+/* 顶栏菜单：次级操作都收在这里，顶栏本身只剩三样 */
+.top-menu{
+  position:absolute;top:calc(5.2vh + var(--u)*2.6);right:5.4vw;z-index:40;
+  width:212px;padding:7px;
+  border:1px solid var(--line-soft);background:var(--surface);
+  box-shadow:0 20px 46px -26px rgba(0,0,0,.85);
+}
+.top-menu[hidden]{display:none}
+.tm-row{display:flex;align-items:center;gap:7px}
+.tm-col{flex-direction:column;align-items:stretch;gap:1px}
+.tm-sep{height:1px;background:var(--line-soft);margin:6px 2px}
+.tm-item{
+  display:flex;align-items:center;gap:9px;width:100%;
+  padding:6px 8px;font-size:12px;color:var(--text-dim);text-align:left;
+  transition:background .15s,color .15s;
+}
+.tm-item:hover{background:var(--surface-2);color:var(--text)}
+.tm-item .ic{width:14px;height:14px;opacity:.75;flex:none}
+.tm-item.tm-danger{color:var(--text-faint)}
+.tm-item.tm-danger:hover{color:var(--text)}
+.top-menu .layout-switch{display:flex;gap:6px;width:100%;margin-left:0;padding:0;border:0;border-radius:0;background:none}
+.top-menu .layout-btn{flex:1;justify-content:center;border-radius:0;background:transparent;box-shadow:none}
+.top-menu .layout-btn span{display:inline}
+.top-menu .layout-btn.active{background:var(--surface-2);box-shadow:inset 0 0 0 1px var(--line-soft)}
+.top-menu .chip{display:inline-flex;height:28px;width:100%;justify-content:flex-start;border-radius:0}
+.top-right .icon-btn{width:28px;height:28px;border-radius:0;border-color:var(--line-soft)}
+.top-right .icon-btn.active{border-color:var(--accent);color:var(--accent)}
+html[data-layout="minimal"] .minimal-meta{left:5.4vw;bottom:3.4vh}
+
+/* ---------- 左栏：在办 ---------- */
+.board{display:flex;flex-direction:column;min-height:0;position:relative;animation:none}
+.board-head{
+  display:flex;align-items:baseline;gap:calc(var(--u)*.9);flex:none;
+  padding-bottom:calc(var(--u)*.66);border-bottom:1px solid var(--line-soft);
+}
+.board-title{font-size:calc(var(--u)*1.12);font-weight:500;letter-spacing:.22em;color:var(--text-dim)}
+.board-count{font-size:calc(var(--u)*.78);letter-spacing:.1em;color:var(--text-faint)}
+.board-list{
+  flex:1;min-height:0;overflow-y:auto;overflow-x:hidden;
+  display:flex;flex-direction:column;gap:calc(var(--u)*.6);
+  padding:calc(var(--u)*.9) 4px 6px 0;scrollbar-width:none;
+  -webkit-mask-image:linear-gradient(to bottom,#000 calc(100% - 26px),transparent);
+  mask-image:linear-gradient(to bottom,#000 calc(100% - 26px),transparent);
+}
+.board-list::-webkit-scrollbar{display:none}
+.board-empty{padding:calc(var(--u)*1.6) 2px;font-size:calc(var(--u)*.86);color:var(--text-faint);letter-spacing:.06em}
+
+/* 在办卡片 */
+.bi{
+  position:relative;flex:none;padding:calc(var(--u)*.85) calc(var(--u)*1);
+  border:1px solid var(--line-soft);
+  background:color-mix(in srgb,var(--surface) 42%,transparent);
+}
+.bi.pulse{border-color:color-mix(in srgb,var(--accent) 30%,transparent)}
+.bi.pulse::before{
+  content:"";position:absolute;left:-1px;top:-1px;width:5px;height:5px;
+  background:var(--accent);animation:deckPulse 1.5s ease-in-out infinite;
+}
+@keyframes deckPulse{0%,100%{opacity:1}50%{opacity:.25}}
+.bi-top{display:flex;align-items:baseline;gap:calc(var(--u)*.62)}
+.bi-tag{
+  flex:none;font-family:var(--mono);font-size:calc(var(--u)*.7);letter-spacing:.1em;
+  color:var(--text-faint);border:1px solid var(--line-soft);padding:0 .5em;line-height:1.7;
+}
+.bi.k-approval .bi-tag,.bi.k-live .bi-tag{color:var(--accent);border-color:color-mix(in srgb,var(--accent) 32%,transparent)}
+.bi-title{flex:1;min-width:0;font-size:calc(var(--u)*1.06);font-weight:500;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bi-cmd{
+  display:block;margin-top:calc(var(--u)*.44);font-family:var(--mono);font-size:calc(var(--u)*.76);color:var(--text-faint);
+  word-break:break-all;max-height:calc(var(--u)*2.2);overflow:hidden;
+}
+.bi-foot{display:flex;align-items:center;gap:calc(var(--u)*.8);margin-top:calc(var(--u)*.5)}
+.bi-meta{flex:1;min-width:0;font-family:var(--mono);font-size:calc(var(--u)*.72);color:var(--text-faint);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bi-acts{flex:none;display:flex;gap:calc(var(--u)*.45)}
+.bi-acts button{
+  appearance:none;font:inherit;font-size:calc(var(--u)*.78);line-height:1.7;color:var(--text-dim);
+  background:transparent;border:1px solid var(--line-soft);padding:0 calc(var(--u)*.95);cursor:pointer;
+  transition:border-color .16s,color .16s,background .16s;
+}
+.bi-acts button:hover{border-color:var(--text-dim);color:var(--text)}
+.bi-acts button.allow{color:var(--accent);border-color:color-mix(in srgb,var(--accent) 42%,transparent)}
+.bi-acts button.allow:hover{background:color-mix(in srgb,var(--accent) 12%,transparent)}
+
+.bi.k-open{cursor:pointer;transition:border-color .16s,background .16s}
+.bi.k-open:hover{border-color:color-mix(in srgb,var(--accent) 34%,transparent)}
+
+/* 点阵进度条：一排小方点，填到哪算哪 */
+.bi-bar{display:flex;gap:2px;margin-top:calc(var(--u)*.58)}
+.bi-bar i{display:block;width:calc(var(--u)*.28);height:calc(var(--u)*.28);background:var(--line-soft)}
+.bi-bar i.on{background:var(--text-dim)}
+.bi-bar i.hot{background:var(--accent)}
+
+/* ---------- 右栏：坚果自己 ---------- */
+.core{
+  display:flex;flex-direction:column;align-items:stretch;min-width:0;min-height:0;
+  overflow:visible;animation:none;
+}
+.core::before,.core::after{display:none}
+.orb-stage{
+  flex:1 1 auto;min-height:0;width:100%;position:relative;overflow:hidden;
+  display:flex;flex-direction:column;align-items:center;justify-content:flex-start;gap:4px;
+  padding-top:clamp(4px,1.2vh,18px);
+}
+/* 小球不写死尺寸：由 JS 按占位框实测高度算出来塞进 --orb-fit，
+   窗口多宽多高球就多大，永远不会溢出，也不会压到下面的信息卡。 */
+.orb-wrap{
+  order:1;flex:0 0 auto;
+  width:var(--orb-fit,240px);height:var(--orb-fit,240px);
+  margin:0 auto;position:relative;
+}
+.orb-glow{
+  width:calc(var(--orb-fit,240px) * 1.45);height:calc(var(--orb-fit,240px) * 1.45);
+}
+#orb{
+  width:var(--orb-fit,240px);height:var(--orb-fit,240px);
+}
+.orb-hit{
+  left:50%;top:50%;width:var(--orb-fit,240px);height:var(--orb-fit,240px);
+  transform:translate(-50%,-50%);
+}
+/* 状态字：跟设计稿一样，字距拉开，居中一行 */
+.voice-line{
+  order:2;margin-top:calc(var(--u)*.7);flex:none;
+  display:flex;align-items:baseline;justify-content:center;flex-wrap:wrap;
+  gap:calc(var(--u)*.2) calc(var(--u)*.55);
+  font-size:calc(var(--u)*1.1);letter-spacing:.3em;color:var(--text-dim);
+}
+.voice-line .vdot{width:calc(var(--u)*.3);height:calc(var(--u)*.3);border-radius:50%}
+.voice-line b{font-size:inherit;font-weight:500;letter-spacing:inherit}
+.voice-line .sep{opacity:.3;display:none}
+#phaseSub{flex:0 0 100%;text-align:center;font-size:calc(var(--u)*.74);letter-spacing:.14em;opacity:.8}
+.orb-caption{display:none}
+.orb-eq{order:3;flex:none}
+.speech{
+  order:4;margin-top:auto;width:100%;max-width:560px;min-height:0;padding:0 0 6px;
+  flex:none;border:0;background:none;backdrop-filter:none;box-shadow:none;animation:none;gap:6px;
+}
+.speech::before{display:none}
+.speech.active{border-color:transparent;box-shadow:none}
+.focus-stage{gap:7px;padding:0}
+.focus-user{opacity:.42}
+.focus-user p{font-size:calc(var(--u)*.92);color:var(--text-dim)}
+.focus-ai{gap:4px}
+.focus-ai p{font-size:calc(var(--u)*1.08);color:var(--text-dim)}
+.focus-ai.active p{color:var(--text);text-shadow:none}
+.focus-user .who,.focus-ai .who{font-size:calc(var(--u)*.58);letter-spacing:.16em}
+.thinking-dots{height:18px}
+.history-pill{border-radius:0;font-size:calc(var(--u)*.74);padding:3px 9px}
+
+/* 信息卡一出现，右栏就让位：对话收起，小球按剩下的高度自己缩 */
+.core.live .speech{display:none}
+.core.live .orb-eq{display:none}
+
+/* ---------- 侧边浮出的信息卡（照设计稿：向左跨出右栏 3.5vw，贴底） ---------- */
+.live-card{
+  flex:0 1 auto;min-height:0;max-height:62%;overflow:auto;
+  position:relative;left:-2.2vw;width:calc(100% + 2.2vw);margin-top:auto;
+  display:flex;flex-direction:column;
+  padding:calc(var(--u)*1) calc(var(--u)*1.1) calc(var(--u)*1.1);
+  border:1px solid var(--line-soft);
+  background:color-mix(in srgb,var(--surface) 52%,transparent);
+  animation:deckRise .42s var(--ease) both;
+}
+@keyframes deckRise{from{opacity:0;transform:translateY(12px)}to{opacity:1;transform:none}}
+.live-head{display:flex;align-items:center;gap:10px;padding-bottom:calc(var(--u)*.7);border-bottom:1px solid var(--line-soft)}
+.live-dot{flex:none;width:5px;height:5px;background:var(--accent);animation:deckPulse 1.4s ease-in-out infinite}
+.live-card.report .live-dot{animation:none;background:var(--text-faint)}
+.live-tag{flex:none;font-size:calc(var(--u)*.72);letter-spacing:.16em;color:var(--accent)}
+.live-card.report .live-tag{color:var(--text-faint)}
+.live-title{flex:1;min-width:0;font-size:calc(var(--u)*.88);color:var(--text-dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.live-meta{flex:none;font-size:calc(var(--u)*.72);color:var(--text-faint)}
+.live-close{
+  flex:none;width:20px;height:20px;display:grid;place-items:center;color:var(--text-faint);
+  border:0;background:none;padding:0;cursor:pointer;transition:color .16s;
+}
+.live-close:hover{color:var(--text)}
+.live-close .ic{width:13px;height:13px}
+.live-view{
+  position:relative;margin-top:calc(var(--u)*.8);height:15vh;min-height:96px;overflow:hidden;
+  border:1px solid var(--line-soft);background:var(--bg);
+}
+.live-view img{display:none;width:100%;height:100%;object-fit:cover;object-position:top center}
+.live-view img.show{display:block}
+.live-empty{
+  position:absolute;inset:0;display:grid;place-items:center;
+  font-size:calc(var(--u)*.8);color:var(--text-faint);letter-spacing:.08em;
+}
+.live-card.report .live-view{display:none}
+.live-card.no-browser .live-empty{display:none}
+.live-steps{display:flex;flex-direction:column;gap:5px;margin-top:calc(var(--u)*.8)}
+.live-card.report .live-steps{display:none}
+.live-step{display:flex;align-items:baseline;gap:8px;font-size:calc(var(--u)*.8);color:var(--text-faint);min-width:0}
+.live-step i{flex:none;align-self:center;width:4px;height:4px;background:var(--text-faint)}
+.live-step.run i{background:var(--accent);animation:deckPulse 1s ease-in-out infinite}
+.live-step .k{flex:none;font-family:var(--mono);color:var(--text-dim)}
+.live-step .t{flex:none;color:var(--text-dim)}
+.live-step .a{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.live-step .m{flex:none;font-family:var(--mono)}
+.live-body:empty{display:none}
+.live-report{margin-top:calc(var(--u)*.8);padding-top:calc(var(--u)*.8);border-top:1px solid var(--line-soft)}
+.live-report h4{margin:0 0 7px;font-size:calc(var(--u)*1.04);font-weight:600;color:var(--text)}
+.live-report p{margin:0;font-size:calc(var(--u)*.88);line-height:1.7;color:var(--text-dim)}
+.live-report ul{margin:9px 0 0;padding:0;list-style:none;display:flex;flex-direction:column;gap:4px}
+.live-report li{position:relative;padding-left:13px;font-size:calc(var(--u)*.84);color:var(--text-faint)}
+.live-report li::before{content:"";position:absolute;left:0;top:.5em;width:4px;height:4px;background:var(--text-faint)}
+.live-report .tx-meta{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}
+.live-report .tx-meta span{
+  font-family:var(--mono);font-size:calc(var(--u)*.68);letter-spacing:.08em;color:var(--text-faint);
+  border:1px solid var(--line-soft);padding:1px 6px;
+}
+.live-acts{display:flex;align-items:center;gap:8px;margin-top:calc(var(--u)*.9)}
+.live-acts button{
+  appearance:none;font:inherit;font-size:calc(var(--u)*.84);color:var(--accent);background:transparent;
+  border:1px solid color-mix(in srgb,var(--accent) 44%,transparent);padding:3px 14px;cursor:pointer;
+  transition:background .16s;
+}
+.live-acts button:hover{background:color-mix(in srgb,var(--accent) 12%,transparent)}
+.live-acts button.ghost{color:var(--text-dim);border-color:var(--line-soft)}
+.live-acts .tx-info{margin-left:auto;font-family:var(--mono);font-size:calc(var(--u)*.68);letter-spacing:.12em;color:var(--text-faint)}
+
+/* ---------- 左栏底部：刚刚发生的事（只留一行） ---------- */
+.board-notes{
+  flex:none;min-height:0;margin-top:calc(var(--u)*.8);
+  padding-top:calc(var(--u)*.55);border-top:1px solid var(--line-soft);
+}
+.notes-stats{display:flex;flex-wrap:wrap;gap:5px 20px}
+.notes-stats .stat-card{display:flex;align-items:baseline;gap:7px;padding:0;background:none;border:0;box-shadow:none}
+.notes-stats .stat-card>span{font-size:8.5px;letter-spacing:.14em}
+.notes-stats .stat-card>b{display:inline;margin:0;font-size:13px;letter-spacing:0}
+.notes-stats .stat-card>small{display:inline;margin:0;font-size:10px}
+.notes-row{display:flex;align-items:center;gap:20px;flex-wrap:wrap;min-width:0}
+.notes-devices{display:flex;align-items:center;gap:14px;flex-wrap:wrap;min-width:0}
+.notes-label{font-family:var(--mono);font-size:9.5px;letter-spacing:.12em;color:var(--text-faint)}
+.notes-label b{color:var(--text-dim);font-weight:500}
+.notes-devices #deckDevices{display:flex;align-items:center;gap:14px;flex-wrap:wrap}
+.notes-devices .dev{padding:0;border-bottom:0;gap:7px}
+.notes-devices .dev b{font-size:11px;font-weight:400;color:var(--text-dim)}
+.notes-devices .dev small{margin-left:0;font-size:9.5px}
+.notes-devices .dev .dot.on{box-shadow:none;background:var(--accent)}
+.notes-devices .dev .dot.self{box-shadow:none;background:var(--text-dim)}
+.notes-voice{display:flex;align-items:center;gap:8px;font-family:var(--mono);font-size:9.5px;color:var(--text-faint);white-space:nowrap}
+.notes-voice b{font-weight:400;color:var(--text-dim)}
+.notes-voice .dot{width:5px;height:5px;border-radius:50%;background:var(--text-faint);flex:none}
+.notes-voice .dot.on{background:var(--accent)}
+.notes-voice .sep{opacity:.35}
+.notes-feed{display:flex;flex-direction:column;max-height:calc(var(--u)*1.6);overflow:hidden}
+.notes-feed .feed-row{grid-template-columns:calc(var(--u)*2.4) 7px minmax(0,1fr);gap:8px;padding:0;border-top:0;align-items:start}
+.notes-feed .feed-row:first-child{border-top:0;padding-top:0}
+.notes-feed .feed-row + .feed-row{display:none}
+.notes-feed .feed-row b{font-size:calc(var(--u)*.76);font-weight:400;color:var(--text-faint);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.notes-feed .feed-row small{display:none}
+.notes-feed .feed-row .dot{box-shadow:none;margin-top:4px}
+
+/* ---------- 底栏（照设计稿：一行，左设备/模型/额度，右刚发生的事） ---------- */
+.statusbar{
+  position:absolute;bottom:3.4vh;left:5.4vw;right:5.4vw;z-index:6;
+  height:auto;padding:calc(var(--u)*.66) 0 0;
+  background:none;backdrop-filter:none;border-top:1px solid var(--line-soft);
+  font-size:calc(var(--u)*.72);
+}
+.statusbar .foot-recent{color:var(--text-dim);max-width:52%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+/* 底栏只留「设备 / 模型 / 额度 / 在线时长」，设备名和工作区路径是噪音 */
+.statusbar #footerDevice,.statusbar #footerWorkspace{display:none}
+
+/* ---------- 输入区：默认不占版面，点右下角小键盘才展开 ---------- */
+.composer-wrap{
+  width:min(560px,100%);margin:0 auto;height:0;overflow:hidden;
+}
+.composer-wrap.peek,.composer-wrap:focus-within{
+  height:auto;overflow:visible;margin-top:calc(var(--u)*1.1);
+}
+.composer{border-radius:0;background:color-mix(in srgb,var(--surface) 55%,transparent);backdrop-filter:none}
+.composer .mic{border-radius:0}
+.composer .send{border-radius:0}
+.hint{font-size:calc(var(--u)*.62)}
+.hint kbd{border-radius:0}
+.composer-toggle{
+  left:auto;right:5.4vw;transform:none;
+  bottom:calc(3.4vh + 2.4vh);border-radius:0;
+}
+
+/* ---------- 浏览器直开时的登录 ---------- */
+.deck-login{
+  position:fixed;inset:0;z-index:230;display:grid;place-items:center;padding:24px;
+  background:color-mix(in srgb,var(--bg) 94%,transparent);
+}
+.deck-login[hidden]{display:none}
+.deck-login-card{
+  width:min(420px,92vw);padding:26px 24px 20px;
+  border:1px solid var(--line-soft);background:var(--surface);
+  display:flex;flex-direction:column;gap:12px;
+}
+.deck-login-card h1{margin:0;font-size:17px;font-weight:500;letter-spacing:.06em}
+.deck-login-card p{margin:0;font-size:12px;line-height:1.7;color:var(--text-dim)}
+.deck-login-card .tip{font-size:11px;color:var(--text-faint)}
+.deck-login-card code{font-family:var(--mono);color:var(--text-dim)}
+.deck-login-card label{display:flex;flex-direction:column;gap:6px}
+.deck-login-card label span{font-size:10px;letter-spacing:.12em;color:var(--text-faint)}
+.deck-login-card input{
+  height:36px;padding:0 10px;font-size:13px;
+  border:1px solid var(--line-soft);background:var(--bg);color:var(--text);
+}
+.deck-login-card input:focus{outline:none;border-color:var(--accent)}
+.deck-login-card button{
+  height:34px;font-size:12px;letter-spacing:.1em;color:var(--accent);
+  border:1px solid color-mix(in srgb,var(--accent) 50%,transparent);background:transparent;cursor:pointer;
+}
+.deck-login-card button:hover{background:color-mix(in srgb,var(--accent) 10%,transparent)}
+.deck-login-card .error{min-height:16px;font-size:11px;color:var(--red)}
+
+/* 助手这一轮失败：中控台不能一声不吭，得把错误摆出来 */
+#aiLine.error,.focus-ai.error p{color:var(--red)}
+.history-msg.error{color:var(--red)}
+
+/* ---------- 极简模式：只留坚果 ---------- */
+html[data-layout="minimal"] .board{display:none}
+html[data-layout="minimal"] .deck{grid-template-columns:minmax(0,1fr);padding:11.5vh 5.4vw 8vh;column-gap:0}
+html[data-layout="minimal"] .core{grid-column:1;grid-row:1}
+html[data-layout="minimal"] .statusbar{display:none}
+html[data-layout="minimal"] .live-card{left:0;width:100%;max-width:620px;margin-left:auto;margin-right:auto}
+html[data-layout="minimal"] .live-report h4{font-size:calc(var(--u)*1.16)}
+
+/* 汇报已经落进右栏的信息卡，右上角不再飘卡 */
+.transmissions{display:none!important}
+/* 点阵球不需要辉光：点本身就是全部 */
+.orb-wrap[data-orb="dotgrid"] .orb-glow{display:none}
+
+/* ---------- 窄屏 / 竖屏：改成一列，整页自己滚 ---------- */
+@media (max-width:900px), (max-aspect-ratio:1/1){
+  /* 窄屏整页会滚：顶栏改成贴顶的实心条，内容从它下面滚过去 */
+  .topbar{
+    position:fixed;top:0;left:0;right:0;z-index:8;
+    padding:5.2vh 5.4vw 0;background:var(--bg);
+  }
+  /* 条底下再压一道渐隐：滚上来的内容是淡出去的，不是被硬切一刀 */
+  .topbar::after{
+    content:"";position:absolute;left:0;right:0;top:100%;height:24px;
+    background:linear-gradient(to bottom,var(--bg),transparent);
+    pointer-events:none;
+  }
+  .deck{
+    grid-template-columns:minmax(0,1fr);
+    grid-template-rows:none;
+    grid-auto-rows:max-content;
+    align-content:start;
+    row-gap:clamp(14px,2.4vh,26px);
+    column-gap:0;
+    padding:calc(5.2vh + var(--u)*3.4) 5.4vw 11vh;
+    overflow-y:auto;overflow-x:hidden;
+    scrollbar-width:none;
+  }
+  .deck::-webkit-scrollbar{display:none}
+  .board{grid-column:1;grid-row:1}
+  .core{grid-column:1;grid-row:2;overflow:visible}
+  /* 这一栏不再自己滚，交给整页 */
+  .board-list{overflow:visible;max-height:none;-webkit-mask-image:none;mask-image:none;padding-bottom:2px}
+  .orb-stage{flex:none;height:min(44vh,72vw);min-height:240px}
+  .live-card{left:0;width:100%;max-height:none;overflow:visible;margin-top:16px}
+  .notes-feed{max-height:none}
+  .speech{margin-top:14px}
+  /* 窄屏底栏变成一条实心条：内容从它下面滚过去，不会穿字 */
+  .statusbar{
+    left:0;right:0;bottom:0;z-index:7;
+    padding:calc(var(--u)*.66) 5.4vw 3.4vh;
+    background:var(--bg);
+  }
+}
+@media (max-width:760px){
+  .topbar{gap:8px;padding:5.2vh 4vw 0;left:0;right:0}
+  .clock-block{display:none}
+  .brand-text i{display:none}
+  .statusbar{left:4vw;right:4vw;font-size:calc(var(--u)*.64)}
+  .statusbar #footerWorkspace,.statusbar #footerDevice,.statusbar #footerQuota,.statusbar #footerStatus{display:none}
+  .statusbar .foot-recent{max-width:56%}
+  .live-card{padding:12px 13px 13px}
+}
 </style>
 </head>
 <body>
@@ -1278,6 +1714,7 @@ body.composer-open .composer-toggle{opacity:0;pointer-events:none}
   <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
   <symbol id="i-terminal" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 9l3 3-3 3M13 15h4"/></symbol>
   <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
+  <symbol id="i-dots" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="19" cy="12" r="1.7"/></symbol>
 </svg>
 
 <div class="boot-screen" id="bootScreen">
@@ -1296,101 +1733,97 @@ body.composer-open .composer-toggle{opacity:0;pointer-events:none}
   </div>
 </div>
 
+<!-- 浏览器里直接打开中控台时没有令牌：跟主页面一样，给一个能自己登进去的框 -->
+<div class="deck-login" id="deckLogin" hidden>
+  <form class="deck-login-card" id="deckLoginForm" autocomplete="off">
+    <h1>坚果 · 中控台</h1>
+    <p>这页要连本机内核。请填浏览器访问令牌（uiToken），不是设备加入密码。</p>
+    <label>
+      <span>访问令牌 · uiToken</span>
+      <input id="deckTokenInput" type="password" placeholder="例如 mKf_xxxxxxxxxxxxxxxx" required />
+    </label>
+    <p class="tip">令牌在软件数据目录的 <code>harness.json</code> 里（<code>uiToken</code> 字段）。主页面「在浏览器中打开」用的就是它；登进去后两页共用同一个令牌。</p>
+    <button type="submit">进入</button>
+    <p class="error" id="deckLoginError"></p>
+  </form>
+</div>
+
 <div class="stage">
   <header class="topbar">
     <div class="brand">
       <div class="brand-text">
         <b id="brandName">坚果</b>
-        <i>N0TS <em>//</em> COMMAND DECK <span class="sep">·</span> UPTIME <b id="uptime">00:00:00</b></i>
+        <i><em>//</em> 中控台</i>
       </div>
     </div>
 
-    <div class="layout-switch" role="group" aria-label="界面风格">
-      <button class="layout-btn active" data-layout="minimal" title="极简模式 (L)">
-        <svg class="ic"><use href="#i-orb"/></svg><span>极简</span>
-      </button>
-      <button class="layout-btn" data-layout="dense" title="信息流模式 (L)">
-        <svg class="ic"><use href="#i-grid"/></svg><span>信息流</span>
-      </button>
+    <!-- 中间这一格才是真的居中：左右各让一半，「在办几件」落在正中 -->
+    <div class="top-mid">
+      <div class="top-count mono" id="topCount">在办 0</div>
+      <div class="top-sub mono" id="topSub">执行 0 · 事件 0</div>
     </div>
 
     <div class="top-right">
-      <button class="chip screen-chip" id="screenChip" title="设置中控台覆盖哪块屏幕">
-        <svg class="ic"><use href="#i-monitor"/></svg>
-        <span id="screenChipText">屏幕 02</span>
-      </button>
       <div class="clock-block">
         <b id="clock">--:--:--</b>
         <span id="date">12月9日 · 周三</span>
       </div>
-      <button class="icon-btn" id="opsBtn" title="运行监控" aria-label="打开运行监控">
-      <svg class="ic"><use href="#i-terminal"/></svg>
-    </button>
-    <button class="icon-btn" id="browserBtn" title="AI 浏览器" aria-label="打开 AI 浏览器">
-        <svg class="ic"><use href="#i-browser"/></svg>
-      </button>
-      <button class="icon-btn" id="eventBtn" title="模拟一条 AI 汇报" aria-label="模拟一条 AI 汇报">
-        <svg class="ic"><use href="#i-bell"/></svg>
-      </button>
-      <button class="icon-btn" id="themeBtn" title="切换深浅色" aria-label="切换深浅色">
-        <svg class="ic" id="themeIcon"><use href="#i-moon"/></svg>
-      </button>
-      <button class="icon-btn" id="fsBtn" title="全屏 (F)" aria-label="切换全屏">
-        <svg class="ic" id="fsIcon"><use href="#i-expand"/></svg>
-      </button>
-      <button class="icon-btn" id="settingsBtn" title="屏幕与启动" aria-label="屏幕与启动设置">
-        <svg class="ic"><use href="#i-sliders"/></svg>
-      </button>
-      <button class="icon-btn" id="exitBtn" title="退出中控台" aria-label="退出中控台">
-        <svg class="ic"><use href="#i-x"/></svg>
+      <button class="icon-btn" id="menuBtn" type="button" title="更多" aria-label="更多">
+        <svg class="ic"><use href="#i-dots"/></svg>
       </button>
     </div>
   </header>
 
+  <!-- 顶栏菜单：次级操作全收在这里，顶栏只留 品牌 / 在办 / 时间 -->
+  <div class="top-menu" id="topMenu" hidden>
+    <div class="tm-row">
+      <div class="layout-switch" role="group" aria-label="界面风格">
+        <button class="layout-btn active" data-layout="minimal" title="极简模式 (L)">
+          <svg class="ic"><use href="#i-orb"/></svg><span>极简</span>
+        </button>
+        <button class="layout-btn" data-layout="dense" title="信息流模式 (L)">
+          <svg class="ic"><use href="#i-grid"/></svg><span>信息流</span>
+        </button>
+      </div>
+    </div>
+    <div class="tm-row">
+      <button class="chip screen-chip" id="screenChip" title="设置中控台覆盖哪块屏幕">
+        <svg class="ic"><use href="#i-monitor"/></svg>
+        <span id="screenChipText">屏幕 02</span>
+      </button>
+    </div>
+    <div class="tm-sep"></div>
+    <div class="tm-row tm-col">
+      <button class="tm-item" id="opsBtn" type="button"><svg class="ic"><use href="#i-terminal"/></svg><span>运行监控</span></button>
+      <button class="tm-item" id="browserBtn" type="button"><svg class="ic"><use href="#i-browser"/></svg><span>AI 浏览器</span></button>
+      <button class="tm-item" id="eventBtn" type="button"><svg class="ic"><use href="#i-bell"/></svg><span>模拟一条汇报</span></button>
+    </div>
+    <div class="tm-sep"></div>
+    <div class="tm-row tm-col">
+      <button class="tm-item" id="themeBtn" type="button"><svg class="ic" id="themeIcon"><use href="#i-moon"/></svg><span>深浅色</span></button>
+      <button class="tm-item" id="fsBtn" type="button"><svg class="ic" id="fsIcon"><use href="#i-expand"/></svg><span>全屏</span></button>
+      <button class="tm-item" id="settingsBtn" type="button"><svg class="ic"><use href="#i-sliders"/></svg><span>屏幕与启动</span></button>
+      <button class="tm-item tm-danger" id="exitBtn" type="button"><svg class="ic"><use href="#i-x"/></svg><span>退出中控台</span></button>
+    </div>
+  </div>
+
   <main class="deck">
-    <!-- ================= 左栏 ================= -->
-    <aside class="col left">
-      <section class="panel tasks-panel">
-        <div class="panel-head">
-          <span class="eyebrow">TASKS</span>
-          <h2>任务流</h2>
-          <span class="count" id="taskCount">00</span>
-        </div>
-        <div id="deckTasks"></div>
-        <div class="approvals-empty" id="taskEmpty" hidden>当前没有运行中的任务</div>
-      </section>
-
-      <section class="panel approvals-panel">
-        <div class="panel-head">
-          <span class="eyebrow">APPROVALS</span>
-          <h2>待你确认</h2>
-          <span class="count hot" id="apCount">00</span>
-        </div>
-        <div id="deckApprovals"></div>
-        <div class="approvals-empty" id="apEmpty">全部处理完毕<br>暂时没有待确认事项</div>
-      </section>
-
-      <section class="panel auto-panel" id="autoPanel">
-        <div class="panel-head">
-          <span class="eyebrow">AUTOMATIONS</span>
-          <h2>自动化</h2>
-          <span class="count" id="autoCount">00</span>
-        </div>
-        <div id="deckAutomations"></div>
-        <div class="approvals-empty" id="autoEmpty" hidden>暂无自动化</div>
-      </section>
+    <!-- ================= 左栏：在办 ================= -->
+    <aside class="board" id="board">
+      <header class="board-head">
+        <span class="board-title">在办</span>
+        <span class="board-count mono" id="boardCount">0 项</span>
+      </header>
+      <div class="board-list" id="deckBoard"></div>
+      <!-- 刚刚发生的事：只留一行，完整列表在运行监控里 -->
+      <div class="board-notes" id="boardNotes">
+        <div class="notes-feed" id="deckActivity"></div>
+      </div>
     </aside>
 
-    <!-- ================= 中央 ================= -->
+    <!-- ================= 右栏：坚果自己 ================= -->
     <section class="core">
       <div class="orb-stage" id="orbStage" data-phase="idle">
-        <div class="voice-line">
-          <span class="vdot"></span>
-          <b id="phaseLabel">待命</b>
-          <span class="sep">/</span>
-          <span id="phaseSub">点击小球，或按住空格</span>
-        </div>
-
         <div class="orb-wrap" id="orbWrap" data-phase="idle">
           <div class="orb-glow"></div>
           <svg class="hud" viewBox="0 0 400 400" aria-hidden="true">
@@ -1411,6 +1844,13 @@ body.composer-open .composer-toggle{opacity:0;pointer-events:none}
           </svg>
           <canvas id="orb" aria-hidden="true"></canvas>
           <button class="orb-hit" id="orbBtn" aria-label="开始语音对话"></button>
+        </div>
+
+        <div class="voice-line">
+          <span class="vdot"></span>
+          <b id="phaseLabel">待命</b>
+          <span class="sep">/</span>
+          <span id="phaseSub">点击小球，或按住空格</span>
         </div>
 
         <div class="orb-caption"><i></i><span id="orbCaptionText">VOICE LINK</span><i></i></div>
@@ -1440,6 +1880,25 @@ body.composer-open .composer-toggle{opacity:0;pointer-events:none}
         </div>
       </div>
 
+      <!-- 侧边浮出的信息卡：AI 在浏览器里操作时的实时画面 / 做完之后的汇报 -->
+      <div class="live-card" id="liveCard" hidden aria-live="polite">
+        <div class="live-head">
+          <i class="live-dot" id="liveDot"></i>
+          <span class="live-tag mono" id="liveTag">LIVE</span>
+          <span class="live-title" id="liveTitle"></span>
+          <span class="live-meta mono" id="liveMeta"></span>
+          <button class="live-close" id="liveClose" type="button" aria-label="收起">
+            <svg class="ic"><use href="#i-x"/></svg>
+          </button>
+        </div>
+        <div class="live-view" id="liveView">
+          <img id="liveFrame" alt="浏览器实时画面">
+          <div class="live-empty" id="liveEmpty">AI 打开浏览器后会在这里出现</div>
+        </div>
+        <div class="live-steps" id="liveSteps"></div>
+        <div class="live-body" id="liveBody"></div>
+      </div>
+
       <div class="composer-wrap">
         <div class="composer-attachments" id="composerAttachments" hidden></div>
         <div class="slash-root">
@@ -1467,88 +1926,99 @@ body.composer-open .composer-toggle{opacity:0;pointer-events:none}
       <button class="composer-toggle" id="composerToggle" type="button" title="输入文字" aria-label="输入文字">⌨</button>
     </section>
 
-    <!-- ================= 右栏 ================= -->
-    <aside class="col right">
-      <section class="panel realtime-panel">
-        <div class="panel-head">
-          <span class="eyebrow">LIVE</span>
-          <h2>实时概览</h2>
-          <span class="count">NOW</span>
-        </div>
-        <div class="stat-grid">
-          <div class="stat-card accent">
-            <span>TASKS</span>
-            <b id="statTasks">00</b>
-            <small id="statTasksSub">实时任务</small>
-          </div>
-          <div class="stat-card green">
-            <span>AGENTS</span>
-            <b id="statAgents">00</b>
-            <small id="statAgentsSub">正在执行</small>
-          </div>
-          <div class="stat-card blue">
-            <span>REQUESTS</span>
-            <b id="reqCount">0</b>
-            <small id="statReqSub">实时事件</small>
-          </div>
-          <div class="stat-card yellow">
-            <span>APPROVALS</span>
-            <b id="statApprovals">00</b>
-            <small id="statApSub">等待确认</small>
-          </div>
-        </div>
-
-        <button class="browser-live in-panel" data-open-browser hidden>
-          <span class="bl-thumb"><i class="bl-dot"></i><i class="bl-line"></i><i class="bl-line short"></i><i class="bl-cursor"></i></span>
-          <span class="bl-copy">
-            <span class="bl-live"><i></i>AI 正在浏览</span>
-            <b class="bl-url">—</b>
-            <small class="bl-meta">等待浏览器活动</small>
-          </span>
-          <svg class="ic bl-go"><use href="#i-expand"/></svg>
-        </button>
-      </section>
-
-      <section class="panel activity-panel">
-        <div class="panel-head">
-          <span class="eyebrow">SYS_LOG // tty1</span>
-          <h2>实时日志</h2>
-          <span class="live-pill"><i></i>LIVE</span>
-        </div>
-        <div class="feed" id="deckActivity"></div>
-      </section>
-
-      <section class="panel devices-panel">
-        <div class="panel-head">
-          <span class="eyebrow">DEVICES</span>
-          <h2>设备</h2>
-          <span class="count" id="deviceCount">0 / 0</span>
-        </div>
-        <div id="deckDevices"></div>
-      </section>
-
-      <section class="panel voice-panel">
-        <div class="panel-head">
-          <span class="eyebrow">VOICE</span>
-          <h2>语音链路</h2>
-          <span class="count" id="voiceStateLabel">—</span>
-        </div>
-        <div class="meta-row"><span>识别</span><b id="voiceStt">—</b></div>
-        <div class="meta-row"><span>合成</span><b id="voiceTts">—</b></div>
-        <div class="wake"><span class="dot" id="voiceDot"></span>唤醒词 <b id="voiceWake">—</b><span class="mono" id="voiceLatency">—</span></div>
-      </section>
-    </aside>
+    <!-- ================= 左栏底部：旁注（统计 / 设备 / 事件 / 语音） ================= -->
   </main>
+
+  <!-- 旧的三块面板：JS 仍按原路径渲染它们（计数、汇报触发都挂在这里），
+       值班台自己有一套统一的卡片流，这里只是不再显示。 -->
+  <div class="legacy-panels" hidden aria-hidden="true">
+    <!-- 旧的旁注统计与语音链路：值班台版式里不再占版面，
+         JS 仍按原 id 更新它们（极简模式、设置面板会读） -->
+    <div class="legacy-notes">
+      <div class="stat-grid notes-stats">
+        <div class="stat-card accent">
+          <span>TASKS</span>
+          <b id="statTasks">00</b>
+          <small id="statTasksSub">实时任务</small>
+        </div>
+        <div class="stat-card green">
+          <span>AGENTS</span>
+          <b id="statAgents">00</b>
+          <small id="statAgentsSub">正在执行</small>
+        </div>
+        <div class="stat-card blue">
+          <span>REQUESTS</span>
+          <b id="reqCount">0</b>
+          <small id="statReqSub">实时事件</small>
+        </div>
+        <div class="stat-card yellow">
+          <span>APPROVALS</span>
+          <b id="statApprovals">00</b>
+          <small id="statApSub">等待确认</small>
+        </div>
+      </div>
+
+      <div class="notes-row">
+        <div class="notes-devices">
+          <span class="notes-label">设备 <b class="mono" id="deviceCount">0 / 0</b></span>
+          <span id="deckDevices"></span>
+        </div>
+        <div class="notes-voice">
+          <span class="dot" id="voiceDot"></span>
+          <span id="voiceStateLabel">—</span>
+          <span class="sep">·</span>
+          <span>识别 <b id="voiceStt">—</b></span>
+          <span class="sep">·</span>
+          <span>合成 <b id="voiceTts">—</b></span>
+          <span class="sep">·</span>
+          <span>唤醒 <b id="voiceWake">—</b></span>
+          <span class="mono" id="voiceLatency">—</span>
+        </div>
+      </div>
+    </div>
+    <section class="panel tasks-panel">
+      <div class="panel-head">
+        <span class="eyebrow">TASKS</span>
+        <h2>任务流</h2>
+        <span class="count" id="taskCount">00</span>
+      </div>
+      <div id="deckTasks"></div>
+      <div class="approvals-empty" id="taskEmpty" hidden>当前没有运行中的任务</div>
+    </section>
+
+    <section class="panel approvals-panel">
+      <div class="panel-head">
+        <span class="eyebrow">APPROVALS</span>
+        <h2>待你确认</h2>
+        <span class="count hot" id="apCount">00</span>
+      </div>
+      <div id="deckApprovals"></div>
+      <div class="approvals-empty" id="apEmpty">全部处理完毕<br>暂时没有待确认事项</div>
+    </section>
+
+    <section class="panel auto-panel" id="autoPanel">
+      <div class="panel-head">
+        <span class="eyebrow">AUTOMATIONS</span>
+        <h2>自动化</h2>
+        <span class="count" id="autoCount">00</span>
+      </div>
+      <div id="deckAutomations"></div>
+      <div class="approvals-empty" id="autoEmpty" hidden>暂无自动化</div>
+    </section>
+  </div>
 
   <footer class="statusbar">
     <div class="left">
-      <span id="footerDevice">—</span><span class="sep">·</span>
       <span id="footerDevices">0/0 设备</span><span class="sep">·</span>
       <span><b id="footerModel">—</b></span><span class="sep">·</span>
       <span id="footerQuota">—</span><span class="sep">·</span>
-      <span id="footerWorkspace">—</span>
+      <span id="footerDevice">—</span><span class="sep">·</span>
+      <span id="footerWorkspace">—</span><span class="sep">·</span>
+      <span>UPTIME <b id="uptime">00:00:00</b></span>
     </div>
     <div class="right">
+      <span class="foot-recent" id="footerRecent">—</span>
+      <span class="sep hide-sm">·</span>
       <span class="accent hide-sm" id="footerLink">● 正在连接</span>
       <span class="sep hide-sm">·</span>
       <span id="footerStatus">中控台</span>
@@ -1758,6 +2228,6 @@ body.composer-open .composer-toggle{opacity:0;pointer-events:none}
 
 <div class="toast" id="toast" role="status"></div>
 
-<script src="command-deck.js?v=36"></script>
+<script src="command-deck.js?v=48"></script>
 </body>
 </html>

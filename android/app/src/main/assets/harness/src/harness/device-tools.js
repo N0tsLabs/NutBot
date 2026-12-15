@@ -163,7 +163,7 @@ export function createDeviceTools({ core }) {
           mode: 'write',
           context,
         });
-        core?.audit?.append?.({ actor: 'local', action: 'device.write_file', target, detail: { bytes: Buffer.byteLength(content), historyId: record?.id } });
+        core?.audit?.append?.({ actor: context?.actor || 'local', action: 'device.write_file', target, detail: { bytes: Buffer.byteLength(content), historyId: record?.id } });
         return { path: target, bytes: Buffer.byteLength(content), ...(record ? { historyId: record.id } : {}) };
       },
     },
@@ -189,8 +189,20 @@ export function createDeviceTools({ core }) {
         if (decision.decision === 'deny') {
           throw new N0tsError(`被安全策略拦截：${decision.reason}`, { code: 'policy_denied', status: 403 });
         }
-        // 普通命令不再逐次确认；只有 deny 列表（破坏性命令）会拦。
-        // ask 仍保留在策略里用于审计/未来更细的授权，但不阻塞执行。
+        // ask（未命中 allow 白名单 / 策略要求人工确认）必须真的阻塞：
+        // 协调者已经问过用户的调用带 approved=true；否则在本机走同一套审批事件，
+        // 由 /api/chat/approve 决定放行还是拒绝。
+        if (decision.decision === 'ask' && context?.approved !== true && core.state?.get?.('config/autoApprove', false) !== true) {
+          const approval = typeof core.chat?.requestApproval === 'function'
+            ? await core.chat.requestApproval({
+              tool: 'run',
+              args: { command: command.slice(0, 500), cwd: args?.cwd || '', device: core.settings?.device?.name || '' },
+            })
+            : { approved: false };
+          if (!approval?.approved) {
+            throw new N0tsError(`命令需要人工批准：${decision.reason}`, { code: 'approval_required', status: 403 });
+          }
+        }
 
         const result = await runShell(command, {
           cwd: args?.cwd,
@@ -199,7 +211,7 @@ export function createDeviceTools({ core }) {
           signal: context?.signal,
         });
         core?.audit?.append?.({
-          actor: 'local',
+          actor: context?.actor || 'local',
           action: 'device.run',
           target: command.slice(0, 120),
           ok: result.code === 0,
@@ -316,7 +328,7 @@ export function createDeviceTools({ core }) {
         required: ['path', 'base64'],
         additionalProperties: false,
       },
-      async run(args) {
+      async run(args, context = {}) {
         const target = guard.assertWritable(String(args?.path || ''));
         const buffer = Buffer.from(String(args?.base64 || ''), 'base64');
         if (buffer.length > MAX_COPY_BYTES) {
@@ -328,7 +340,7 @@ export function createDeviceTools({ core }) {
         mkdirSync(dirname(target), { recursive: true });
         writeFileSync(target, buffer);
         core?.audit?.append?.({
-          actor: 'local',
+          actor: context?.actor || 'local',
           action: 'device.write_base64',
           target,
           detail: { bytes: buffer.length },

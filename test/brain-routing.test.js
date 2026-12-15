@@ -1,6 +1,6 @@
 /**
- * 大脑路由：配置了服务器之后，对话回合只在服务器上跑。
- * 客户端把 /api/chat/* 转发给服务器，本机不再自己跑一轮。
+ * 本地优先：每台设备自己就是大脑。
+ * 客户端即使连着服务器，对话回合也在本机跑；消息写进共享 op log，再同步到服务器和其它设备。
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -69,7 +69,7 @@ test('远程界面策略：服务器/单机对外，已连主机只走手机接�
   }
 });
 
-test('大脑路由：客户端把对话转发给服务器，本机不跑回合', { timeout: 90_000 }, async (t) => {
+test('本地优先：客户端自己跑对话回合，消息同步到服务器', { timeout: 90_000 }, async (t) => {
   const previousAdvertise = process.env.N0TS_ADVERTISE_HOST;
   process.env.N0TS_ADVERTISE_HOST = '127.0.0.1';
   const serverHome = mkdtempSync(join(tmpdir(), 'n0ts-brain-server-'));
@@ -106,57 +106,54 @@ test('大脑路由：客户端把对话转发给服务器，本机不跑回合',
   const clientToken = joined.data.uiToken;
   await waitFor(() => client.core.serverLink.connected);
 
-  // 大脑位置
+  // 每台设备都是自己的大脑：连着服务器也一样，服务器只是同步中枢
   const clientBrain = await call(clientBase, '/api/brain', { token: clientToken });
-  assert.equal(clientBrain.data.brain, 'server');
+  assert.equal(clientBrain.data.brain, 'local');
   assert.equal(clientBrain.data.reachable, true);
+  assert.equal(clientBrain.data.serverUrl, serverBase);
   const serverBrain = await call(serverBase, '/api/brain', { token: serverToken });
   assert.equal(serverBrain.data.brain, 'local');
 
-  // 让服务器的大脑用假模型回复；客户端本机的 chat 一旦被调用就失败
-  server.core.state.models = () => ({
+  // 让客户端本机的大脑用假模型回复；服务器本机的 chat 一旦被调用就失败（证明回合没经过服务器）
+  client.core.state.models = () => ({
     default: { provider: 'fake', model: 'fake-model' },
     providers: { fake: { kind: 'openai', baseURL: 'http://127.0.0.1:1/v1', apiKey: 'sk-fake', models: [] } },
   });
   let step = 0;
-  server.core.chat.chatFn = async () => {
+  client.core.chat.chatFn = async () => {
     step += 1;
-    // 第一轮先调一个只读工具，验证工具调用也会同步到其它设备。
+    // 第一轮先调一个只读工具，走完完整的本地工具循环。
     if (step === 1) {
       return {
         text: '',
         toolCalls: [{ id: 'call_1', name: 'list_devices', arguments: '{}' }],
       };
     }
-    return { text: '来自服务器的大脑' };
+    return { text: '来自本机的大脑' };
   };
-  client.core.chat.send = () => {
-    throw new Error('客户端不应该自己跑对话回合');
+  server.core.chat.send = () => {
+    throw new Error('服务器不应该替客户端跑对话回合');
   };
-
-  // 收集服务器推过来的对话事件
-  const events = [];
-  client.core.events.on('chat.event', (event) => events.push(event));
 
   const sent = await call(clientBase, '/api/chat/messages', { method: 'POST', token: clientToken, body: { text: '你好' } });
   assert.equal(sent.status, 200, JSON.stringify(sent.data));
 
-  await waitFor(() => server.core.chat.messages(20).messages.some((message) => message.text === '来自服务器的大脑'));
-  const serverThread = server.core.chat.messages(20).messages;
-  assert.ok(serverThread.some((message) => message.role === 'user' && message.text === '你好'));
+  // 回合在客户端本机完成
+  await waitFor(() => client.core.chat.messages(20).messages.some((message) => message.text === '来自本机的大脑'));
+  const clientThread = client.core.chat.messages(20).messages;
+  assert.ok(clientThread.some((message) => message.role === 'user' && message.text === '你好'));
 
-  // 客户端读到的就是服务器线程
-  const read = await call(clientBase, '/api/chat/messages?limit=20', { token: clientToken });
-  assert.equal(read.status, 200);
-  assert.ok(read.data.messages.some((message) => message.text === '来自服务器的大脑'));
+  // 同一份线程通过 op log 同步到服务器，服务器网页/接口都能读到
+  await waitFor(() => {
+    const messages = server.core.chat.messages(20).messages;
+    return messages.some((message) => message.text === '来自本机的大脑')
+      && messages.some((message) => message.role === 'user' && message.text === '你好');
+  });
+  const serverRead = await call(serverBase, '/api/chat/messages?limit=20', { token: serverToken });
+  assert.equal(serverRead.status, 200);
+  assert.ok(serverRead.data.messages.some((message) => message.text === '来自本机的大脑'));
 
-  // 事件也推过来了（界面才不用轮询）：开始、工具调用、消息、结束都要有。
-  await waitFor(() => events.some((event) => event.type === 'run.end'));
-  assert.ok(events.some((event) => event.type === 'run.start'), '其它设备要收到 run.start 才能显示回复动画');
-  assert.ok(events.some((event) => event.type === 'tool.start' && event.name === 'list_devices'), '工具调用要同步');
-  assert.ok(events.some((event) => event.type === 'message' && event.message?.kind === 'tool'), '工具结果气泡要同步');
-
-  // 审批走同一个大脑：未知 id 由服务器返回 approval_expired
+  // 审批也在本机处理：未知 id 返回 approval_expired
   const approved = await call(clientBase, '/api/chat/approve', { method: 'POST', token: clientToken, body: { id: 'not-exist' } });
   assert.equal(approved.status, 404);
   assert.equal(approved.data?.error?.code, 'approval_expired');

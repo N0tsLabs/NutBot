@@ -54,6 +54,61 @@
     const [label, tone] = TASK_LABEL[status] || [String(status || ""), "archived"];
     return h("span", { class: `nut-task-tag ${tone}` }, label);
   }
+  function engineBadge(value, options = {}) {
+    var _a, _b, _c, _d, _e;
+    const id = typeof value === "string" ? value : (value == null ? void 0 : value.worker) || (value == null ? void 0 : value.engine) || (value == null ? void 0 : value.id) || "builtin";
+    const label = options.label || (value == null ? void 0 : value.workerLabel) || (value == null ? void 0 : value.engineLabel) || (value == null ? void 0 : value.label) || (((_b = (_a = window.NutBrand) == null ? void 0 : _a.engineMeta(id)) == null ? void 0 : _b.label) || "内置");
+    const size = Number(options.size) || 16;
+    const node = h(
+      "span",
+      {
+        class: `nut-engine-badge${options.small ? " sm" : ""}`.trim(),
+        title: options.title || label,
+        style: `--brand:${((_d = (_c = window.NutBrand) == null ? void 0 : _c.engineMeta(id)) == null ? void 0 : _d.color) || "var(--accent)"}`
+      },
+      ((_e = window.NutBrand) == null ? void 0 : _e.engineIcon(id, size)) || h("span", { class: "brand-icon" }, "·"),
+      options.showLabel === false ? null : h("span", { class: "nut-engine-badge-label" }, label)
+    );
+    return node;
+  }
+  function providerDot(provider, options = {}) {
+    var _a, _b;
+    const id = typeof provider === "string" ? provider : (provider == null ? void 0 : provider.provider) || ((_a = provider == null ? void 0 : provider.model) == null ? void 0 : _a.provider) || "";
+    return ((_b = window.NutBrand) == null ? void 0 : _b.providerIcon(id, Number(options.size) || 12)) || h("span", { class: "brand-icon" }, "·");
+  }
+  function agentStack(members = [], options = {}) {
+    const list = (Array.isArray(members) ? members : [members]).filter(Boolean);
+    if (!list.length) return h("span", { class: "nut-agent-stack empty" });
+    const max = Math.max(1, Number(options.max) || 4);
+    const shown = list.slice(0, max);
+    const extra = list.length - shown.length;
+    return h(
+      "span",
+      {
+        class: `nut-agent-stack${options.className ? ` ${options.className}` : ""}`.trim(),
+        title: list.map((item) => `${item.workerLabel || item.worker || "内置"}${item.modelLabel || item.model ? ` · ${item.modelLabel || item.model}` : ""}`).join("\n"),
+        onclick: options.onclick
+      },
+      ...shown.map((item) => {
+        var _a, _b, _c, _d;
+        const worker = item.worker || item.workerIcon || "builtin";
+        const model = item.modelLabel || item.model || "";
+        const provider = item.provider || (model.includes("/") ? model.split("/")[0] : "");
+        const tone = item.status === "running" || item.status === "idle" ? "run" : item.status === "waiting" ? "wait" : item.status === "blocked" ? "bad" : item.status === "review" ? "review" : "";
+        return h(
+          "span",
+          {
+            class: `nut-agent-chip ${tone}`.trim(),
+            title: `${item.workerLabel || item.worker || "内置"}${model ? ` · ${model}` : ""}`,
+            style: `--brand:${((_b = (_a = window.NutBrand) == null ? void 0 : _a.engineMeta(worker)) == null ? void 0 : _b.color) || "var(--accent)"}`
+          },
+          ((_c = window.NutBrand) == null ? void 0 : _c.engineIcon(worker, Number(options.size) || 20)) || h("span", { class: "brand-icon" }, "·"),
+          provider ? (_d = window.NutBrand) == null ? void 0 : _d.providerIcon(provider, 8) : null
+        );
+      }),
+      extra > 0 ? h("span", { class: "nut-agent-more" }, `+${extra}`) : null
+    );
+  }
   function modelChip(label, options = {}) {
     return h(
       "button",
@@ -238,6 +293,9 @@
     avatar,
     badge,
     taskTag,
+    engineBadge,
+    providerDot,
+    agentStack,
     modelChip,
     tabs,
     emptyState,

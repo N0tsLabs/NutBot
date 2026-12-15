@@ -1,0 +1,39 @@
+/* 方案 03 · 轨道 —— 细环 + 设备节点 + 任务弧；默认强调色冰青 */
+
+:root {
+  --bg: #0a0c0e;
+  --surface: #121518;
+  --surface-2: #171b1f;
+  --fg: #eef2f4;
+  --dim: #9aa4ab;
+  --faint: #667077;
+  --line: rgba(255, 255, 255, .07);
+  --line-2: rgba(255, 255, 255, .15);
+}
+html[data-theme="light"] {
+  --bg: #f7f8f8;
+  --surface: #ffffff;
+  --surface-2: #f0f2f2;
+  --fg: #14181b;
+  --dim: #5b646b;
+  --faint: #98a1a8;
+  --line: rgba(0, 0, 0, .07);
+  --line-2: rgba(0, 0, 0, .15);
+}
+html:not([data-accent]) { --accent: #6fd3ff; --accent-ink: #04131c; --accent-soft: rgba(111, 211, 255, .12); }
+html[data-theme="light"]:not([data-accent]) { --accent: #0a84c4; --accent-ink: #ffffff; --accent-soft: rgba(10, 132, 196, .10); }
+
+.orb-status { display: flex; align-items: center; gap: var(--s-3); height: 46px; padding: 0 var(--s-6); }
+.orb-ring { width: 34px; height: 34px; flex: none; }
+.orb-word { font-size: var(--t-11); color: var(--faint); }
+.orb-devices { display: flex; gap: var(--s-4); font-size: var(--t-11); color: var(--dim); }
+.orb-devices span { display: inline-flex; align-items: center; gap: 6px; }
+.orb-devices .off { color: var(--ghost); }
+body.chat .orn-bg { display: none; }
+body.chat .empty .orn-hero { display: none; }
+
+.orb-canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
+.orb-center { position: fixed; left: 50%; top: 44%; transform: translate(-50%, -50%); text-align: center; z-index: 1; }
+.orb-time { font-size: calc(var(--u) * 4.2); font-weight: 300; letter-spacing: -.02em; line-height: 1; }
+.orb-state { margin-top: .7em; font-size: calc(var(--u) * 1.2); color: var(--dim); }
+.orn-deck.ask .orb-state { color: var(--accent); }

@@ -1,0 +1,47 @@
+/* 方案 06 · 刻度 —— 仪器感：刻度尺、游标、读数 */
+
+:root {
+  --bg: #0b0c0c;
+  --surface: #131414;
+  --surface-2: #191a1a;
+  --fg: #eceeee;
+  --dim: #989c9c;
+  --faint: #626868;
+  --line: rgba(255, 255, 255, .07);
+  --line-2: rgba(255, 255, 255, .15);
+}
+html[data-theme="light"] {
+  --bg: #f6f7f6;
+  --surface: #ffffff;
+  --surface-2: #eff1f0;
+  --fg: #131515;
+  --dim: #5a6060;
+  --faint: #959b9b;
+  --line: rgba(0, 0, 0, .07);
+  --line-2: rgba(0, 0, 0, .15);
+}
+
+.rl-status { display: flex; align-items: center; gap: var(--s-4); height: 30px; padding: 0 var(--s-6); }
+.rl-read { font-size: var(--t-11); color: var(--faint); width: 5em; flex: none; }
+.rl-strip { flex: 1; height: 16px; min-width: 0; }
+.rl-vert { position: absolute; left: 0; top: 56px; width: 100%; height: calc(100% - 56px); display: block; }
+body.chat .chat-col { padding-left: 72px; }
+body.chat .empty .orn-hero { display: none; }
+body.chat .empty { align-items: flex-start; padding-left: 72px; }
+
+.rl-time {
+  position: fixed; left: 8vw; top: 17vh; z-index: 1;
+  font-size: calc(var(--u) * 6.4); font-weight: 300; letter-spacing: -.02em; line-height: 1; color: var(--fg);
+}
+.rl-state {
+  position: fixed; left: 8.2vw; top: calc(17vh + var(--u) * 7.6); z-index: 1;
+  font-size: calc(var(--u) * 1.5); color: var(--dim);
+}
+.orn-deck.ask .rl-state { color: var(--accent); }
+.rl-readouts {
+  position: fixed; left: 8vw; right: 8vw; bottom: 45vh; z-index: 1;
+  display: flex; gap: calc(var(--u) * 2.6); font-size: calc(var(--u) * 1); color: var(--fg);
+}
+.rl-readouts span { display: inline-flex; gap: .6em; }
+.rl-readouts i { font-style: normal; color: var(--faint); }
+.rl-ruler { position: fixed; left: 8vw; width: 84vw; bottom: 36vh; height: 46px; z-index: 1; }

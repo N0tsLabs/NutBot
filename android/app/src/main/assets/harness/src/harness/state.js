@@ -30,6 +30,7 @@ import {
   defaultRoundtable,
   defaultVoice,
 } from './defaults.js';
+import { defaultWorkerConfig, normalizeWorkerConfig } from './workers/registry.js';
 import { badRequest, notFound } from '../core/errors.js';
 
 const RESERVED = ['harness/', 'config/', 'device/', 'skill/', 'schedule/', 'mcp/', 'team/', 'event/'];
@@ -404,9 +405,14 @@ export class HarnessState {
     const next = { ...this.voice() };
     if (patch.enabled !== undefined) next.enabled = Boolean(patch.enabled);
     if (patch.autoSpeak !== undefined) next.autoSpeak = Boolean(patch.autoSpeak);
+    if (patch.chatEnabled !== undefined) next.chatEnabled = Boolean(patch.chatEnabled);
+    if (patch.directChat !== undefined) next.directChat = Boolean(patch.directChat);
+    if (patch.consoleOnly !== undefined) next.consoleOnly = Boolean(patch.consoleOnly);
     if (patch.wakeWord !== undefined) next.wakeWord = String(patch.wakeWord).slice(0, 20) || '坚果';
     if (patch.culture !== undefined) next.culture = String(patch.culture).slice(0, 20);
     if (patch.hotkey !== undefined) next.hotkey = String(patch.hotkey).slice(0, 40) || 'Ctrl+Shift+Space';
+    // 固定麦克风；空字符串表示跟随 Windows 默认录音设备。
+    if (patch.inputDevice !== undefined) next.inputDevice = String(patch.inputDevice || '').trim().slice(0, 300);
     // 跨平台语音命令：识别（唤醒/听写）与朗读，空字符串表示不用外部命令。
     if (patch.sttCommand !== undefined) next.sttCommand = String(patch.sttCommand || '').trim().slice(0, 600);
     if (patch.ttsCommand !== undefined) next.ttsCommand = String(patch.ttsCommand || '').trim().slice(0, 600);
@@ -426,22 +432,38 @@ export class HarnessState {
   /* ------------------------------- 模型 ------------------------------- */
 
   models() {
-    const stored = this.get('config/models', {}) || {};
-    return {
-      default: stored.default || null,
-      providers: stored.providers || {},
-      updatedAt: stored.updatedAt || null,
-    };
+    const legacy = this.get('config/models', {}) || {};
+    const providers = { ...(legacy.providers || {}) };
+    for (const key of this.keys('config/model/provider/')) {
+      const provider = this.get(key, null);
+      const id = key.slice('config/model/provider/'.length);
+      if (provider && id) providers[id] = provider.id ? provider : { ...provider, id };
+    }
+    const def = this.get('config/model/default', legacy.default || null);
+    const updatedAt = [legacy.updatedAt, ...Object.values(providers).map((item) => item?.updatedAt)]
+      .filter(Boolean)
+      .sort()
+      .pop() || null;
+    return { default: def || null, providers, updatedAt };
   }
 
   setModels(next) {
-    const value = {
-      default: next.default || null,
-      providers: next.providers || {},
-      updatedAt: new Date().toISOString(),
-    };
-    this.set('config/models', value);
-    return value;
+    const current = this.models();
+    const providers = next.providers || {};
+    // 每个供应商独立 key：A/B 同时离线新增不同供应商时不会互相覆盖。
+    for (const [id, provider] of Object.entries(providers)) {
+      const stored = provider.id ? provider : { ...provider, id };
+      if (JSON.stringify(current.providers[id]) === JSON.stringify(stored)) continue;
+      this.set(`config/model/provider/${id}`, stored);
+    }
+    for (const id of Object.keys(current.providers)) {
+      if (!Object.prototype.hasOwnProperty.call(providers, id)) this.remove(`config/model/provider/${id}`);
+    }
+    const def = next.default || null;
+    if (JSON.stringify(current.default) !== JSON.stringify(def)) this.set('config/model/default', def);
+    // 旧版单块 config/models 会在第一次写入时迁移掉，避免它继续参与同步冲突。
+    if (this.get('config/models', null) !== null) this.remove('config/models');
+    return this.models();
   }
 
   /* ------------------------------- 配置 ------------------------------- */
@@ -476,6 +498,24 @@ export class HarnessState {
   updateAgentConfig(patch) {
     const next = { ...this.agentConfig(), ...patch };
     this.set('config/agent', next);
+    return next;
+  }
+
+  /* ------------------------------ 执行引擎 ------------------------------ */
+
+  workerConfig() {
+    return normalizeWorkerConfig(this.get('config/workers', defaultWorkerConfig()) || {});
+  }
+
+  updateWorkerConfig(patch = {}) {
+    const current = this.workerConfig();
+    const next = normalizeWorkerConfig({
+      ...current,
+      ...(patch || {}),
+      enabled: { ...current.enabled, ...((patch || {}).enabled || {}) },
+      updatedAt: new Date().toISOString(),
+    });
+    this.set('config/workers', next);
     return next;
   }
 
@@ -801,6 +841,10 @@ export class HarnessState {
     }
     if (!this.get('config/agent')) {
       this.set('config/agent', defaultAgentConfig());
+      changed += 1;
+    }
+    if (!this.get('config/workers')) {
+      this.set('config/workers', defaultWorkerConfig());
       changed += 1;
     }
     if (!this.get('identity/profile')) {

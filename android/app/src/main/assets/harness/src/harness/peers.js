@@ -112,9 +112,16 @@ export class PeerManager {
     await Promise.allSettled(peers.map((peer) => this.syncPeer(peer)));
   }
 
-  /** @param {{ id: string, endpoint: string, name?: string }} peer */
+  /** @param {{ id: string, endpoint: string, name?: string, role?: string }} peer */
   async syncPeer(peer) {
-    if (this.stopped || !peer.endpoint || this.inflight.has(peer.id)) return;
+    // 客户端只跟服务器同步。服务器写进名册的可能是自己的局域网/公网地址，而客户端加入时用的
+    // 是它真正能访问的地址（回环、隧道或固定入口）；优先用加入地址，否则会出现
+    // 「通道已连接、同步却 fetch failed」的假在线。中继 RPC 本来就一直用 serverUrl。
+    const endpoint = peer.role === 'server' && this.settings.mode === 'client' && this.settings.serverUrl
+      ? this.settings.serverUrl
+      : peer.endpoint;
+    if (this.stopped || !endpoint || this.inflight.has(peer.id)) return;
+    const target = endpoint === peer.endpoint ? peer : { ...peer, endpoint };
     this.inflight.add(peer.id);
     try {
       let cursor = this.cursors.get(peer.id) || 0;
@@ -130,7 +137,7 @@ export class PeerManager {
         const outgoingSnapshot = outgoing.needSnapshot ? this.memory.snapshot() : null;
         let response;
         try {
-          response = await this.call(peer, '/peer/sync', {
+          response = await this.call(target, '/peer/sync', {
             body: outgoingSnapshot
               ? { since: cursor, snapshot: outgoingSnapshot }
               : { since: cursor, ops: outgoing.ops },
@@ -139,7 +146,7 @@ export class PeerManager {
         } catch (err) {
           if (!recovered && err?.code === 'peer_rekey_required' && this.onRekeyRequired) {
             recovered = true;
-            await this.onRekeyRequired(peer, err);
+            await this.onRekeyRequired(target, err);
             continue;
           }
           throw err;

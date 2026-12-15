@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { startHarness } from '../src/harness/server.js';
@@ -42,4 +42,19 @@ test('审批策略：任务工作区内自动，工作区外/跨设备/配置变
   const mainTools = createAssistantTools({ core, sessionId: 'main', workspace: '' });
   assert.equal(mainTools.write_file.approval({ path: inside }), true);
   assert.equal(mainTools.run.approval({ command: 'echo hi' }), true);
+
+  // 工作区里的目录联接指向外部时，路径按真实落点判断，不能被当成「工作区内」。
+  const outsideDir = mkdtempSync(join(tmpdir(), 'n0ts-approval-outside-'));
+  const link = join(task.workdir, 'escape');
+  try {
+    symlinkSync(outsideDir, link, 'junction');
+    assert.equal(tools.write_file.approval({ path: join(link, 'a.txt') }), true);
+    assert.equal(tools.edit_file.approval({ path: join(link, 'a.txt') }), true);
+  } catch (err) {
+    // 没有创建链接的权限时跳过（Windows 受限账户）。
+    if (err.code !== 'EPERM' && err.code !== 'EACCES') throw err;
+  } finally {
+    rmSync(link, { recursive: true, force: true });
+    rmSync(outsideDir, { recursive: true, force: true });
+  }
 });

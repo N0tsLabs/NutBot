@@ -1,0 +1,343 @@
+<!doctype html>
+<html lang="zh-CN" data-accent="mono">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>方案 A · 墨线</title>
+<link rel="stylesheet" href="base.css">
+<style>
+  .stage { padding: 6vh 5.4vw 4.4vh; }
+
+  /* ---------- 顶部：时间 ---------- */
+  .top { display: flex; align-items: flex-start; justify-content: space-between; }
+  .clock {
+    font-family: var(--mono);
+    font-size: clamp(48px, 13vh, 150px);
+    font-weight: 300;
+    line-height: .9;
+    letter-spacing: -.04em;
+    font-variant-numeric: tabular-nums;
+  }
+  .clock small { font-size: .3em; letter-spacing: 0; color: var(--faint); margin-left: .5em; font-weight: 400; }
+  .when { text-align: right; font-size: calc(var(--u) * 1.15); color: var(--dim); line-height: 1.7; }
+  .when b { display: block; color: var(--fg); font-weight: 500; font-size: calc(var(--u) * 1.35); }
+
+  /* ---------- 中线：声纹 ---------- */
+  #wave { position: fixed; left: 0; right: 0; top: 34vh; height: 22vh; width: 100%; }
+
+  /* ---------- 状态 ---------- */
+  .state { margin-top: 36vh; max-width: 62vw; }
+  .state h1 {
+    margin: 0;
+    font-size: clamp(28px, 6.6vh, 76px);
+    font-weight: 400;
+    letter-spacing: -.02em;
+    line-height: 1.1;
+  }
+  .state p {
+    margin: 1.4vh 0 0;
+    font-size: calc(var(--u) * 1.5);
+    color: var(--dim);
+    min-height: 1.5em;
+    max-width: 46em;
+  }
+  .state.attention h1 { color: var(--accent); }
+
+  /* ---------- 列表：任务 / 待确认 / 记录 ---------- */
+  .rows { margin-top: auto; display: flex; flex-direction: column; gap: 1.5vh; min-height: 17vh; justify-content: flex-end; }
+  .row {
+    display: flex;
+    align-items: center;
+    gap: calc(var(--u) * 1.2);
+    font-size: calc(var(--u) * 1.12);
+    color: var(--dim);
+    opacity: 0;
+    transform: translateY(6px);
+    transition: opacity .45s ease, transform .6s var(--ease);
+  }
+  .row.in { opacity: 1; transform: none; }
+  .row .mark { width: 1.2em; color: var(--faint); font-family: var(--mono); flex: none; }
+  .row .title { color: var(--fg); font-size: calc(var(--u) * 1.3); flex: none; }
+  .row .where { font-family: var(--mono); font-size: .86em; color: var(--faint); flex: none; }
+  .row .pct { font-family: var(--mono); width: 3.2em; text-align: right; flex: none; }
+  .row .eta { font-size: .86em; color: var(--faint); width: 6em; flex: none; }
+  .row.event .title { color: var(--dim); font-size: calc(var(--u) * 1.12); font-weight: 400; }
+  .row.event .mark { color: var(--ghost); width: 4.2em; }
+
+  .row.ask .title { color: var(--accent); }
+  .row.ask .detail { font-family: var(--mono); font-size: .86em; color: var(--faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .acts { margin-left: auto; display: flex; gap: 8px; flex: none; }
+  .act {
+    appearance: none;
+    font: inherit;
+    font-family: var(--mono);
+    font-size: .9em;
+    color: var(--dim);
+    border: 1px solid var(--line-2);
+    background: transparent;
+    border-radius: 6px;
+    padding: .35em .8em;
+    cursor: pointer;
+    transition: color .15s, border-color .15s, background .15s;
+  }
+  .act kbd { font: inherit; color: var(--faint); margin-right: .5em; }
+  .act.yes { border-color: var(--accent); color: var(--accent); }
+  .act:hover { color: var(--fg); border-color: var(--fg); }
+
+  /* ---------- 底部 ---------- */
+  .foot {
+    margin-top: 3.4vh;
+    padding-top: 1.6vh;
+    border-top: 1px solid var(--line);
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    font-size: calc(var(--u) * .95);
+    color: var(--faint);
+  }
+  .devices { display: flex; gap: calc(var(--u) * 1.6); }
+  .devices span { display: inline-flex; align-items: center; gap: .55em; }
+  .devices .off { color: var(--ghost); }
+  .devices .off .dot { background: var(--ghost); }
+  .model { font-family: var(--mono); }
+</style>
+</head>
+<body>
+<div class="stage" id="stage">
+  <header class="top">
+    <div class="clock mono" id="clock">--:--</div>
+    <div class="when sec">
+      <b id="date">--</b>
+      <span id="uptime" class="mono">在线 --:--:--</span>
+    </div>
+  </header>
+
+  <canvas id="wave"></canvas>
+
+  <section class="state" id="state">
+    <h1 id="stateWord">待命</h1>
+    <p id="stateSub">有什么需要我做的吗</p>
+  </section>
+
+  <section class="rows" id="rows"></section>
+
+  <footer class="foot sec">
+    <div class="devices" id="devices"></div>
+    <div class="model" id="model"></div>
+  </footer>
+</div>
+
+<script src="mock.js"></script>
+<script>
+(function () {
+  'use strict';
+  var $ = function (s) { return document.querySelector(s); };
+  var els = {
+    clock: $('#clock'), date: $('#date'), uptime: $('#uptime'),
+    word: $('#stateWord'), sub: $('#stateSub'), state: $('#state'),
+    rows: $('#rows'), devices: $('#devices'), model: $('#model'),
+    wave: $('#wave')
+  };
+
+  var TEXT = {
+    idle: ['待命', '有什么需要我做的吗'],
+    listen: ['聆听中', '你说，我在听'],
+    think: ['思考中', ''],
+    speak: ['正在说', ''],
+    work: ['执行中', '2 个任务在跑 · 约 6 分钟'],
+    approve: ['需要确认', '删除 12 个临时文件 · N0ts-laptop']
+  };
+
+  var thinkStart = 0;
+  var lastAccent = null;
+  var speakTimer = null;
+  var accent = getComputedStyle(document.documentElement).getPropertyValue('--accent').trim() || '#f4f4f4';
+
+  /* ---------------- 渲染：状态切换 ---------------- */
+  var lastState = null, lastApproved = null;
+  function render(D) {
+    if (D.state === lastState && D.approved === lastApproved) return;   // 挂机/强调色切换不重播
+    lastState = D.state; lastApproved = D.approved;
+    var t = TEXT[D.state];
+    els.state.classList.toggle('attention', D.state === 'approve');
+    DECK.decode(els.word, t[0]);
+    if (D.state === 'think') {
+      thinkStart = performance.now();
+      els.sub.textContent = '';
+    } else if (D.state === 'speak') {
+      stream(D.data.say);
+    } else if (D.state === 'approve' && D.approved) {
+      DECK.decode(els.sub, D.approved === 'yes' ? '已允许，继续执行' : '已拒绝');
+    } else {
+      DECK.decode(els.sub, t[1], { dur: 380 });
+    }
+    renderRows(D);
+    accent = getComputedStyle(document.documentElement).getPropertyValue('--accent').trim() || '#f4f4f4';
+  }
+
+  function stream(text) {
+    clearInterval(speakTimer);
+    var chars = Array.from(text);
+    var i = 0;
+    els.sub.textContent = '';
+    speakTimer = setInterval(function () {
+      els.sub.textContent += chars[i++] || '';
+      if (i >= chars.length) clearInterval(speakTimer);
+    }, 38);
+  }
+
+  function renderRows(D) {
+    var html = [];
+    if (D.state === 'work') {
+      D.data.tasks.forEach(function (t) {
+        html.push('<div class="row task"><span class="mark">▸</span><span class="title">' + t.title +
+          '</span><span class="where">' + t.device + '</span><span class="bar"><i style="width:' + (t.progress * 100) + '%"></i><b style="left:' + (t.progress * 100) + '%"></b></span>' +
+          '<span class="pct">' + Math.round(t.progress * 100) + '%</span><span class="eta">' + t.eta + '</span></div>');
+      });
+    } else if (D.state === 'approve') {
+      var a = D.data.approval;
+      html.push('<div class="row ask"><span class="mark">!</span><span class="title">' + a.title +
+        '</span><span class="detail">' + a.detail + '</span><span class="acts">' +
+        '<button class="act yes" data-act="yes"><kbd>A</kbd>允许</button><button class="act" data-act="no"><kbd>D</kbd>拒绝</button></span></div>');
+    } else if (D.state === 'idle') {
+      D.data.events.slice(0, 3).forEach(function (e) {
+        html.push('<div class="row event"><span class="mark mono">' + e.t + '</span><span class="title">' + e.text + '</span></div>');
+      });
+    }
+    els.rows.innerHTML = html.join('');
+    var rows = els.rows.querySelectorAll('.row');
+    for (var i = 0; i < rows.length; i++) {
+      (function (el, n) { setTimeout(function () { el.classList.add('in'); }, 60 + n * 70); })(rows[i], i);
+    }
+  }
+
+  els.rows.addEventListener('click', function (e) {
+    var b = e.target.closest('[data-act]');
+    if (b) DECK.decide(b.dataset.act === 'yes');
+  });
+
+  /* ---------------- 渲染：静态信息 ---------------- */
+  els.devices.innerHTML = DECK.data.devices.map(function (d) {
+    return '<span class="' + (d.online ? '' : 'off') + '"><i class="dot ' + (d.online ? 'ok' : '') + '"></i>' + d.name + '</span>';
+  }).join('');
+  els.model.textContent = DECK.data.model + ' · 额度 ' + Math.round(DECK.data.quota * 100) + '% · 屏幕 02';
+
+  /* ---------------- 时钟 ---------------- */
+  function tick() {
+    var c = DECK.clock();
+    els.clock.innerHTML = c.hm + '<small>' + c.ss + '</small>';
+    els.date.textContent = c.date + ' ' + c.week;
+    els.uptime.textContent = '在线 ' + c.uptime;
+    if (DECK.state === 'think') {
+      var s = (performance.now() - thinkStart) / 1000;
+      els.sub.textContent = s.toFixed(1) + ' 秒 · 正在想怎么回答';
+    }
+  }
+  setInterval(tick, 250);
+  tick();
+
+  /* ---------------- 中线：声纹 ---------------- */
+  var cv = els.wave, ctx = cv.getContext('2d');
+  function size() {
+    var r = cv.getBoundingClientRect();
+    var dpr = window.devicePixelRatio || 1;
+    cv.width = Math.round(r.width * dpr);
+    cv.height = Math.round(r.height * dpr);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
+  window.addEventListener('resize', size);
+  size();
+
+  function gauss(x, c, w) { var d = (x - c) / w; return Math.exp(-d * d); }
+
+  function draw(now) {
+    var t = now / 1000;
+    var w = cv.clientWidth, h = cv.clientHeight, y = h / 2;
+    var st = DECK.state;
+    if (DECK.accent !== lastAccent) { lastAccent = DECK.accent; accent = getComputedStyle(document.documentElement).getPropertyValue('--accent').trim() || '#f4f4f4'; }
+    ctx.clearRect(0, 0, w, h);
+
+    // 刻度：像一把尺，密度低、颜色淡
+    ctx.fillStyle = 'rgba(255,255,255,.13)';
+    var step = Math.max(14, Math.round(w / 96));
+    for (var x = 0, i = 0; x < w; x += step, i++) {
+      var len = i % 8 === 0 ? 9 : 3;
+      ctx.fillRect(x, y + 12, 1, len);
+    }
+
+    // 基线
+    ctx.strokeStyle = st === 'approve' ? hexA(accent, .55) : 'rgba(255,255,255,.24)';
+    ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(0, y + .5); ctx.lineTo(w, y + .5); ctx.stroke();
+
+    if (st === 'idle') {
+      // 一段缓慢向右移动的呼吸
+      var px = ((t * 0.07) % 1.25 - 0.12) * w;
+      ctx.strokeStyle = 'rgba(255,255,255,.9)';
+      ctx.beginPath();
+      for (var xi = px - 90; xi <= px + 90; xi += 2) {
+        var a = -5 * gauss(xi, px, 26);
+        if (xi === px - 90) ctx.moveTo(xi, y + a); else ctx.lineTo(xi, y + a);
+      }
+      ctx.stroke();
+    } else if (st === 'listen' || st === 'speak') {
+      var peak = st === 'listen' ? 46 : 30;
+      ctx.fillStyle = 'rgba(255,255,255,.92)';
+      var gap = st === 'listen' ? 5 : 4;
+      for (var x2 = 0; x2 < w; x2 += gap) {
+        var env = st === 'listen' ? gauss(x2, w / 2, w * 0.2) : gauss(x2, w / 2, w * 0.34);
+        var syl = st === 'speak' ? (Math.sin(t * 6.3 + x2 * 0.012) > -0.25 ? 1 : 0.12) : 1;
+        var lv = DECK.level(t, x2 * 0.013) * env * syl;
+        var amp = Math.max(1, lv * peak);
+        ctx.fillRect(x2, y - amp, 2, amp * 2);
+      }
+    } else if (st === 'think') {
+      // 一段来回扫描的亮线
+      var sx = w * (0.5 + 0.42 * Math.sin(t * 1.5));
+      var g = ctx.createLinearGradient(sx - 140, 0, sx + 140, 0);
+      g.addColorStop(0, 'rgba(255,255,255,0)');
+      g.addColorStop(.5, 'rgba(255,255,255,.95)');
+      g.addColorStop(1, 'rgba(255,255,255,0)');
+      ctx.fillStyle = g;
+      ctx.fillRect(sx - 140, y - 1, 280, 2.5);
+      ctx.fillStyle = 'rgba(255,255,255,.9)';
+      for (var k = 0; k < 3; k++) {
+        var dx = (sx + 26 * (k + 1)) % w;
+        ctx.fillRect(dx, y - 1.5, 3, 3);
+      }
+    } else if (st === 'work') {
+      var p = DECK.data.tasks.reduce(function (s, x) { return s + x.progress; }, 0) / DECK.data.tasks.length;
+      ctx.fillStyle = 'rgba(255,255,255,.92)';
+      ctx.fillRect(0, y, w * p, 2);
+      ctx.fillRect(w * p, y - 9, 1.5, 18);
+      var gr = ctx.createLinearGradient(w * p, 0, w * p + 120, 0);
+      gr.addColorStop(0, 'rgba(255,255,255,.5)');
+      gr.addColorStop(1, 'rgba(255,255,255,0)');
+      ctx.fillStyle = gr;
+      ctx.fillRect(w * p + 2, y, 120, 1);
+    } else if (st === 'approve') {
+      // 需要你拍板：中线在中间缓慢起伏
+      ctx.strokeStyle = accent;
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      for (var x3 = w / 2 - 220; x3 <= w / 2 + 220; x3 += 2) {
+        var a3 = -11 * gauss(x3, w / 2, 80) * (0.55 + 0.45 * Math.sin(t * 2.2));
+        if (x3 === w / 2 - 220) ctx.moveTo(x3, y + a3); else ctx.lineTo(x3, y + a3);
+      }
+      ctx.stroke();
+    }
+    requestAnimationFrame(draw);
+  }
+
+  function hexA(hex, a) {
+    if (hex[0] !== '#') return hex;
+    var n = parseInt(hex.slice(1), 16);
+    return 'rgba(' + ((n >> 16) & 255) + ',' + ((n >> 8) & 255) + ',' + (n & 255) + ',' + a + ')';
+  }
+
+  requestAnimationFrame(draw);
+  DECK.on(render);
+})();
+</script>
+</body>
+</html>

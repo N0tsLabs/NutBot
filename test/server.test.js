@@ -199,10 +199,16 @@ test('服务器模式：密码加入、在线状态、双向同步、跨设备�
   assert.equal(clientTask.status, 'succeeded');
   assert.match(clientTask.output, /run-on-client/);
 
-  // 9. 聚合任务列表包含两台设备的任务
-  const aggregated = await call(clientBase, '/api/tasks?limit=20', { token: clientToken });
-  assert.ok(aggregated.data.tasks.some((task) => task.deviceName === '服务器'));
-  assert.ok(aggregated.data.tasks.some((task) => task.deviceName === '笔记本'));
+  // 9. 本地优先：任务列表只列本机任务；跨设备任务按 deviceId 查询（上面两步已验证）
+  const clientList = await call(clientBase, '/api/tasks?limit=20', { token: clientToken });
+  assert.ok(clientList.data.tasks.length > 0);
+  assert.ok(clientList.data.tasks.every((task) => task.deviceName === '笔记本'), '客户端任务列表只列本机任务');
+  assert.ok(clientList.data.tasks.some((task) => task.id === toClient.data.task.id));
+  assert.ok(!clientList.data.tasks.some((task) => task.id === toServer.data.task.id), '服务器上执行的任务不在客户端本地列表里');
+  const serverList = await call(serverBase, '/api/tasks?limit=20', { token: serverToken });
+  assert.ok(serverList.data.tasks.length > 0);
+  assert.ok(serverList.data.tasks.every((task) => task.deviceName === '服务器'), '服务器任务列表只列本机任务');
+  assert.ok(serverList.data.tasks.some((task) => task.id === toServer.data.task.id));
 });
 
 test('blob 接口接受原始二进制并按图片类型返回', { timeout: 30_000 }, async (t) => {

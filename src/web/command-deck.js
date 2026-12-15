@@ -30,7 +30,12 @@
     var response = await fetch(path, Object.assign({}, options, { headers }));
     var data = await response.json().catch(function () { return {}; });
     if (!response.ok) {
-      throw new Error(data.error || data.message || ('请求失败（HTTP ' + response.status + '）'));
+      // 后端回的是 { error: { code, message } }，别把整个对象丢给 Error。
+      var detail = data.error;
+      var message = (detail && typeof detail === 'object' ? detail.message : detail)
+        || data.message
+        || ('请求失败（HTTP ' + response.status + '）');
+      throw new Error(String(message));
     }
     return data;
   }
@@ -140,10 +145,43 @@
     sub: $('#phaseSub')
   };
 
+  /* 浏览器里直接打开中控台：手上没有令牌就跟主页面一样，弹个登录框自己登进去。
+     登进去后本页和主页面共用 localStorage 里的同一个令牌。 */
+  function showDeckLogin(message) {
+    var box = $('#deckLogin');
+    if (!box) return;
+    box.hidden = false;
+    var err = $('#deckLoginError');
+    if (err) err.textContent = message || '';
+    var input = $('#deckTokenInput');
+    if (input) setTimeout(function () { input.focus(); }, 80);
+  }
+
   if (!TOKEN) {
+    // 没有令牌就没必要等语音链路开机动画了，直接把登录框摆出来。
+    hideBoot(0);
+    showDeckLogin('');
     setTimeout(function () {
-      toast('请从坚果助手软件内打开中控台');
+      toast('这页要连本机内核，请先填访问令牌');
     }, 300);
+  }
+
+  var deckLoginForm = $('#deckLoginForm');
+  if (deckLoginForm) {
+    deckLoginForm.addEventListener('submit', function (event) {
+      event.preventDefault();
+      var input = $('#deckTokenInput');
+      var err = $('#deckLoginError');
+      var value = String(input?.value || '').trim();
+      if (!value) return;
+      if (err) err.textContent = '正在核对令牌…';
+      api('/api/login', { method: 'POST', body: { token: value } }).then(function () {
+        try { localStorage.setItem('n0ts.token', value); } catch { /* ignore */ }
+        location.reload();
+      }).catch(function (e) {
+        if (err) err.textContent = e?.message || '令牌无效';
+      });
+    });
   }
 
   /* ---------------- 助手昵称同步 ---------------- */
@@ -222,6 +260,27 @@
   });
   setLayout(document.documentElement.dataset.layout || localStorage.getItem(LAYOUT_KEY) || 'dense', false);
 
+  /* ---------------- 顶栏菜单：次级操作都收在这里 ----------------
+     顶栏只留 品牌 / 在办 / 时间 三样，其余按钮点「⋯」才出来。 */
+  var menuBtn = $('#menuBtn');
+  var topMenu = $('#topMenu');
+  function setTopMenu(on) {
+    if (!topMenu) return;
+    topMenu.hidden = !on;
+    if (menuBtn) menuBtn.classList.toggle('active', !!on);
+  }
+  if (menuBtn && topMenu) {
+    menuBtn.addEventListener('click', function (event) {
+      event.stopPropagation();
+      setTopMenu(topMenu.hidden);
+    });
+    topMenu.addEventListener('click', function (event) { event.stopPropagation(); });
+    document.addEventListener('click', function () { setTopMenu(false); });
+    document.addEventListener('keydown', function (event) {
+      if (event.key === 'Escape') setTopMenu(false);
+    });
+  }
+
   /* ---------------- 时钟 / 问候 ---------------- */
   function pad(n) { return n < 10 ? '0' + n : String(n); }
 
@@ -276,11 +335,16 @@
   }
 
   /* ---------------- 聚焦一行 ---------------- */
-  function latestFeed(role) {
+  function latestFeedItem(role) {
     for (var i = state.feed.length - 1; i >= 0; i -= 1) {
-      if (state.feed[i].role === role) return state.feed[i].text;
+      if (state.feed[i].role === role) return state.feed[i];
     }
-    return '';
+    return null;
+  }
+
+  function latestFeed(role) {
+    var item = latestFeedItem(role);
+    return item ? item.text : '';
   }
 
   function renderFocus() {
@@ -289,6 +353,7 @@
     var userEl = $('#focusUser');
     var aiEl = $('#focusAi');
     var dots = $('#thinkingDots');
+    var aiItem = latestFeedItem('assistant');
     var last = state.feed[state.feed.length - 1];
     var userActive = Boolean(state.feedLive)
       || (!state.feedNote && !state.feedStreaming && last?.role === 'user');
@@ -300,7 +365,10 @@
       userEl.style.display = userText ? 'flex' : 'none';
       userEl.classList.toggle('active', Boolean(userActive));
     }
-    if (aiEl) aiEl.classList.toggle('active', Boolean(aiActive));
+    if (aiEl) {
+      aiEl.classList.toggle('active', Boolean(aiActive));
+      aiEl.classList.toggle('error', Boolean(aiItem && aiItem.error));
+    }
     setText('#focusUserText', userText);
     setText('#focusAiText', state.feedNote ? '' : aiText);
     if (dots) dots.hidden = !state.feedNote;
@@ -316,7 +384,7 @@
     var list = $('#historyList');
     if (!list) return;
     var nodes = state.feed.slice(-40).map(function (message) {
-      var row = make('div', 'history-msg' + (message.role === 'user' ? ' me' : ''), message.text);
+      var row = make('div', 'history-msg' + (message.role === 'user' ? ' me' : '') + (message.error ? ' error' : ''), message.text);
       var who = make('span', 'who', message.role === 'user' ? '你' : assistantLabel());
       row.prepend(who);
       return row;
@@ -373,6 +441,7 @@
       id: message.id,
       role: message.role === 'user' ? 'user' : 'assistant',
       text: String(message.text || fallback || ''),
+      error: message.kind === 'error',
     };
     var index = state.feed.findIndex(function (entry) { return entry.id === item.id; });
     if (index >= 0) state.feed[index] = item;
@@ -1366,6 +1435,21 @@
     var taskEmpty = $('#taskEmpty');
     if (taskEmpty) taskEmpty.hidden = groups.length > 0;
     renderFloatingLiveCard(groups);
+
+    /* 值班台顶栏：在办几件，有几条卡在等我拍板 */
+    var boardTotal = groups.length + DECK.approvals.length + DECK.automations.length;
+    var topCount = $('#topCount');
+    if (topCount) {
+      topCount.textContent = approvals ? approvals + ' 项待确认' : '在办 ' + boardTotal;
+      topCount.classList.toggle('urgent', approvals > 0);
+    }
+    /* 顶栏正中那一行下面的一行小字：正在执行几件 / 累计事件几件 */
+    var topSub = $('#topSub');
+    if (topSub) {
+      var running = groups.filter(function (g) { return g.active; }).length;
+      topSub.textContent = '执行 ' + running + ' · 事件 ' + (state.requests || 0);
+    }
+    renderBoard();
   }
 
   function renderFloatingLiveCard(groups) {
@@ -1421,6 +1505,97 @@
     if (group.status === 'waiting') return clamp(Math.round((rounds / max) * 100) || 35, 12, 88);
     if (['idle', 'queued'].includes(group.status)) return 6;
     return 0;
+  }
+
+  /* ---------------- 值班台：在办 ----------------
+     左栏是一列需要盯着的事情，按紧急度排：
+     待确认 → 正在浏览 → 执行中的任务 → 自动化。 */
+  function dotBar(progress, total) {
+    var n = total || 26;
+    var on = Math.round(clamp(Number(progress) || 0, 0, 1) * n);
+    var box = make('div', 'bi-bar');
+    for (var i = 0; i < n; i++) box.appendChild(make('i', i < on ? 'on' : ''));
+    return box;
+  }
+
+  function boardItems() {
+    var items = [];
+    (DECK.approvals || []).forEach(function (item) {
+      items.push({
+        k: 'approval', tag: '待确认', title: approvalTitle(item),
+        cmd: argsSummary(item.args), pulse: true, act: item,
+        meta: (item.kind === 'task' ? '任务' : '工具') + ' · ' + shortTime(item.at)
+      });
+    });
+    var browser = DECK.browser;
+    if (browser && browser.url && browser.url !== 'about:blank') {
+      items.push({
+        k: 'live', tag: '正在浏览', title: hostOf(browser.url),
+        meta: (browser.loading ? '加载中' : '实时画面') + ' · ' + (browser.title || 'AI 正在网页上操作'),
+        bar: browser.loading ? 0.3 : 0.75, open: 'browser'
+      });
+    }
+    (DECK.groups || []).forEach(function (group) {
+      var member = (group.members || [])[0] || {};
+      var meta = [group.device || '本机', group.engineLabel || '内置'];
+      if (member.rounds) meta.push(member.rounds + '/' + (member.maxRounds || '—') + ' 轮');
+      else if (group.activeMembers) meta.push(group.activeMembers + ' 个执行中');
+      items.push({
+        k: 'task', tag: statusLabel(group.status), title: group.title || '未命名任务',
+        sub: group.lastLine || member.lastLine || '',
+        meta: meta.join(' · '), bar: taskProgress(group) / 100
+      });
+    });
+    (DECK.automations || []).forEach(function (schedule) {
+      items.push({
+        k: 'auto', tag: '自动化', title: schedule.title || schedule.name || '自动化',
+        meta: schedule.human || schedule.nextRun || (schedule.enabled === false ? '已暂停' : '已启用')
+      });
+    });
+    return items;
+  }
+
+  function renderBoard() {
+    var box = $('#deckBoard');
+    if (!box) return;
+    var items = boardItems();
+    var count = $('#boardCount');
+    if (count) count.textContent = items.length + ' 项';
+    box.textContent = '';
+    if (!items.length) {
+      box.appendChild(make('div', 'board-empty', '现在没有需要盯的事。'));
+      return;
+    }
+    items.forEach(function (it) {
+      var card = make('div', 'bi k-' + it.k + (it.pulse ? ' pulse' : ''));
+      var top = make('div', 'bi-top');
+      top.appendChild(make('span', 'bi-tag', it.tag));
+      top.appendChild(make('span', 'bi-title', it.title));
+      card.appendChild(top);
+      if (it.cmd) card.appendChild(make('code', 'bi-cmd', it.cmd));
+      if (it.sub) card.appendChild(make('div', 'bi-cmd', it.sub));
+      if (it.bar != null) card.appendChild(dotBar(it.bar, 26));
+      var foot = make('div', 'bi-foot');
+      foot.appendChild(make('span', 'bi-meta', it.meta || ''));
+      if (it.act) {
+        var acts = make('span', 'bi-acts');
+        var allow = make('button', 'allow', '允许');
+        var deny = make('button', '', '拒绝');
+        allow.type = 'button';
+        deny.type = 'button';
+        allow.addEventListener('click', function () { resolveApproval(it.act, true, card); });
+        deny.addEventListener('click', function () { resolveApproval(it.act, false, card); });
+        acts.appendChild(allow);
+        acts.appendChild(deny);
+        foot.appendChild(acts);
+      }
+      card.appendChild(foot);
+      if (it.open) {
+        card.classList.add('k-open');
+        card.addEventListener('click', function () { openDrawer(it.open); });
+      }
+      box.appendChild(card);
+    });
   }
 
   function renderTasks(groups) {
@@ -1555,6 +1730,7 @@
         argsSummary(item.args),
         approved ? 'accent' : 'warn',
       );
+      if (liveState.report?.approval) clearLiveReport();
       await loadApprovals();
     } catch (err) {
       toast(err.message || '审批失败');
@@ -1604,6 +1780,11 @@
 
   function renderActivity() {
     var box = $('#deckActivity');
+    var recent = $('#footerRecent');
+    if (recent) {
+      var first = DECK.activity[0];
+      recent.textContent = first ? shortTime(first.at) + ' ' + first.title : '暂时没有事件';
+    }
     if (!box) return;
     box.textContent = '';
     if (!DECK.activity.length) {
@@ -1726,7 +1907,7 @@
       var lastUser = null;
       var lastAssistant = null;
       messages.forEach(function (message) {
-        if (message.kind !== 'text') return;
+        if (message.kind !== 'text' && message.kind !== 'error') return;
         if (message.role === 'user') lastUser = message;
         if (message.role === 'assistant') lastAssistant = message;
       });
@@ -1737,15 +1918,16 @@
       if (lastAssistant?.text) {
         state.lastAiText = lastAssistant.text;
         els.aiLine.textContent = lastAssistant.text;
+        els.aiLine.classList.toggle('error', lastAssistant.kind === 'error');
       }
       var grouped = [];
       messages
-        .filter(function (message) { return message.kind === 'text'; })
+        .filter(function (message) { return message.kind === 'text' || message.kind === 'error'; })
         .forEach(function (message) {
           var fallback = message.images?.length ? '（图片）' : (message.files?.length ? '（文件）' : '');
           var text = String(message.text || fallback || '');
           var last = grouped[grouped.length - 1];
-          if (message.role === 'assistant' && last && last.role === 'assistant'
+          if (message.kind !== 'error' && message.role === 'assistant' && last && last.role === 'assistant'
             && message.runId && last.runId === message.runId) {
             last.text = (last.text + ' ' + text).trim();
             last.id = message.id || last.id;
@@ -1756,6 +1938,7 @@
             role: message.role === 'user' ? 'user' : 'assistant',
             text: text,
             runId: message.runId || '',
+            error: message.kind === 'error',
           });
         });
       state.feed = grouped.slice(-12).map(function (message) {
@@ -2001,7 +2184,7 @@
     }
     if (payload.type === 'message' && payload.message) {
       var message = payload.message;
-      if (message.kind !== 'text') return;
+      if (message.kind !== 'text' && message.kind !== 'error') return;
       if (message.role === 'user' && sid === 'main') {
         state.lastUserText = message.text || '';
         setUserLine(state.lastUserText, false);
@@ -2012,6 +2195,24 @@
       if (message.role === 'assistant' && sid === 'main') {
         var piece = String(message.text || '').trim();
         if (!piece) return;
+        if (message.kind === 'error') {
+          // 这一轮失败了：把错误摆到屏幕上。中控台不能一声不吭。
+          state.feedStreaming = '';
+          state.lastAiText = piece;
+          state.feedNote = '';
+          state.feedNoteSince = 0;
+          clearInterval(typeTimer);
+          state.typing = false;
+          els.speech.classList.remove('typing');
+          els.aiLine.textContent = piece;
+          els.aiLine.classList.add('error');
+          feedPush(Object.assign({}, message, { text: piece }));
+          renderFeed();
+          addActivity('这一轮没成功', piece, 'warn');
+          setPhase(state.voice?.running ? 'listening' : 'idle');
+          return;
+        }
+        els.aiLine.classList.remove('error');
         // chat.js 会按句推送多条 assistant message；这里累加成一条完整回复。
         var accumulated = state.feedStreaming
           ? state.feedStreaming + (/[。！？!?；;：:]$/.test(state.feedStreaming) ? '' : ' ') + piece
@@ -2255,6 +2456,7 @@
     setText('#opsSteps', String(state.opsRun?.steps || state.ops.length));
     setText('#opsElapsed', state.opsRun?.startedAt ? elapsedText(state.opsRun.startedAt) : '—');
     if (state.drawerTab === 'ops') list.scrollTop = list.scrollHeight;
+    renderLiveSteps();
     updateDrawerLabel();
   }
 
@@ -2280,10 +2482,8 @@
         historical: false
       });
       if (state.ops.length > 60) state.ops = state.ops.slice(-60);
-      if (!state.opsSuppressed) {
-        if (/browser|navigate|web|click|scroll|snapshot/i.test(String(name))) openDrawer('browser');
-        else if (!state.browserOpen) openDrawer('ops');
-      }
+      // 不再自动弹出运行监控抽屉：右栏那张信息卡已经实时显示「AI 在做什么」，
+      // 抽屉留给用户自己点开看完整结果。
     }
     renderOps();
   }
@@ -2375,6 +2575,7 @@
       var lastLog = browserLogs[0];
       if (!lastLog || lastLog.kind !== 'STATUS' || lastLog.detail !== host) pushBrowserLog('STATUS', host);
     }
+    renderLiveCard();
   }
 
   function pushBrowserLog(kind, detail) {
@@ -2400,11 +2601,15 @@
   }
 
   async function refreshBrowserFrame() {
-    if (!state.browserOpen) return;
+    if (!state.browserOpen && !browserActive()) return;
     var img = $('#browserFrame');
     var empty = $('#browserEmpty');
+    var liveImg = $('#liveFrame');
+    var liveEmpty = $('#liveEmpty');
     if (!desktop?.consoleBrowserFrame) {
       if (img) { img.removeAttribute('src'); img.classList.remove('show'); }
+      if (liveImg) { liveImg.removeAttribute('src'); liveImg.classList.remove('show'); }
+      if (liveEmpty) liveEmpty.textContent = '实时浏览器画面需要桌面版';
       if (empty) {
         empty.hidden = false;
         var label = empty.querySelector('.eyebrow');
@@ -2431,6 +2636,19 @@
           if (text) text.textContent = active ? '实时画面暂不可用，可点「接管」到主窗口查看' : 'AI 还没有打开浏览器';
         }
       }
+      if (result?.dataUrl && liveImg) {
+        liveImg.src = result.dataUrl;
+        liveImg.classList.add('show');
+        if (liveEmpty) liveEmpty.hidden = true;
+      } else {
+        if (liveImg) { liveImg.removeAttribute('src'); liveImg.classList.remove('show'); }
+        if (liveEmpty) {
+          liveEmpty.hidden = false;
+          liveEmpty.textContent = DECK.browser?.url && DECK.browser.url !== 'about:blank'
+            ? '实时画面暂不可用'
+            : 'AI 打开浏览器后会在这里出现';
+        }
+      }
       if (result?.status) renderBrowser(result.status);
     } catch { /* ignore frame errors */ }
   }
@@ -2440,16 +2658,12 @@
 
   function startBrowserPolling() {
     clearInterval(browserInterval);
-    clearInterval(browserFrameInterval);
     browserInterval = setInterval(loadBrowser, 3000);
-    browserFrameInterval = setInterval(refreshBrowserFrame, 900);
   }
 
   function stopBrowserPolling() {
     clearInterval(browserInterval);
-    clearInterval(browserFrameInterval);
     browserInterval = null;
-    browserFrameInterval = null;
   }
 
   function setDrawerTab(tab) {
@@ -2535,65 +2749,131 @@
     node.addEventListener('click', openBrowser);
   });
 
-  /* ---------------- Transmission 汇报 ---------------- */
-  function dismissTx(el) {
-    if (!el || el.classList.contains('leaving')) return;
-    clearTimeout(el._txTimer);
-    el.classList.add('leaving');
-    setTimeout(function () { el.remove(); }, 340);
+  /* ---------------- 侧边浮出的信息卡 ----------------
+     AI 在浏览器里操作时，这里实时出画面；做完之后变成一张汇报卡。
+     它在右栏里占自己的位置，挤不下了球就让位——两者不会互相压住。 */
+  var liveState = { report: null, timer: null };
+
+  function browserActive() {
+    var url = DECK.browser?.url;
+    return Boolean(url) && url !== 'about:blank';
   }
 
+  var BROWSER_LABELS = {
+    open: '打开页面', navigate: '打开页面', type: '输入', click: '点击',
+    read: '读取页面', screenshot: '截图', scroll: '滚动', extract: '提炼', find: '查找',
+  };
+
+  function liveToolLabel(name) {
+    var raw = String(name || '');
+    if (raw.indexOf('browser.') === 0) return BROWSER_LABELS[raw.slice(8)] || '浏览器操作';
+    return toolLabel(raw);
+  }
+
+  function renderLiveSteps() {
+    var box = $('#liveSteps');
+    if (!box) return;
+    box.textContent = '';
+    (state.ops || []).slice(-3).reverse().forEach(function (op) {
+      var row = make('div', 'live-step' + (op.status === 'running' ? ' run' : ''));
+      row.appendChild(make('i'));
+      row.appendChild(make('span', 'k', '/' + (op.name || 'tool')));
+      row.appendChild(make('span', 't', liveToolLabel(op.name)));
+      row.appendChild(make('span', 'a', formatToolArgs(op.args) || ''));
+      row.appendChild(make('span', 'm', op.ms ? op.ms + 'ms' : (op.status || '')));
+      box.appendChild(row);
+    });
+  }
+
+  function clearLiveReport() {
+    liveState.report = null;
+    clearTimeout(liveState.timer);
+    liveState.timer = null;
+    renderLiveCard();
+  }
+
+  function renderLiveCard() {
+    var card = $('#liveCard');
+    if (!card) return;
+    var tag = $('#liveTag');
+    var title = $('#liveTitle');
+    var meta = $('#liveMeta');
+    var body = $('#liveBody');
+    var report = liveState.report;
+    var live = browserActive();
+
+    card.classList.toggle('no-browser', !live);
+    var core = $('.core');
+    /* 信息卡一出现，小球就往旁边让位：两者不会互相压住 */
+    if (core) {
+      core.classList.toggle('live', Boolean(report) || live);
+      scheduleFitOrb();
+    }
+
+    if (report) {
+      card.hidden = false;
+      card.classList.add('report');
+      if (tag) tag.textContent = report.tag || 'REPORT';
+      if (title) title.textContent = report.title || '';
+      if (meta) meta.textContent = (report.meta || []).join(' · ');
+      if (body) {
+        body.textContent = '';
+        var wrap = make('div', 'live-report');
+        wrap.appendChild(make('h4', '', report.title || '通知'));
+        if (report.body) wrap.appendChild(make('p', '', report.body));
+        if ((report.meta || []).length) {
+          var metas = make('div', 'tx-meta');
+          report.meta.forEach(function (item) { metas.appendChild(make('span', '', item)); });
+          wrap.appendChild(metas);
+        }
+        var acts = make('div', 'live-acts');
+        var primary = make('button', '', report.action || '知道了');
+        primary.type = 'button';
+        primary.addEventListener('click', function () {
+          try { report.onPrimary?.(); } catch { /* ignore */ }
+          clearLiveReport();
+        });
+        acts.appendChild(primary);
+        if (report.secondary) {
+          var secondary = make('button', 'ghost', report.secondary);
+          secondary.type = 'button';
+          secondary.addEventListener('click', function () {
+            try { report.onSecondary?.(); } catch { /* ignore */ }
+            clearLiveReport();
+          });
+          acts.appendChild(secondary);
+        }
+        acts.appendChild(make('span', 'tx-info', report.info || 'TRANSMISSION'));
+        wrap.appendChild(acts);
+        body.appendChild(wrap);
+      }
+      return;
+    }
+
+    card.classList.remove('report');
+    if (!live) { card.hidden = true; return; }
+    card.hidden = false;
+    if (tag) tag.textContent = DECK.browser.loading ? 'LOADING' : 'LIVE';
+    if (title) title.textContent = hostOf(DECK.browser.url);
+    if (meta) meta.textContent = DECK.browser.title || 'AI 正在浏览';
+    if (body) body.textContent = '';
+    renderLiveSteps();
+  }
+
+  /* ---------------- Transmission 汇报 ----------------
+     汇报不再飘在右上角，而是落进右栏那张信息卡：结果才是主角。 */
   function showTransmission(data) {
     if (!data) return;
-    var el = document.createElement('article');
-    el.className = 'transmission' + (data.approval ? ' tx-card-approval' : '');
-    el.innerHTML =
-      '<div class="tx-head">' +
-        '<span class="tx-signal"><i></i><i></i><i></i><i></i></span>' +
-        '<span class="eyebrow"></span><time></time>' +
-        '<button class="tx-close" aria-label="关闭汇报"><svg class="ic"><use href="#i-x"/></svg></button>' +
-      '</div>' +
-      '<div class="tx-body">' +
-        '<span class="eyebrow tx-tag"></span><h3></h3><p></p><div class="tx-meta"></div>' +
-      '</div>' +
-      '<div class="tx-foot">' +
-        '<button class="btn primary sm tx-primary"></button>' +
-        '<button class="btn ghost sm tx-secondary" hidden></button>' +
-        '<span class="tx-info"></span>' +
-      '</div>' +
-      (data.approval ? '' : '<span class="tx-progress"></span>');
-
-    $('.tx-head .eyebrow', el).textContent = data.channel || 'TRANSMISSION';
-    $('.tx-head time', el).textContent = timeText();
-    $('.tx-tag', el).textContent = data.tag || '';
-    $('.tx-body h3', el).textContent = data.title || '通知';
-    $('.tx-body p', el).textContent = data.body || '';
-    (data.meta || []).forEach(function (item) { $('.tx-meta', el).appendChild(make('span', '', item)); });
-    $('.tx-primary', el).textContent = data.action || '知道了';
-    var secondary = $('.tx-secondary', el);
-    if (data.secondary) {
-      secondary.hidden = false;
-      secondary.textContent = data.secondary;
-    }
-    $('.tx-info', el).textContent = data.info || 'TRANSMISSION';
-
-    var list = $('#transmissions');
-    list.insertBefore(el, list.firstChild);
-    while (list.children.length > 3) dismissTx(list.lastElementChild);
-
-    $('.tx-close', el).addEventListener('click', function () { dismissTx(el); });
-    $('.tx-primary', el).addEventListener('click', function () {
-      try { data.onPrimary?.(); } catch { /* ignore */ }
-      dismissTx(el);
-    });
-    secondary.addEventListener('click', function () {
-      try { data.onSecondary?.(); } catch { /* ignore */ }
-      dismissTx(el);
-    });
+    clearTimeout(liveState.timer);
+    liveState.report = data;
+    renderLiveCard();
     if (!data.approval && data.autoDismiss !== false) {
-      el._txTimer = setTimeout(function () { dismissTx(el); }, data.dismissMs || 12000);
+      liveState.timer = setTimeout(function () { clearLiveReport(); }, data.dismissMs || 12000);
     }
   }
+
+  $('#liveClose')?.addEventListener('click', function () { clearLiveReport(); });
+  $('#liveView')?.addEventListener('click', function () { openBrowser(); });
 
   function maybeShowMinimalApproval() {
     if (document.documentElement.dataset.layout !== 'minimal') return;
@@ -2912,7 +3192,7 @@
       void loadIdentity();
     } else {
       setText('#footerLink', '● 未连接');
-      setText('#footerStatus', '请从软件内打开');
+      setText('#footerStatus', '需要访问令牌');
     }
     void refreshConsoleUI();
     void loadBrowser();
@@ -2931,6 +3211,9 @@
     setInterval(function () {
       if (!state.browserOpen) void loadBrowser();
     }, 3200);
+    /* 浏览器画面：右栏信息卡和运行监控抽屉共用同一帧 */
+    setInterval(function () { void refreshBrowserFrame(); }, 900);
+    renderLiveCard();
   }
 
   init();
@@ -2945,18 +3228,19 @@
     };
   }
 
-/* ---------------- 语音小球 Canvas（默认 Swarm 蜂群 + 自由切换内核，无边缘裁切） ---------------- */
+/* ---------------- 语音小球 Canvas（默认「经纬点阵球」+ 自由切换内核，无边缘裁切） ---------------- */
   var ORB_KEY = 'n0ts.deck.orb';
   var ORB_STYLES = [
-    { id: 'swarm',   name: '蜂群动态连线球', desc: '默认 · 粒子动态结网' },
+    { id: 'dotgrid', name: '经纬点阵球',   desc: '默认 · 点是唯一的像素' },
+    { id: 'swarm',   name: '蜂群动态连线球', desc: '粒子动态结网' },
     { id: 'neural',  name: '贾维斯神经蛛网', desc: '3D 突触脉冲核' },
     { id: 'reactor', name: '方舟反应堆',     desc: '旋转分段能量环' },
     { id: 'globe',   name: '全息经纬扫描球', desc: '激光切片扫描' },
     { id: 'ribbon',  name: '全息声浪丝带',   desc: 'F.R.I.D.A.Y 声纹' },
     { id: 'classic', name: '以太流光球',     desc: '经典流体光球' }
   ];
-  var currentOrbStyle = localStorage.getItem(ORB_KEY) || 'swarm';
-  if (!ORB_STYLES.some(function (o) { return o.id === currentOrbStyle; })) currentOrbStyle = 'swarm';
+  var currentOrbStyle = localStorage.getItem(ORB_KEY) || 'dotgrid';
+  if (!ORB_STYLES.some(function (o) { return o.id === currentOrbStyle; })) currentOrbStyle = 'dotgrid';
 
   function renderOrbStylePicker() {
     var box = $('#orbStyleGrid');
@@ -2980,6 +3264,8 @@
       btn.addEventListener('click', function () {
         currentOrbStyle = item.id;
         localStorage.setItem(ORB_KEY, item.id);
+        if (orbWrapEl) orbWrapEl.dataset.orb = item.id;
+        scheduleResizeOrb();
         $$('#orbStyleGrid .orb-opt').forEach(function (opt) {
           opt.classList.toggle('selected', opt.dataset.orbId === item.id);
         });
@@ -3058,6 +3344,7 @@
 
   var orbWrapEl = $('#orbWrap');
   var canvas = $('#orb');
+  if (orbWrapEl) orbWrapEl.dataset.orb = currentOrbStyle;
   var ctx2d = canvas.getContext('2d', { alpha: true, desynchronized: true });
   var cw = 0, ch = 0, orbR = 0;
 
@@ -3097,14 +3384,173 @@
     });
   }
 
-  if (typeof ResizeObserver !== 'undefined' && orbWrapEl) {
-    new ResizeObserver(scheduleResizeOrb).observe(orbWrapEl);
+  /* 小球按舞台实测尺寸画：舞台多高，球就多大，永远不溢出、不压住下面的信息卡。
+     占位框之外的东西（状态字、声纹条、对话）先量出来，剩下的才是球能占的地方。 */
+  var orbStageEl = $('#orbStage');
+  var fitScheduled = false;
+
+  function fitOrb() {
+    if (!orbWrapEl || !orbStageEl) return;
+    var stage = orbStageEl.getBoundingClientRect();
+    if (!stage.height || !stage.width) return;
+    var used = 0;
+    [$('.voice-line'), $('#orbEq'), $('#speech')].forEach(function (node) {
+      if (!node) return;
+      var r = node.getBoundingClientRect();
+      if (r.height) used += r.height;
+    });
+    var cs = getComputedStyle(orbStageEl);
+    var pad = (parseFloat(cs.paddingTop) || 0) + (parseFloat(cs.paddingBottom) || 0);
+    var avail = stage.height - used - pad - 12;
+    var fit = Math.max(72, Math.min(stage.width, avail) * 0.94);
+    /* 上限照设计稿：球最多占 46vh / 34vw，别在超大屏上长成一个小月亮 */
+    fit = Math.min(fit, 520, Math.min(window.innerHeight * 0.46, window.innerWidth * 0.34));
+    var next = Math.round(fit) + 'px';
+    if (orbWrapEl.style.getPropertyValue('--orb-fit') !== next) {
+      orbWrapEl.style.setProperty('--orb-fit', next);
+    }
+    resizeOrb();
   }
-  window.addEventListener('resize', scheduleResizeOrb);
+
+  function scheduleFitOrb() {
+    if (fitScheduled) return;
+    fitScheduled = true;
+    requestAnimationFrame(function () {
+      fitScheduled = false;
+      fitOrb();
+    });
+  }
+
+  if (typeof ResizeObserver !== 'undefined') {
+    if (orbWrapEl) new ResizeObserver(scheduleResizeOrb).observe(orbWrapEl);
+    if (orbStageEl) new ResizeObserver(scheduleFitOrb).observe(orbStageEl);
+  }
+  window.addEventListener('resize', scheduleFitOrb);
+  scheduleFitOrb();
   resizeOrb();
+
+  /* ---------------- 经纬点阵球（方案 04 · 点阵） ----------------
+     点是唯一的像素：球体、刻度环、轨道、涟漪全部落在同一套点阵里。 */
+  var DOT_PTS = (function () {
+    var pts = [];
+    for (var lat = -81; lat <= 81; lat += 9) {
+      var la = lat * Math.PI / 180;
+      var y = Math.sin(la), r = Math.cos(la);
+      var n = Math.max(1, Math.round(52 * r));
+      for (var k = 0; k < n; k++) {
+        var th = (k / n) * Math.PI * 2;
+        pts.push([Math.cos(th) * r, y, Math.sin(th) * r]);
+      }
+    }
+    return pts;
+  })();
+
+  var dotTheme = { fg: '#eaf4fb', accent: '#38bdf8', at: 0 };
+  function dotThemeRefresh() {
+    var cs = getComputedStyle(document.documentElement);
+    dotTheme.fg = (cs.getPropertyValue('--text') || '').trim() || '#eaf4fb';
+    dotTheme.accent = (cs.getPropertyValue('--accent') || '').trim() || '#38bdf8';
+    dotTheme.at = performance.now();
+  }
+  function dotThemeEnsure() {
+    if (performance.now() - dotTheme.at > 1500) dotThemeRefresh();
+  }
+
+  var dotRot = 0, dotLast = null;
+
+  function renderDotGridOrb(ctx, w, h, now, phase, ampVal) {
+    dotThemeEnsure();
+    var t = now / 1000;
+    var cx = w / 2, cy = h / 2;
+    var base = Math.min(w, h);
+    var breathe = 1 + Math.sin(t * 1.1) * 0.014 + ampVal * 0.03;
+    var R = base * 0.3 * breathe;
+
+    ctx.clearRect(0, 0, w, h);
+
+    var speed = phase === 'thinking' || phase === 'loading' ? 2.2
+      : phase === 'speaking' ? 1.5
+      : phase === 'listening' ? 1.4 : 0.55;
+    dotRot += (dotLast == null ? 0 : Math.min(0.1, t - dotLast)) * speed;
+    dotLast = t;
+
+    var ry = dotRot * 0.5;
+    var rx = 0.34 + Math.sin(t * 0.37) * 0.14;
+    var cry = Math.cos(ry), sry = Math.sin(ry), crx = Math.cos(rx), srx = Math.sin(rx);
+    var band = phase === 'thinking' ? Math.sin(t * 1.6) : null;
+    var dot = Math.max(1, Math.round(base * 0.011));
+
+    /* 球体：正面亮、背面暗，边缘一圈更实 */
+    ctx.fillStyle = dotTheme.fg;
+    for (var i = 0; i < DOT_PTS.length; i++) {
+      var p = DOT_PTS[i];
+      var x1 = p[0] * cry + p[2] * sry;
+      var z1 = -p[0] * sry + p[2] * cry;
+      var y2 = p[1] * crx - z1 * srx;
+      var z2 = p[1] * srx + z1 * crx;
+      var depth = (z2 + 1) / 2;
+      var edge = Math.sqrt(x1 * x1 + y2 * y2);
+      var a = 0.06 + 0.6 * depth * depth + 0.3 * Math.pow(edge, 8);
+      if (band !== null) {
+        var d = (y2 - band) / 0.12;
+        a += 0.5 * Math.exp(-d * d);
+      }
+      ctx.globalAlpha = Math.max(0.05, Math.min(1, a));
+      ctx.fillRect(Math.round(cx + x1 * R - dot / 2), Math.round(cy + y2 * R - dot / 2), dot, dot);
+    }
+    ctx.globalAlpha = 1;
+
+    /* 刻度环：60 秒一圈，当前秒最亮 */
+    var ringR = R * 1.42, N = 120;
+    var secIdx = Math.round((new Date().getSeconds() / 60) * N) % N;
+    ctx.fillStyle = dotTheme.fg;
+    for (var j = 0; j < N; j++) {
+      var ang = j / N * Math.PI * 2 - Math.PI / 2;
+      var dd = Math.abs(j - secIdx);
+      dd = Math.min(dd, N - dd);
+      var a2 = dd === 0 ? 1 : dd < 3 ? 0.5 : (j % 2 === 0 ? 0.2 : 0.07);
+      ctx.globalAlpha = a2;
+      ctx.fillRect(Math.round(cx + Math.cos(ang) * ringR), Math.round(cy + Math.sin(ang) * ringR), 1, 1);
+    }
+    ctx.globalAlpha = 1;
+
+    /* 外层弧段：两层轨道，各自缓慢反向旋转 */
+    var ARCS = [[1.16, 3, 0.52, 0.11, 0.22], [1.58, 2, 1.05, -0.07, 0.13]];
+    for (var s = 0; s < ARCS.length; s++) {
+      var A = ARCS[s], rr = R * A[0], span = A[2];
+      var start = dotRot * A[3] * 2 + s * 1.7;
+      ctx.fillStyle = dotTheme.fg;
+      ctx.globalAlpha = A[4];
+      for (var q = 0; q < A[1]; q++) {
+        var a0 = start + q * Math.PI * 2 / A[1];
+        var n2 = Math.max(2, Math.round(span * rr));
+        for (var m = 0; m < n2; m++) {
+          var an = a0 + m / n2 * span;
+          ctx.fillRect(Math.round(cx + Math.cos(an) * rr), Math.round(cy + Math.sin(an) * rr), 1, 1);
+        }
+      }
+    }
+    ctx.globalAlpha = 1;
+
+    /* 聆听 / 说话：球外一圈圈外扩的涟漪 */
+    if (phase === 'listening' || phase === 'speaking') {
+      ctx.fillStyle = dotTheme.accent;
+      for (var q2 = 0; q2 < 2; q2++) {
+        var ph = (t * 0.45 + q2 * 0.5) % 1;
+        var rrr = R * (1.12 + ph * 0.85);
+        ctx.globalAlpha = (1 - ph) * (0.24 + ampVal * 0.5);
+        for (var m2 = 0; m2 < 96; m2++) {
+          var a3 = m2 / 96 * Math.PI * 2;
+          ctx.fillRect(Math.round(cx + Math.cos(a3) * rrr), Math.round(cy + Math.sin(a3) * rrr), 1, 1);
+        }
+      }
+      ctx.globalAlpha = 1;
+    }
+  }
 
   function renderOrbOn(ctx, w, h, styleId, now, phase, ampVal) {
     if (!w || !h) return;
+    if (styleId === 'dotgrid') { renderDotGridOrb(ctx, w, h, now, phase, ampVal); return; }
     var t = now / 1000;
     var light = document.documentElement.dataset.theme === 'light';
     var cx = w / 2, cy = h / 2;
@@ -3307,6 +3753,7 @@
     state.speakPulse = lerp(speak, 0.08, 0.06);
 
     orbR = Math.min(cw, ch) * 0.24;
+    if (orbWrapEl && orbWrapEl.dataset.orb !== currentOrbStyle) orbWrapEl.dataset.orb = currentOrbStyle;
     renderOrbOn(ctx2d, cw, ch, currentOrbStyle, now, state.phase, state.amp);
 
     // 24 段实时语音 EQ 动效
@@ -3347,9 +3794,9 @@
   window.addEventListener('blur', function () { orbFocused = false; });
   function loop(now) {
     requestAnimationFrame(loop);
-    if (document.hidden || !orbFocused) return;
-    // 30fps 足够表现小球；把 CPU 留给界面和语音。
-    if (now - lastOrbFrame < 33) return;
+    if (document.hidden) return;
+    // 中控台常驻副屏时窗口往往没有焦点：降到 10fps 继续画，别让小球停在那里。
+    if (now - lastOrbFrame < (orbFocused ? 33 : 100)) return;
     lastOrbFrame = now;
     drawOrb(now);
   }

@@ -1,0 +1,36 @@
+/* 方案 09 · 流场 —— 一层很淡的粒子流；默认强调色纯白 */
+
+:root {
+  --bg: #0a0a0b;
+  --surface: #131314;
+  --surface-2: #19191b;
+  --fg: #ededee;
+  --dim: #9a9aa0;
+  --faint: #626268;
+  --line: rgba(255, 255, 255, .07);
+  --line-2: rgba(255, 255, 255, .15);
+}
+html[data-theme="light"] {
+  --bg: #f7f7f6;
+  --surface: #ffffff;
+  --surface-2: #f1f1ef;
+  --fg: #141416;
+  --dim: #5c5c63;
+  --faint: #8d8d95;
+  --line: rgba(0, 0, 0, .07);
+  --line-2: rgba(0, 0, 0, .15);
+}
+
+.fl-bg { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+body.chat .empty .orn-hero { display: none; }
+
+.fl-canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
+.fl-time {
+  position: fixed; left: 8vw; top: 16vh; z-index: 1;
+  font-size: calc(var(--u) * 6.4); font-weight: 300; letter-spacing: -.02em; line-height: 1; color: var(--fg);
+}
+.fl-state {
+  position: fixed; left: 8.2vw; top: calc(16vh + var(--u) * 7.6); z-index: 1;
+  font-size: calc(var(--u) * 1.5); color: var(--dim);
+}
+.orn-deck.ask .fl-state { color: var(--accent); }

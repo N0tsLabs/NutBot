@@ -1,0 +1,39 @@
+/* 方案 07 · 星图 —— 稀疏星点 + 细连线；默认强调色冰青 */
+
+:root {
+  --bg: #090b0d;
+  --surface: #111417;
+  --surface-2: #171b1f;
+  --fg: #edf1f4;
+  --dim: #98a2aa;
+  --faint: #5f6a72;
+  --line: rgba(255, 255, 255, .07);
+  --line-2: rgba(255, 255, 255, .15);
+}
+html[data-theme="light"] {
+  --bg: #f7f8f9;
+  --surface: #ffffff;
+  --surface-2: #eff2f4;
+  --fg: #13171a;
+  --dim: #596269;
+  --faint: #97a0a7;
+  --line: rgba(0, 0, 0, .07);
+  --line-2: rgba(0, 0, 0, .15);
+}
+html:not([data-accent]) { --accent: #6fd3ff; --accent-ink: #04131c; --accent-soft: rgba(111, 211, 255, .12); }
+html[data-theme="light"]:not([data-accent]) { --accent: #0a84c4; --accent-ink: #ffffff; --accent-soft: rgba(10, 132, 196, .10); }
+
+.st-bg { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+.st-strip { display: block; width: 100%; height: 72px; }
+body.chat .empty .orn-hero { display: none; }
+
+.st-canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
+.st-time {
+  position: fixed; left: 8vw; top: 13vh; z-index: 1;
+  font-size: calc(var(--u) * 5.2); font-weight: 300; letter-spacing: -.02em; line-height: 1; color: var(--fg);
+}
+.st-state {
+  position: fixed; left: 8.2vw; top: calc(13vh + var(--u) * 6.4); z-index: 1;
+  font-size: calc(var(--u) * 1.4); color: var(--dim);
+}
+.orn-deck.ask .st-state { color: var(--accent); }

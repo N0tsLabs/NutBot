@@ -1,0 +1,302 @@
+<!doctype html>
+<html lang="zh-CN" data-accent="mono">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>方案 D · 点阵</title>
+<link rel="stylesheet" href="base.css">
+<style>
+  canvas#matrix { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
+
+  /* 文字区域把点阵压暗，保证说明文字读得清 */
+  body::before, body::after { content: ""; position: fixed; left: 0; right: 0; pointer-events: none; z-index: 1; }
+  body::before { bottom: 0; height: 36vh; background: linear-gradient(to bottom, transparent, var(--bg) 52%); }
+  body::after { top: 0; height: 15vh; background: linear-gradient(to bottom, var(--bg) 30%, transparent); }
+
+  .top {
+    position: fixed; left: 5.4vw; right: 5.4vw; top: 5.2vh; z-index: 2;
+    display: flex; justify-content: space-between; align-items: center;
+    font-size: calc(var(--u) * .95); color: var(--faint);
+  }
+  .brand b { color: var(--dim); font-weight: 500; }
+  .brand i { font-style: normal; margin-left: .6em; }
+
+  /* 点阵只负责「时间 + 状态 + 动效」，文字说明用普通字体放在底部 */
+  .caption { position: fixed; left: 5.4vw; right: 5.4vw; bottom: 4.4vh; z-index: 2; }
+  .sub {
+    margin: 0 0 2.6vh;
+    font-size: calc(var(--u) * 1.55);
+    color: var(--dim);
+    min-height: 1.5em;
+    max-width: 44em;
+  }
+  .rows { display: flex; flex-direction: column; gap: 1.4vh; min-height: 9vh; justify-content: flex-end; }
+  .row {
+    display: flex; align-items: center; gap: calc(var(--u) * 1.2);
+    font-size: calc(var(--u) * 1.12); color: var(--dim);
+    opacity: 0; transform: translateY(6px);
+    transition: opacity .45s ease, transform .6s var(--ease);
+  }
+  .row.in { opacity: 1; transform: none; }
+  .row .k { font-family: var(--mono); color: var(--faint); width: 4.2em; flex: none; }
+  .row .t { color: var(--fg); font-size: calc(var(--u) * 1.28); flex: none; }
+  .row .m { font-family: var(--mono); font-size: .86em; color: var(--faint); flex: none; }
+  .row .pct { font-family: var(--mono); width: 3.2em; text-align: right; flex: none; }
+  .row.old .t { color: var(--dim); font-size: calc(var(--u) * 1.12); font-weight: 400; }
+  .row.ask .t { color: var(--accent); }
+  .acts { margin-left: auto; display: flex; gap: 8px; flex: none; }
+  .act {
+    appearance: none; font: inherit; font-family: var(--mono); font-size: .9em;
+    color: var(--dim); border: 1px solid var(--line-2); background: transparent;
+    border-radius: 6px; padding: .35em .8em; cursor: pointer; transition: color .15s, border-color .15s;
+  }
+  .act kbd { font: inherit; color: var(--faint); margin-right: .5em; }
+  .act.yes { border-color: var(--accent); color: var(--accent); }
+  .act:hover { color: var(--fg); border-color: var(--fg); }
+
+  .foot {
+    margin-top: 3vh; padding-top: 1.6vh; border-top: 1px solid var(--line);
+    display: flex; justify-content: space-between; align-items: center;
+    font-size: calc(var(--u) * .95); color: var(--faint);
+  }
+  .devices { display: flex; gap: calc(var(--u) * 1.6); }
+  .devices span { display: inline-flex; align-items: center; gap: .55em; }
+  .devices .off { color: var(--ghost); }
+  .devices .off .dot { background: var(--ghost); }
+</style>
+</head>
+<body>
+<canvas id="matrix"></canvas>
+
+<header class="top sec">
+  <span class="brand"><b>坚果</b><i class="mono">/ 中控台</i></span>
+  <span class="mono">屏幕 02</span>
+</header>
+
+<section class="caption">
+  <p class="sub" id="sub">有什么需要我做的吗</p>
+  <div class="rows" id="rows"></div>
+  <footer class="foot sec">
+    <div class="devices" id="devices"></div>
+    <div class="mono" id="model"></div>
+  </footer>
+</section>
+
+<script src="mock.js"></script>
+<script>
+(function () {
+  'use strict';
+  var $ = function (s) { return document.querySelector(s); };
+  var cv = $('#matrix'), ctx = cv.getContext('2d');
+  var lo = document.createElement('canvas'), lctx = lo.getContext('2d', { willReadFrequently: true });   // 白
+  var la = document.createElement('canvas'), actx = la.getContext('2d', { willReadFrequently: true });   // 强调色
+  var P = 4;                       // 点距（CSS px）
+  var W = 0, H = 0, dpr = 1;
+
+  var TEXT = {
+    idle: ['待命', '有什么需要我做的吗'],
+    listen: ['聆听中', '你说，我在听'],
+    think: ['思考中', '正在想怎么回答'],
+    speak: ['正在说', ''],
+    work: ['执行中', '2 个任务在跑 · 约 6 分钟'],
+    approve: ['需要确认', '删除 12 个临时文件 · N0ts-laptop']
+  };
+
+  var accent = '#f4f4f4';
+  var speakTimer = null;
+  var approveStart = 0;
+  var decodeT = 0, decodeFrom = '';
+
+  function size() {
+    dpr = window.devicePixelRatio || 1;
+    cv.width = Math.round(innerWidth * dpr);
+    cv.height = Math.round(innerHeight * dpr);
+    W = Math.floor(innerWidth / P);
+    H = Math.floor(innerHeight / P);
+    lo.width = la.width = W;
+    lo.height = la.height = H;
+  }
+  window.addEventListener('resize', size);
+  size();
+
+  function gauss(x, c, w) { var d = (x - c) / w; return Math.exp(-d * d); }
+
+  /* ---------- 低分辨率内容层 ---------- */
+  function drawContent(t, st) {
+    lctx.clearRect(0, 0, W, H);
+    actx.clearRect(0, 0, W, H);
+    lctx.fillStyle = '#fff';
+    lctx.textAlign = 'center';
+    lctx.textBaseline = 'middle';
+
+    // 1) 背景场：很淡的缓慢波纹
+    var amp = st === 'idle' ? 13 : 10;
+    for (var y = 0; y < H; y += 1) {
+      var row = Math.sin(y * 0.07 - t * 0.4);
+      for (var x = 0; x < W; x += 1) {
+        var v = 27 + amp * Math.sin(x * 0.045 + t * 0.6) * row;
+        if (v > 8) {
+          lctx.globalAlpha = Math.min(1, v / 255);
+          lctx.fillRect(x, y, 1, 1);
+        }
+      }
+    }
+    lctx.globalAlpha = 1;
+
+    // 2) 思考：一条竖直扫描线
+    if (st === 'think') {
+      var sx = ((t * 0.42) % 1.25 - 0.12) * W;
+      for (var xx = Math.max(0, Math.floor(sx - 8)); xx < Math.min(W, sx + 8); xx++) {
+        lctx.globalAlpha = 0.5 * gauss(xx, sx, 3.2);
+        lctx.fillRect(xx, 0, 1, H);
+      }
+      lctx.globalAlpha = 1;
+    }
+
+    // 3) 时间
+    var c = DECK.clock();
+    lctx.font = '700 ' + Math.round(H * 0.25) + 'px "Cascadia Mono", Consolas, monospace';
+    lctx.fillText(c.hm, W / 2, H * 0.33);
+
+    // 4) 状态词（待确认时用强调色并闪烁）
+    var target = st === 'approve' ? actx : lctx;
+    var word = TEXT[st][0];
+    target.fillStyle = '#fff';
+    target.font = '600 ' + Math.round(H * 0.12) + 'px "Microsoft YaHei UI", "PingFang SC", sans-serif';
+    target.globalAlpha = st === 'approve' ? (Math.sin((t - approveStart) * 4.2) > -0.3 ? 1 : 0.25) : 1;
+    target.fillText(word, W / 2, H * 0.545);
+    target.globalAlpha = 1;
+
+    // 5) 语音：一条横向声纹带
+    if (st === 'listen' || st === 'speak') {
+      var peak = st === 'listen' ? H * 0.07 : H * 0.05;
+      var gap = 2;
+      for (var x2 = Math.floor(W * 0.2); x2 < W * 0.8; x2 += gap) {
+        var env = gauss(x2, W / 2, W * 0.2);
+        var syl = st === 'speak' ? (Math.sin(t * 6.3 + x2 * 0.09) > -0.25 ? 1 : 0.15) : 1;
+        var a = Math.max(1, DECK.level(t, x2 * 0.09) * env * syl * peak);
+        lctx.globalAlpha = 0.95;
+        lctx.fillRect(x2, Math.round(H * 0.675 - a), 1, Math.round(a * 2));
+      }
+      lctx.globalAlpha = 1;
+    }
+
+    // 6) 执行：一条点阵进度条
+    if (st === 'work') {
+      var p = DECK.data.tasks.reduce(function (s, k) { return s + k.progress; }, 0) / DECK.data.tasks.length;
+      var x0 = Math.floor(W * 0.2), x1 = Math.floor(W * 0.8), yy = Math.floor(H * 0.675);
+      lctx.globalAlpha = 0.22;
+      lctx.fillRect(x0, yy, x1 - x0, 3);
+      lctx.globalAlpha = 1;
+      lctx.fillRect(x0, yy, Math.round((x1 - x0) * p), 3);
+    }
+
+    // 7) 待确认：状态词下的一条强调色短横
+    if (st === 'approve') {
+      actx.globalAlpha = 0.55 + 0.45 * Math.sin((t - approveStart) * 4.2);
+      actx.fillRect(Math.round(W / 2 - W * 0.06), Math.floor(H * 0.65), Math.round(W * 0.12), 2);
+      actx.globalAlpha = 1;
+    }
+  }
+
+  /* ---------- 把低分辨率层画成点 ---------- */
+  function dots(data, color, baseAlpha) {
+    var n = W * H;
+    // 四档：越亮越大、越实
+    var EDGES = [12, 24, 60, 172, 256];
+    var SIZES = [1, 1, 2, 3];
+    var ALPHAS = [0.2, 0.42, 0.72, 1];
+    for (var bucket = 0; bucket < 4; bucket++) {
+      var lo2 = EDGES[bucket], hi2 = EDGES[bucket + 1];
+      var s = SIZES[bucket];
+      var off = (P - s) / 2;
+      ctx.globalAlpha = baseAlpha * ALPHAS[bucket];
+      ctx.fillStyle = color;
+      ctx.beginPath();
+      for (var i = 0, p = 0; i < n; i++, p += 4) {
+        var v = data[p + 3];   // 内容全是白色，亮度 = alpha
+        if (v >= lo2 && v < hi2) {
+          ctx.rect((i % W) * P + off, ((i / W) | 0) * P + off, s, s);
+        }
+      }
+      ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  var last = 0;
+  var lastAccent = null;
+  window.__mx = { lo: lo, la: la, size: function () { return [W, H, P]; } };
+  function frame(now) {
+    requestAnimationFrame(frame);
+    if (now - last < 32) return;       // 约 30fps：常驻副屏要省电
+    last = now;
+    var t = now / 1000;
+    if (DECK.accent !== lastAccent) { lastAccent = DECK.accent; accent = getComputedStyle(document.documentElement).getPropertyValue('--accent').trim() || '#f4f4f4'; }
+    drawContent(t, DECK.state);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.fillStyle = '#0a0a0b';
+    ctx.fillRect(0, 0, innerWidth, innerHeight);
+    dots(lctx.getImageData(0, 0, W, H).data, '#ffffff', 1);
+    dots(actx.getImageData(0, 0, W, H).data, accent, 1);
+  }
+  requestAnimationFrame(frame);
+
+  /* ---------- 文字说明 ---------- */
+  var lastState = null, lastApproved = null;
+  function render(D) {
+    var st = D.state;
+    if (st === lastState && D.approved === lastApproved) return;   // 挂机/强调色切换不重播
+    lastState = st; lastApproved = D.approved;
+    var sub = $('#sub');
+    clearInterval(speakTimer);
+    if (st === 'speak') {
+      var chars = Array.from(D.data.say), i = 0;
+      sub.textContent = '';
+      speakTimer = setInterval(function () { sub.textContent += chars[i++] || ''; if (i >= chars.length) clearInterval(speakTimer); }, 38);
+    } else if (st === 'approve' && D.approved) {
+      DECK.decode(sub, D.approved === 'yes' ? '已允许，继续执行' : '已拒绝');
+    } else {
+      DECK.decode(sub, TEXT[st][1], { dur: 380 });
+    }
+    if (st === 'approve') approveStart = performance.now() / 1000;
+    accent = getComputedStyle(document.documentElement).getPropertyValue('--accent').trim() || '#f4f4f4';
+
+    var html = [];
+    if (st === 'work') {
+      D.data.tasks.forEach(function (k) {
+        html.push('<div class="row"><span class="k">task</span><span class="t">' + k.title + '</span><span class="m">' + k.device +
+          '</span><span class="pct">' + Math.round(k.progress * 100) + '%</span><span class="m">' + k.eta + '</span></div>');
+      });
+    } else if (st === 'approve') {
+      var a = D.data.approval;
+      html.push('<div class="row ask"><span class="k">run</span><span class="t">' + a.title + '</span><span class="m">' + a.detail +
+        '</span><span class="acts"><button class="act yes" data-act="yes"><kbd>A</kbd>允许</button><button class="act" data-act="no"><kbd>D</kbd>拒绝</button></span></div>');
+    } else if (st === 'idle') {
+      D.data.events.slice(0, 2).forEach(function (e) {
+        html.push('<div class="row old"><span class="k">' + e.t + '</span><span class="t">' + e.text + '</span></div>');
+      });
+    }
+    var rows = $('#rows');
+    rows.innerHTML = html.join('');
+    var els = rows.querySelectorAll('.row');
+    for (var n = 0; n < els.length; n++) {
+      (function (el, k) { setTimeout(function () { el.classList.add('in'); }, 80 + k * 80); })(els[n], n);
+    }
+  }
+
+  $('#rows').addEventListener('click', function (e) {
+    var b = e.target.closest('[data-act]');
+    if (b) DECK.decide(b.dataset.act === 'yes');
+  });
+
+  $('#devices').innerHTML = DECK.data.devices.map(function (d) {
+    return '<span class="' + (d.online ? '' : 'off') + '"><i class="dot ' + (d.online ? 'ok' : '') + '"></i>' + d.name + '</span>';
+  }).join('');
+  $('#model').textContent = DECK.data.model + ' · 额度 ' + Math.round(DECK.data.quota * 100) + '% · 屏幕 02';
+
+  DECK.on(render);
+})();
+</script>
+</body>
+</html>

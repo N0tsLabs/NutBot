@@ -1,0 +1,160 @@
+/* 方案 04 · 点阵 —— 点是唯一的像素；默认强调色纯白
+   中控台是一张「值班台」：左边在办，右边是坚果自己。 */
+
+:root {
+  --bg: #0b0b0c;
+  --surface: #141415;
+  --surface-2: #1a1a1c;
+  --fg: #ededed;
+  --dim: #9a9aa0;
+  --faint: #636369;
+  --line: rgba(255, 255, 255, .08);
+  --line-2: rgba(255, 255, 255, .16);
+}
+html[data-theme="light"] {
+  --bg: #f6f6f4;
+  --surface: #ffffff;
+  --surface-2: #f4f4f2;
+  --fg: #141416;
+  --dim: #5c5c63;
+  --faint: #8a8a92;
+  --line: rgba(0, 0, 0, .08);
+  --line-2: rgba(0, 0, 0, .16);
+}
+
+.mx-strip { display: block; width: 100%; height: 28px; }
+body.chat .orn-bg { display: none; }
+body.chat .empty .orn-hero { height: 120px; }
+
+.mx-canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
+
+/* ---------- 顶栏 ---------- */
+.mx-clock { display: inline-flex; align-items: baseline; gap: .8em; }
+.mx-clock b { color: var(--dim); font-weight: 500; letter-spacing: .04em; }
+.mx-clock i { font-style: normal; color: var(--faint); }
+.mx-count { font-size: calc(var(--u) * .9); color: var(--faint); letter-spacing: .08em; }
+.mx-count.urgent { color: var(--accent); }
+
+/* ---------- 框架自带的说明区，中控台这块自己重做了 ---------- */
+body.deck .deck-caption { display: none; }
+
+/* ---------- 左栏：在办 ---------- */
+.mx-board {
+  position: fixed; left: 5.4vw; top: 11.5vh; bottom: 8vh; width: 44vw; z-index: 2;
+  display: flex; flex-direction: column; gap: calc(var(--u) * 1);
+}
+.mx-sec-head { display: flex; align-items: baseline; gap: calc(var(--u) * .8); padding-bottom: calc(var(--u) * .7); border-bottom: 1px solid var(--line); }
+.mx-sec-head .k { font-size: calc(var(--u) * 1.15); color: var(--dim); letter-spacing: .22em; }
+.mx-sec-n { font-size: calc(var(--u) * .82); color: var(--faint); }
+.mx-items { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: calc(var(--u) * .8); overflow: hidden; }
+
+.mx-item {
+  flex: none; position: relative;
+  padding: calc(var(--u) * .85) calc(var(--u) * 1);
+  border: 1px solid var(--line);
+  background: color-mix(in srgb, var(--bg) 82%, transparent);
+}
+.mx-item.pulse { border-color: var(--line-2); }
+.mx-item.pulse::before {
+  content: ""; position: absolute; left: -1px; top: -1px; width: calc(var(--u) * .5); height: calc(var(--u) * .5);
+  background: var(--accent); animation: mx-pulse 1.5s var(--ease-io) infinite;
+}
+@keyframes mx-pulse { 0%, 100% { opacity: 1; } 50% { opacity: .3; } }
+
+.mx-item-top { display: flex; align-items: baseline; gap: calc(var(--u) * .8); }
+.mx-item-tag {
+  flex: none; font-family: var(--mono); font-size: calc(var(--u) * .78); letter-spacing: .1em;
+  color: var(--faint); border: 1px solid var(--line); padding: 0 .45em;
+}
+.mx-item.k-approval .mx-item-tag, .mx-item.k-live .mx-item-tag { color: var(--accent); border-color: var(--line-2); }
+.mx-item-title { flex: 1; min-width: 0; font-size: calc(var(--u) * 1.1); color: var(--fg); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mx-item-cmd { display: block; margin-top: calc(var(--u) * .45); font-family: var(--mono); font-size: calc(var(--u) * .84); color: var(--faint); word-break: break-all; }
+.mx-item-foot { display: flex; align-items: center; gap: calc(var(--u) * .8); margin-top: calc(var(--u) * .5); }
+.mx-item-meta { flex: 1; min-width: 0; font-family: var(--mono); font-size: calc(var(--u) * .8); color: var(--faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mx-item-acts { flex: none; display: flex; gap: calc(var(--u) * .5); }
+.mx-item-acts button {
+  appearance: none; font: inherit; font-size: calc(var(--u) * .85); color: var(--dim);
+  background: transparent; border: 1px solid var(--line-2); border-radius: 3px; padding: .25em .9em; cursor: pointer;
+}
+.mx-item-acts button:first-child { color: var(--accent); border-color: var(--accent); }
+
+/* 点阵进度条：一排小方点 */
+.mx-bar { display: flex; gap: calc(var(--u) * .16); margin-top: calc(var(--u) * .55); }
+.mx-bar i { display: block; width: calc(var(--u) * .3); height: calc(var(--u) * .3); background: var(--line); }
+.mx-bar i.on { background: var(--dim); }
+
+/* ---------- 右栏：坚果自己 ---------- */
+.mx-panel {
+  position: fixed; right: 5.4vw; top: 11.5vh; bottom: 8vh; width: 43vw; z-index: 2;
+  display: flex; flex-direction: column; align-items: center; text-align: center;
+}
+/* 球的占位框：空的时候占满，有信息卡挤进来就自动让位，球跟着缩小 */
+.mx-orb { flex: 0 1 auto; width: 100%; height: min(46vh, 34vw); min-height: 14vh; }
+.mx-state { flex: none; font-size: calc(var(--u) * 1.25); color: var(--dim); letter-spacing: .32em; padding-left: .32em; }
+.mx-state.hot { color: var(--accent); animation: mx-pulse 1.5s var(--ease-io) infinite; }
+.mx-talkzone { flex: none; width: 100%; margin-top: auto; }
+.mx-talk { max-width: 92%; margin: 0 auto; }
+.mx-talk p { margin: 0; font-size: calc(var(--u) * 1.02); line-height: 1.7; }
+.mx-talk .u { color: var(--faint); }
+.mx-talk .a { color: var(--dim); }
+.mx-hint { margin-top: calc(var(--u) * 1.4); font-size: calc(var(--u) * .85); color: var(--faint); letter-spacing: .18em; }
+.mx-panel.live .mx-talkzone { display: none; }
+.mx-talk, .mx-hint { transition: opacity .4s ease; }
+
+/* 侧边浮出的信息卡：实时浏览器 / 汇报。
+   卡片在右栏里占住自己的位置，挤不下了球就让位——两者不会互相压住。 */
+.mx-live {
+  position: relative; left: -3.5vw; width: calc(100% + 3.5vw); margin-top: auto;
+  flex: 0 0 auto;
+  display: none; flex-direction: column;
+  padding: calc(var(--u) * 1) calc(var(--u) * 1.1) calc(var(--u) * 1.1);
+  border: 1px solid var(--line-2);
+  background: color-mix(in srgb, var(--bg) 93%, transparent);
+  transform: translateY(14px); opacity: 0;
+  transition: transform .5s var(--ease), opacity .4s ease;
+}
+.mx-live.open { display: flex; transform: none; opacity: 1; }
+.mx-live-head { display: flex; align-items: center; gap: calc(var(--u) * .7); padding-bottom: calc(var(--u) * .7); border-bottom: 1px solid var(--line); text-align: left; }
+.mx-live-dot { flex: none; width: calc(var(--u) * .34); height: calc(var(--u) * .34); background: var(--accent); animation: mx-pulse 1.4s var(--ease-io) infinite; }
+.mx-live-tag { flex: none; font-size: calc(var(--u) * .78); letter-spacing: .12em; color: var(--accent); }
+.mx-live-title { flex: 1; min-width: 0; font-size: calc(var(--u) * .95); color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mx-live-meta { flex: none; font-size: calc(var(--u) * .78); color: var(--faint); }
+
+.mx-live-view { margin-top: calc(var(--u) * .9); height: 15vh; min-height: 96px; }
+/* 汇报出来之后，过程收起来，画面缩成一条 —— 结果才是主角 */
+.mx-live.report .mx-live-steps { display: none; }
+.mx-live.report .mx-live-view { height: 8vh; min-height: 54px; }
+.mx-view { display: block; width: 100%; height: 100%; }
+
+.mx-live-steps { display: flex; flex-direction: column; gap: calc(var(--u) * .35); margin-top: calc(var(--u) * .9); }
+.mx-step { display: flex; align-items: baseline; gap: calc(var(--u) * .6); font-size: calc(var(--u) * .85); color: var(--faint); text-align: left; }
+.mx-step-dot { flex: none; align-self: center; width: calc(var(--u) * .24); height: calc(var(--u) * .24); background: var(--faint); }
+.mx-step.run .mx-step-dot { background: var(--accent); animation: mx-pulse 1s var(--ease-io) infinite; }
+.mx-step .k { flex: none; color: var(--dim); }
+.mx-step .t { flex: none; color: var(--dim); }
+.mx-step .a { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mx-step .m { flex: none; }
+
+.mx-live-body:empty { display: none; }
+.mx-report { margin-top: calc(var(--u) * 1); padding-top: calc(var(--u) * 1); border-top: 1px solid var(--line); text-align: left; }
+.mx-report h4 { margin: 0 0 calc(var(--u) * .5); font-size: calc(var(--u) * 1.18); font-weight: 600; color: var(--fg); }
+.mx-report p { margin: 0; font-size: calc(var(--u) * .96); line-height: 1.65; color: var(--dim); }
+.mx-report ul { margin: calc(var(--u) * .7) 0 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: calc(var(--u) * .3); }
+.mx-report li { position: relative; padding-left: calc(var(--u) * .9); font-size: calc(var(--u) * .9); color: var(--faint); }
+.mx-report li::before { content: ""; position: absolute; left: 0; top: .55em; width: calc(var(--u) * .24); height: calc(var(--u) * .24); background: var(--faint); }
+.mx-report-acts { display: flex; align-items: center; gap: calc(var(--u) * .7); margin-top: calc(var(--u) * 1); }
+.mx-report-acts .mono { margin-left: auto; font-size: calc(var(--u) * .74); letter-spacing: .12em; color: var(--faint); }
+.mx-btn { appearance: none; font: inherit; font-size: calc(var(--u) * .9); color: var(--accent); background: transparent; border: 1px solid var(--accent); border-radius: 3px; padding: .35em 1.1em; cursor: pointer; }
+
+/* ---------- 底栏 ---------- */
+.mx-foot {
+  position: fixed; left: 5.4vw; right: 5.4vw; bottom: 3.4vh; z-index: 2;
+  display: flex; align-items: baseline; justify-content: space-between; gap: calc(var(--u) * 1.5);
+  padding-top: calc(var(--u) * .8); border-top: 1px solid var(--line);
+}
+.mx-foot-meta { flex: none; font-size: calc(var(--u) * .85); color: var(--faint); }
+.mx-foot-recent { flex: 1; min-width: 0; text-align: right; font-size: calc(var(--u) * .9); color: var(--faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* 底部渐隐，把说明文字从点阵里托出来（这是遮罩，不是装饰） */
+body.deck::before { content: ""; position: fixed; left: 0; right: 0; bottom: 0; height: 22vh; background: linear-gradient(to bottom, transparent, var(--bg) 62%); pointer-events: none; z-index: 1; }
+body.deck::after { content: ""; position: fixed; left: 0; right: 0; top: 0; height: 11vh; background: linear-gradient(to bottom, var(--bg) 34%, transparent); pointer-events: none; z-index: 1; }

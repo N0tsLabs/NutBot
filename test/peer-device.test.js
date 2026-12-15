@@ -5,10 +5,41 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { startHarness } from '../src/harness/server.js';
 import { createAssistantTools } from '../src/harness/assistant-tools.js';
+import { checkPeerRpc } from '../src/harness/peer-rpc-policy.js';
 import { createLogger } from '../src/core/logger.js';
 
 const silent = createLogger('test', { level: 'silent' });
 const base = (port) => `http://127.0.0.1:${port}`;
+
+test('跨设备白名单：只放行明确需要的接口，管理接口一律拒绝', () => {
+  // 真正常用的跨设备能力
+  assert.equal(checkPeerRpc('POST', '/api/device/exec').ok, true);
+  assert.equal(checkPeerRpc('GET', '/api/tasks?limit=20').ok, true);
+  assert.equal(checkPeerRpc('POST', '/api/tasks/abc%2F1/approve').ok, true);
+  assert.equal(checkPeerRpc('GET', `/api/blob/${'a'.repeat(64)}`).ok, true);
+  assert.equal(checkPeerRpc('POST', '/api/chat/approve').ok, true);
+  assert.equal(checkPeerRpc('PUT', '/api/mcp').ok, true);
+
+  // 配对设备不是本机用户：管理接口不能借中继执行
+  for (const [method, path] of [
+    ['PUT', '/api/harness'],
+    ['PUT', '/api/config'],
+    ['DELETE', '/api/memory'],
+    ['POST', '/api/security/rotate'],
+    ['POST', '/api/harness/init'],
+    ['DELETE', '/api/skills?id=x'],
+    ['GET', '/api/audit'],
+    ['GET', '/peer/hello'],
+  ]) {
+    const denied = checkPeerRpc(method, path);
+    assert.equal(denied.ok, false, `${method} ${path} 应该被拒绝`);
+    assert.match(denied.message, /白名单|非法/);
+  }
+
+  // 方法和路径都要匹配，不能靠 GET 混过 POST 规则
+  assert.equal(checkPeerRpc('GET', '/api/device/exec').ok, false);
+  assert.equal(checkPeerRpc('POST', '/api/tasks/../harness').ok, false);
+});
 
 test('局域网直连：密码加入后 device.* 工具经 /peer/rpc 在另一台设备执行', async (t) => {
   const homes = {
@@ -48,4 +79,54 @@ test('局域网直连：密码加入后 device.* 工具经 /peer/rpc 在另一�
 
   const read = await tools.read_file.run({ device: '电脑B', path: join(homes.b, 'hello.txt') });
   assert.equal(read.text, 'from peer B');
+});
+
+test('客户端同步服务器时用加入地址，而不是名册里可能不可达的地址', async () => {
+  const { PeerManager } = await import('../src/harness/peers.js');
+  const makeManager = (mode, devices) => {
+    const manager = new PeerManager({
+      settings: {
+        mode,
+        serverUrl: 'http://127.0.0.1:17890',
+        key: 'test-key',
+        keyEpoch: 1,
+        device: { id: 'dev_self' },
+      },
+      state: { devices: () => devices },
+      memory: {
+        since: () => ({ ops: [], needSnapshot: false }),
+        ingest() {},
+        snapshot: () => null,
+        oplog: { latestSeq: 0 },
+      },
+      syncFilter: mode === 'client' ? (device) => device.role === 'server' : () => true,
+    });
+    manager.stopped = false;
+    return manager;
+  };
+  const serverPeer = { id: 'dev_srv', name: '服务器', role: 'server', endpoint: 'http://192.0.2.10:17890' };
+  const peer = { id: 'dev_peer', name: '另一台电脑', role: 'device', endpoint: 'http://192.0.2.11:17890' };
+  const call = async () => ({ ops: [], lastSeq: 0, hasMore: false, version: 'test' });
+
+  // client 模式：通道和同步都走加入时能访问的地址
+  const client = makeManager('client', [serverPeer]);
+  const clientCalls = [];
+  client.call = async (target, path, options) => {
+    clientCalls.push({ endpoint: target.endpoint, path, body: options?.body });
+    return call();
+  };
+  await client.syncPeer(serverPeer);
+  assert.equal(clientCalls.length, 1);
+  assert.equal(clientCalls[0].endpoint, 'http://127.0.0.1:17890');
+  assert.equal(clientCalls[0].path, '/peer/sync');
+
+  // peer 模式：仍按名册里的设备地址直连
+  const lan = makeManager('peer', [peer]);
+  const lanCalls = [];
+  lan.call = async (target, _path, _options) => {
+    lanCalls.push(target.endpoint);
+    return call();
+  };
+  await lan.syncPeer(peer);
+  assert.deepEqual(lanCalls, ['http://192.0.2.11:17890']);
 });

@@ -85,4 +85,12 @@ test('真实三实例：服务器把 device.exec 路由到另一台设备', asyn
   assert.equal(run.ok, true);
   assert.equal(run.result.code, 0);
   assert.match(run.result.stdout, /routed-ok/);
+
+  // 远端中继进来的调用，审计要记在发起设备名下，不能冒充目标设备的 local。
+  const entries = b.core.audit.tail(200);
+  const execEntry = entries.find((item) => item.target === '/api/device/exec' && item.action === 'api.post');
+  assert.ok(execEntry, '目标设备应该有 device.exec 的 API 审计');
+  assert.equal(execEntry.actor, `peer:${server.core.deviceId}`);
+  const toolEntry = entries.find((item) => item.action === 'device.write_file');
+  assert.equal(toolEntry?.actor, `peer:${server.core.deviceId}`);
 });

@@ -50,6 +50,9 @@ export class SessionService {
     /** OpenCode worker 的运行中任务与排队消息。 */
     this.opencodeRuns = new Map();
     this.opencodeQueue = new Map();
+    /** 其它外部引擎（Claude Code / Codex / Gemini…）的运行中任务与排队消息。 */
+    this.workerRuns = new Map();
+    this.workerQueue = new Map();
     /** API 模式轮询间隔；测试可以调小，生产默认 1.2 秒。 */
     this.opencodePollMs = Math.max(20, Number(options.opencodePollMs) || 1200);
   }
@@ -255,6 +258,30 @@ export class SessionService {
       : null;
     const chosen = employee || general;
     const model = chosen && this.core.team ? this.core.team.modelFor(chosen) : null;
+    const requestedWorker = String(input.worker || input.engine || '').trim().toLowerCase();
+    const explicitBuiltin = requestedWorker === 'builtin' || chosen?.engine === 'builtin';
+    const employeeEngine = chosen?.engine && !['auto', 'builtin'].includes(chosen.engine) ? chosen.engine : '';
+    const defaultWorker = this.core.workers?.config?.().default || '';
+    const preferredWorker = explicitBuiltin
+      ? ''
+      : (requestedWorker || employeeEngine || defaultWorker);
+    let worker = '';
+    let workerNote = '';
+    if (preferredWorker) {
+      const status = this.core.workers?.status?.(preferredWorker)
+        || (preferredWorker === 'opencode' && this.core.opencode?.available?.()
+          ? { id: 'opencode', name: 'OpenCode', available: true, version: '' }
+          : null);
+      if (status?.available) {
+        worker = status.id;
+      } else if (this.core.workers) {
+        workerNote = `${status?.name || preferredWorker} 不可用${status?.error ? `：${status.error}` : ''}，已回退内置执行器`;
+      } else if (preferredWorker !== 'opencode' || this.core.opencode?.available?.() !== false) {
+        // 兼容旧测试/嵌入式用法：没有 WorkerService 时保留显式 worker。
+        worker = preferredWorker;
+      }
+    }
+    const workerStatus = worker ? this.core.workers?.status?.(worker) : null;
     const session = createTask(this.core, {
       ...input,
       maxRounds: input.maxRounds || chosen?.maxRounds,
@@ -262,9 +289,17 @@ export class SessionService {
       employeeName: chosen?.name || input.employeeName || '',
       roleName: chosen?.role || input.roleName || roleHint,
       role: input.role || chosen?.role || '',
-      model: model ? `${model.provider}/${model.model}` : String(input.model || ''),
-      modelLabel: this.core.team?.modelLabelFor?.(model) || model?.label || input.modelLabel || '',
+      model: worker ? '' : (model ? `${model.provider}/${model.model}` : String(input.model || '')),
+      modelLabel: worker
+        ? String(chosen?.engineModel || '')
+        : (this.core.team?.modelLabelFor?.(model) || model?.label || input.modelLabel || ''),
       workdir,
+      worker,
+      workerRequested: preferredWorker,
+      workerLabel: workerStatus?.name || (worker ? worker : '内置'),
+      workerVersion: workerStatus?.version || '',
+      workerNote,
+      workerState: workerNote ? 'fallback' : 'idle',
       ...(parent && !input.device ? { device: parent.device } : {}),
     });
     if (session.serialGroup) {
@@ -323,12 +358,29 @@ export class SessionService {
     const employee = this.core.team?.resolve(ref, { strict: true });
     if (!employee || !this.core.team) throw new N0tsError('员工不存在', { code: 'employee_not_found', status: 404 });
     const model = this.core.team.modelFor(employee);
+    const wantedEngine = this.core.team.engineFor(employee);
+    const nextWorker = wantedEngine === 'builtin'
+      ? ''
+      : (wantedEngine && wantedEngine !== 'auto' && this.core.workers?.available(wantedEngine)
+        ? wantedEngine
+        : session.worker);
+    const workerStatus = nextWorker ? this.core.workers?.status?.(nextWorker) : null;
     const next = updateSession(this.core, sid, {
       employeeId: employee.id,
       employeeName: employee.name,
       roleName: employee.role,
-      model: model ? `${model.provider}/${model.model}` : '',
-      modelLabel: this.core.team.modelLabelFor(model) || model?.label || '',
+      model: nextWorker ? '' : (model ? `${model.provider}/${model.model}` : ''),
+      modelLabel: nextWorker
+        ? String(employee.engineModel || '')
+        : (this.core.team.modelLabelFor(model) || model?.label || ''),
+      worker: nextWorker,
+      workerRequested: wantedEngine === 'auto' ? (session.workerRequested || '') : wantedEngine,
+      workerLabel: nextWorker ? (workerStatus?.name || nextWorker) : '内置',
+      workerVersion: workerStatus?.version || '',
+      workerSessionId: '',
+      workerModel: '',
+      workerState: 'idle',
+      workerNote: '',
       status: ['review', 'waiting', 'blocked'].includes(session.status) ? 'idle' : session.status,
       decision: null,
       lastLine: `已改派给 ${employee.name}，等待继续`,
@@ -373,7 +425,23 @@ export class SessionService {
     if (session.worker === 'opencode' && this.core.opencode?.available()) {
       return this.startOpenCode(sid, session, autoApprove);
     }
-    updateSession(this.core, sid, { status: 'running', decision: null });
+    if (session.worker && !['opencode', 'builtin'].includes(session.worker)) {
+      const worker = this.core.workers?.status?.(session.worker);
+      if (worker?.available) {
+        return this.startWorker(sid, session, autoApprove);
+      }
+      const note = `${worker?.name || session.worker} 不可用${worker?.error ? `：${worker.error}` : ''}，已回退内置执行器`;
+      updateSession(this.core, sid, {
+        worker: '',
+        workerState: 'fallback',
+        workerNote: note,
+        workerLabel: '内置',
+        workerSessionId: '',
+        workerModel: '',
+      });
+      this.emitUpdated(sid);
+    }
+    updateSession(this.core, sid, { status: 'running', decision: null, workerState: 'running' });
     this.emitUpdated(sid);
     const prompt = buildTaskPrompt(session);
     void chat.send({ text: prompt, internal: true, autoApprove }).catch((err) => {
@@ -381,6 +449,258 @@ export class SessionService {
       this.failTask(sid, `启动失败：${err.message}`);
     });
     return true;
+  }
+
+  /**
+   * 外部引擎（Claude Code / Codex / Gemini / Kimi / MiniMax…）。
+   * 和 OpenCode 一样：任务会话、消息、验收仍由 NutBot 管理，外部 CLI 只负责执行。
+   */
+  startWorker(sid, session, autoApprove = false) {
+    const prompt = this.core.workers?.buildPromptContext?.(session) || buildWorkerPrompt(session);
+    return this.sendWorkerTurn(sid, prompt, {}, { autoApprove, internal: true });
+  }
+
+  sendWorkerTurn(sid, text, attachments = {}, options = {}) {
+    const session = readSession(this.core, sid);
+    if (!session || !session.worker || !this.core.workers) return false;
+    if (!this.core.workers.available(session.worker)) return false;
+    const autoApprove = options.autoApprove !== undefined
+      ? options.autoApprove === true
+      : session.autoApprove === true;
+    const content = String(text || '').trim();
+    const files = Array.isArray(attachments.files) ? attachments.files.filter(Boolean) : [];
+    if (!content && !files.length) return false;
+
+    if (this.workerRuns.has(sid)) {
+      this.appendWorkerUser(sid, content, attachments, files, options.internal === true);
+      const queue = this.workerQueue.get(sid) || [];
+      queue.push({ text: content, attachments, files, autoApprove, internal: options.internal === true });
+      this.workerQueue.set(sid, queue);
+      return true;
+    }
+
+    updateSession(this.core, sid, {
+      status: 'running',
+      decision: null,
+      autoApprove,
+      workerState: 'starting',
+      workerNote: '',
+    });
+    this.emitUpdated(sid);
+    const prompt = files.length
+      ? `${content}\n\n附件：\n${files.map((file) => `- ${file}`).join('\n')}`
+      : content;
+    this.appendWorkerUser(sid, content, attachments, files, options.internal === true);
+    void this.runWorkerTurn(sid, prompt, autoApprove);
+    return true;
+  }
+
+  appendWorkerUser(sid, text, attachments = {}, files = [], internal = false) {
+    const session = readSession(this.core, sid);
+    const chat = this.chat(sid);
+    const message = chat.append({
+      id: randomId('msg', 12),
+      role: 'user',
+      kind: 'text',
+      text,
+      images: Array.isArray(attachments.images) ? attachments.images : undefined,
+      files: files.length
+        ? files.map((file) => ({ name: String(file).split(/[\\/]/).pop() || 'file', path: file }))
+        : undefined,
+      at: new Date().toISOString(),
+      worker: session?.worker || '',
+      internal,
+      deviceId: this.core.deviceId,
+    });
+    if (!internal) chat.emit({ type: 'message', message });
+    return message;
+  }
+
+  appendWorkerMessage(sid, message, runId) {
+    const session = readSession(this.core, sid);
+    const chat = this.chat(sid);
+    const saved = chat.append({
+      id: randomId('msg', 12),
+      at: new Date().toISOString(),
+      worker: session?.worker || 'builtin',
+      runId,
+      deviceId: this.core.deviceId,
+      ...message,
+    });
+    chat.emit({ type: 'message', message: saved });
+    return saved;
+  }
+
+  async runWorkerTurn(sid, prompt, autoApprove = false) {
+    const session = readSession(this.core, sid);
+    if (!session?.worker) return;
+    const chat = this.chat(sid);
+    const runId = randomId('run', 10);
+    const controller = new AbortController();
+    const startedAt = Date.now();
+    let steps = 0;
+    let toolCount = 0;
+    let usage = { input: 0, output: 0, cost: 0 };
+    let lastAssistant = null;
+    let lastText = '';
+    let lastError = '';
+    let workerSessionId = session.workerSessionId || '';
+    const employee = this.core.team?.get?.(session.employeeId);
+    const engineStatus = this.core.workers?.status?.(session.worker) || null;
+    const engineCaps = engineStatus?.capabilities || {};
+    const configuredModel = employee?.engineModel || engineStatus?.defaultModel || '';
+    let workerModel = session.workerModel || configuredModel;
+    const gatewayModel = ['gemini', 'qwen'].includes(session.worker)
+      ? String(engineStatus?.defaultModel || '').split('/').pop()
+      : '';
+    const requestedModel = engineCaps.model ? String(employee?.engineModel || gatewayModel || '') : '';
+    if (configuredModel && session.workerModel !== configuredModel) {
+      updateSession(this.core, sid, { workerModel: configuredModel });
+    }
+
+    this.workerRuns.set(sid, { controller, runId, engine: session.worker });
+    updateSession(this.core, sid, {
+      workerState: 'running',
+      workerNote: '',
+      workerLabel: engineStatus?.name || session.workerLabel || session.worker,
+      workerVersion: engineStatus?.version || session.workerVersion || '',
+    });
+    this.emitUpdated(sid);
+
+    const finishMessage = () => {
+      if (!lastAssistant) return;
+      const updated = {
+        ...lastAssistant,
+        runMs: Date.now() - startedAt,
+        steps: Math.max(steps, 1),
+        toolCount,
+        usage,
+      };
+      this.core.state.set(`thread/msg/${updated.id}`, updated);
+      chat.emit({ type: 'message.updated', message: updated });
+    };
+
+    const handleEvent = (event) => {
+      if (!event || typeof event !== 'object') return;
+      if (event.type === 'session' && event.sessionId) {
+        workerSessionId = String(event.sessionId);
+        updateSession(this.core, sid, { workerSessionId });
+        this.emitUpdated(sid);
+        return;
+      }
+      if (event.type === 'model' && event.model) {
+        workerModel = String(event.model);
+        updateSession(this.core, sid, { workerModel });
+        this.emitUpdated(sid);
+        return;
+      }
+      if (event.type === 'text' && String(event.text || '').trim()) {
+        lastText = String(event.text);
+        steps += 1;
+        lastAssistant = this.appendWorkerMessage(sid, {
+          role: 'assistant',
+          kind: 'text',
+          text: lastText,
+        }, runId);
+        return;
+      }
+      if (event.type === 'tool') {
+        toolCount += 1;
+        this.appendWorkerMessage(sid, {
+          role: 'tool',
+          kind: 'tool',
+          tool: event.tool || 'tool',
+          args: event.args || {},
+          ok: event.ok !== false,
+          ms: event.ms ?? null,
+          result: { output: String(event.result || '').slice(0, 6000) },
+          text: String(event.text || event.result || event.tool || '工具完成').slice(0, 240),
+        }, runId);
+        return;
+      }
+      if (event.type === 'usage') {
+        usage.input = Math.max(usage.input, Number(event.input) || 0);
+        usage.output = Math.max(usage.output, Number(event.output) || 0);
+        usage.cost = Math.max(usage.cost || 0, Number(event.cost) || 0);
+        return;
+      }
+      if (event.type === 'error') {
+        lastError = String(event.message || '执行失败');
+        this.appendWorkerMessage(sid, {
+          role: 'assistant',
+          kind: 'error',
+          text: lastError,
+        }, runId);
+        return;
+      }
+      if (event.type === 'done') {
+        if (event.text) lastText = String(event.text);
+      }
+    };
+
+    try {
+      const result = await this.core.workers.run(session.worker, {
+        taskId: sid,
+        workdir: session.workdir,
+        sessionId: workerSessionId,
+        continueSession: session.rounds > 0,
+        title: session.title,
+        prompt,
+        model: workerModel || requestedModel,
+        autoApprove,
+        signal: controller.signal,
+        onEvent: handleEvent,
+      });
+
+      if (result.sessionId && result.sessionId !== workerSessionId) {
+        workerSessionId = String(result.sessionId);
+        updateSession(this.core, sid, { workerSessionId });
+      }
+      if (result.model && result.model !== workerModel) {
+        workerModel = String(result.model);
+        updateSession(this.core, sid, { workerModel });
+      }
+      if (result.usage) {
+        usage.input = Math.max(usage.input, Number(result.usage.input) || 0);
+        usage.output = Math.max(usage.output, Number(result.usage.output) || 0);
+        usage.cost = Math.max(usage.cost || 0, Number(result.usage.cost) || 0);
+      }
+      if (result.lastText) lastText = String(result.lastText);
+      if (result.error) lastError = String(result.error);
+
+      if (result.stopped || controller.signal.aborted) {
+        finishMessage();
+        updateSession(this.core, sid, { status: 'cancelled', workerState: 'idle', lastLine: '已停止' });
+        this.emitUpdated(sid);
+        return;
+      }
+
+      const queue = this.workerQueue.get(sid) || [];
+      if (result.ok && queue.length) {
+        const next = queue.shift();
+        if (queue.length) this.workerQueue.set(sid, queue);
+        else this.workerQueue.delete(sid);
+        finishMessage();
+        await this.runWorkerTurn(sid, next.text, next.autoApprove === true);
+        return;
+      }
+
+      finishMessage();
+      bumpRound(this.core, sid);
+      if (result.ok) {
+        updateSession(this.core, sid, { workerState: 'done' });
+        this.submitForReview(sid, lastText || `${this.core.workers.label(session.worker)} 已完成`, []);
+      } else {
+        updateSession(this.core, sid, { workerState: 'error', workerNote: lastError || '执行失败' });
+        this.failTask(sid, lastError || lastText || `${this.core.workers.label(session.worker)} 执行失败`);
+      }
+    } catch (err) {
+      finishMessage();
+      updateSession(this.core, sid, { workerState: 'error', workerNote: err.message });
+      this.failTask(sid, `${this.core.workers.label(session.worker)} 执行失败：${err.message}`);
+    } finally {
+      this.workerRuns.delete(sid);
+    }
   }
 
   /**
@@ -882,6 +1202,10 @@ export class SessionService {
         autoApprove: session.autoApprove === true,
       });
     }
+    if (session.worker && !['opencode', 'builtin'].includes(session.worker) && this.core.workers?.available(session.worker)) {
+      const prompt = this.core.workers.buildPromptContext(session, { note, continuation: true });
+      return this.sendWorkerTurn(sid, prompt, {}, { autoApprove: session.autoApprove === true, internal: true });
+    }
     const chat = this.chat(sid);
     if (chat.active) return false;
     updateSession(this.core, sid, { status: 'running', decision: null });
@@ -987,6 +1311,9 @@ export class SessionService {
     if (session.worker === 'opencode' && this.core.opencode?.available()) {
       return this.sendOpenCodeTurn(sid, String(text).slice(0, 4000), attachments, options);
     }
+    if (session.worker && !['opencode', 'builtin'].includes(session.worker) && this.core.workers?.available(session.worker)) {
+      return this.sendWorkerTurn(sid, String(text).slice(0, 4000), attachments, options);
+    }
     const chat = this.chat(sid);
     if (chat.active) {
       // 正在跑：只写历史，下一步会读到。
@@ -1016,6 +1343,11 @@ export class SessionService {
     if (!session) return false;
     if (session.worker === 'opencode' && this.core.opencode?.available()) {
       return this.sendOpenCodeTurn(sid, String(text).slice(0, 4000), {}, {
+        autoApprove: session.autoApprove === true,
+      });
+    }
+    if (session.worker && !['opencode', 'builtin'].includes(session.worker) && this.core.workers?.available(session.worker)) {
+      return this.sendWorkerTurn(sid, String(text).slice(0, 4000), {}, {
         autoApprove: session.autoApprove === true,
       });
     }
@@ -1049,6 +1381,12 @@ export class SessionService {
         for (const item of chat.listApprovals?.() || []) chat.approve(item.id, false, 'once');
       }
       if (run.api && run.sessionId) this.core.opencode?.apiInterrupt?.(run.sessionId);
+      return true;
+    }
+    this.workerQueue.delete(sid);
+    const workerRun = this.workerRuns.get(sid);
+    if (workerRun) {
+      workerRun.controller.abort();
       return true;
     }
     const chat = this.chats.get(sid);
@@ -1118,6 +1456,7 @@ export class SessionService {
       if (task.status !== 'running' || task.archived) continue;
       const updated = updateSession(this.core, task.id, {
         status: 'waiting',
+        workerState: 'idle',
         unread: (task.unread || 0) + 1,
         lastLine: '进程重启，任务中断；回复「继续」恢复',
       });
@@ -1449,6 +1788,20 @@ function safeFolderName(value) {
     .slice(0, 40)
     .replace(/[. ]+$/g, '');
   return name || '任务';
+}
+
+function buildWorkerPrompt(session) {
+  return [
+    `你是 NutBot 派出的执行 Agent，在真实项目目录里完成任务。`,
+    `任务：${session.title}`,
+    `目标：${session.objective}`,
+    session.acceptance ? `验收标准：${session.acceptance}` : '',
+    session.workdir ? `工作目录：${session.workdir}` : '',
+    session.device ? `目标设备：${session.device}` : '',
+    '直接动手，不要只给方案。先读项目，再改，改完运行测试/构建/类型检查；失败就修到通过。',
+    '只改和任务相关的文件，不要修改工作目录外的文件。',
+    '完成后用一段话总结：改了哪些文件、运行了什么命令、结果是什么、还有什么风险。',
+  ].filter(Boolean).join('\n');
 }
 
 function buildOpenCodePrompt(session) {

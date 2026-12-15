@@ -13,11 +13,12 @@
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
-import { N0tsError, unauthorized } from '../core/errors.js';
+import { N0tsError, forbidden, unauthorized } from '../core/errors.js';
 import { randomId } from '../core/ids.js';
 import { readJson, writeJsonAtomic, VERSION } from '../core/config.js';
 import { initSse, sendJson, writeSse } from './http.js';
 import { completeJoin, JoinChallenges } from './join.js';
+import { checkPeerRpc } from './peer-rpc-policy.js';
 import { RateLimiter } from '../core/rate-limit.js';
 
 const ONLINE_TTL_MS = 30_000;
@@ -252,6 +253,7 @@ export class LinkServer {
         this.channels.delete(deviceId);
         this.markOffline(deviceId);
         this.save();
+        this.logger?.info?.('设备离线', { deviceId, name: this.links.get(deviceId)?.name || '' });
       }
     };
     req.on('close', cleanup);
@@ -299,7 +301,13 @@ export class LinkServer {
    */
   async rpc(target, method = 'GET', path = '/api/health', body, options = {}) {
     if (target === '*') return this.broadcast(method, path);
-    if (target === this.serverId) return this.localFetch(path, method, body);
+    if (target === this.serverId) {
+      // 服务器本机执行：仍然按发起方记账（远端设备经 /peer/rpc 进来时带 from）。
+      // 白名单在入口（peer-server）已经校验过，这里再兜一次底。
+      const allowed = checkPeerRpc(method, path);
+      if (!allowed.ok) throw forbidden(allowed.message, allowed.code);
+      return this.localFetch(path, method, body, options.from ? { actor: `peer:${options.from}` } : {});
+    }
     const channel = this.channels.get(target);
     if (!channel) throw new N0tsError('目标设备当前不在线', { code: 'device_offline', status: 409 });
 
@@ -316,7 +324,8 @@ export class LinkServer {
 
     const payload = encrypted
       ? { id, enc: options.enc, from: options.from || '' }
-      : { id, method, path, body };
+      // 明文也要带 from：目标设备把这次调用记在发起方名下，而不是冒充本机。
+      : { id, method, path, body, from: options.from || '' };
     const sent = writeSse(channel, 'rpc', payload);
     if (!sent) {
       this.pending.delete(id);

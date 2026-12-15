@@ -17,14 +17,44 @@
  */
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { killTree } from '../executors/process.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
+const require = createRequire(import.meta.url);
 const VOICE_DIR = join(__dirname, '..', '..', 'voice');
 const LISTEN_SCRIPT = join(VOICE_DIR, 'listen.ps1');
 const SPEAK_SCRIPT = join(VOICE_DIR, 'speak.ps1');
+const APP_ROOT = join(__dirname, '..', '..', '..');
+const SHERPA_LISTENER = join(VOICE_DIR, 'sherpa-listen.mjs');
+const SHERPA_MODELS_DIR = join(APP_ROOT, 'assets', 'voice', 'models');
+const SHERPA_STREAM_FILES = [
+  join('streaming-zipformer-zh-14M', 'encoder-epoch-99-avg-1.int8.onnx'),
+  join('streaming-zipformer-zh-14M', 'decoder-epoch-99-avg-1.int8.onnx'),
+  join('streaming-zipformer-zh-14M', 'joiner-epoch-99-avg-1.int8.onnx'),
+  join('streaming-zipformer-zh-14M', 'tokens.txt'),
+];
+const SHERPA_OFFLINE_FILES = [
+  join('paraformer-zh-small', 'model.int8.onnx'),
+  join('paraformer-zh-small', 'tokens.txt'),
+  join('silero-vad', 'silero_vad.onnx'),
+];
+
+/** 本机是否具备 sherpa-onnx 离线识别所需的全部文件（模型 + 原生模块 + ffmpeg）。 */
+function sherpaReady(platform, probe) {
+  if (platform !== 'win32') return false;
+  if (!existsSync(SHERPA_LISTENER)) return false;
+  if (!SHERPA_STREAM_FILES.every((file) => existsSync(join(SHERPA_MODELS_DIR, file)))) return false;
+  if (!SHERPA_OFFLINE_FILES.every((file) => existsSync(join(SHERPA_MODELS_DIR, file)))) return false;
+  try {
+    require.resolve('sherpa-onnx-node');
+  } catch {
+    return false;
+  }
+  return probe('ffmpeg', platform);
+}
 
 /** 某个可执行文件是否存在（Windows 用 where，其它用 which）。 */
 export function hasCommand(name, platform = process.platform) {
@@ -35,6 +65,36 @@ export function hasCommand(name, platform = process.platform) {
     return result.status === 0;
   } catch {
     return false;
+  }
+}
+
+/** 列出 Windows 上可用的录音设备（ffmpeg dshow 名字 + 友好名）。 */
+export function listAudioInputDevices(command = 'ffmpeg') {
+  if (process.platform !== 'win32') return [];
+  try {
+    const result = spawnSync(
+      command,
+      ['-hide_banner', '-list_devices', 'true', '-f', 'dshow', '-i', 'dummy'],
+      { encoding: 'utf8', timeout: 8000, windowsHide: true },
+    );
+    const text = `${result.stderr || ''}${result.stdout || ''}`;
+    const devices = [];
+    let pendingName = '';
+    for (const line of text.split(/\r?\n/)) {
+      const nameMatch = line.match(/"([^"]+)"\s*\(audio\)/);
+      if (nameMatch) {
+        pendingName = nameMatch[1];
+        continue;
+      }
+      const altMatch = line.match(/Alternative name\s+"([^"]+)"/);
+      if (altMatch && pendingName) {
+        devices.push({ name: pendingName, alt: altMatch[1] });
+        pendingName = '';
+      }
+    }
+    return devices;
+  } catch {
+    return [];
   }
 }
 
@@ -184,6 +244,96 @@ class WindowsEngine {
       /* ignore */
     }
     this.speakerChild = null;
+  }
+}
+
+/* --------------------- Windows + sherpa-onnx 离线识别 --------------------- */
+
+/**
+ * 用 sherpa-onnx 替代系统自带的 System.Speech。
+ *
+ * 系统 zh-CN SAPI 对真人麦克风经常一条都不出；sherpa 的流式 zipformer
+ * 在同一个麦克风上能正常识别。朗读仍复用 WindowsEngine 的 speak.ps1。
+ */
+class SherpaWindowsEngine extends WindowsEngine {
+  constructor(options = {}) {
+    super(options);
+    this.name = 'windows-sherpa';
+    this.logger = options.logger || null;
+  }
+
+  spawnListener(mode, onEvent) {
+    const child = spawn(
+      process.execPath,
+      [SHERPA_LISTENER, this.config.culture || 'zh-CN', this.config.wakeWord || '坚果', mode],
+      {
+        windowsHide: true,
+        stdio: ['ignore', 'pipe', 'pipe'],
+        env: {
+          ...process.env,
+          ELECTRON_RUN_AS_NODE: '1',
+          ...(this.config.inputDevice ? { N0TS_INPUT_DEVICE: this.config.inputDevice } : {}),
+        },
+      },
+    );
+    let stderrTail = '';
+    const tracked = attach(child, {
+      onEvent,
+      onError: (err) => onEvent({ type: 'error', message: err.message }),
+      onStderr: (chunk) => {
+        const text = String(chunk || '');
+        stderrTail = `${stderrTail}${text}`.slice(-1200);
+        try {
+          this.logger?.warn?.('语音监听 stderr', { text: text.slice(-600) });
+        } catch {
+          /* ignore */
+        }
+      },
+      onClose: (code) => {
+        if (mode === 'wake') {
+          if (this.wakeChild !== tracked) return;
+          this.wakeChild = null;
+        } else {
+          if (this.pttChild !== tracked) return;
+          this.pttChild = null;
+        }
+        const detail = stderrTail.trim().split(/\r?\n/).filter(Boolean).slice(-1)[0] || '';
+        onEvent({ type: 'exit', code, mode, stderr: detail.slice(-300) });
+      },
+    });
+    return tracked;
+  }
+
+  startWake(onEvent) {
+    if (this.wakeChild) return;
+    this.wakeChild = this.spawnListener('wake', onEvent);
+  }
+
+  stopWake() {
+    const child = this.wakeChild;
+    if (!child) return;
+    this.wakeChild = null;
+    try {
+      killTree(child);
+    } catch {
+      /* ignore */
+    }
+  }
+
+  startPtt(onEvent) {
+    if (this.pttChild) return;
+    this.pttChild = this.spawnListener('ptt', onEvent);
+  }
+
+  stopPtt() {
+    const child = this.pttChild;
+    if (!child) return;
+    this.pttChild = null;
+    try {
+      killTree(child);
+    } catch {
+      /* ignore */
+    }
   }
 }
 
@@ -445,8 +595,11 @@ export function createEngine(options = {}) {
     return new CommandEngine({ platform, sttCommand, ttsCommand, sttFormat: config.sttFormat });
   }
 
-  // 2) Windows 自带 System.Speech
+  // 2) Windows：优先 sherpa-onnx（模型 + ffmpeg 都在），否则退回 System.Speech
   if (platform === 'win32' && existsSync(LISTEN_SCRIPT) && existsSync(SPEAK_SCRIPT)) {
+    if (sherpaReady(platform, probe)) {
+      return new SherpaWindowsEngine({ config, paths: options.paths, logger: options.logger });
+    }
     return new WindowsEngine({ config, paths: options.paths });
   }
 
