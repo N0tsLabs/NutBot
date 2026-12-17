@@ -19,7 +19,7 @@ Harness 内核（纯 Node）
     /peer/*  设备之间（HMAC 签名）
     /join/*  密码加入（服务器模式）
     /link/*  设备通道（令牌 + SSE，服务器模式）
-  memory(op log) · state · tasks · scheduler · peers · link
+  memory(op log) · state · tasks · scheduler · peers · link · flows
 ```
 
 三种形态共用同一套状态模型：
@@ -127,6 +127,7 @@ queued/running/awaiting ──cancel──► canceled
 
 **ADR-5 内核保持零框架依赖。** HTTP、SSE、crypto、cron、MCP 全部手写，不引入 Web 框架或数据库；只有 IM 渠道
 懒加载 Koishi 适配器（不配置就不启动），二维码生成依赖 `qrcode`。核心安装包小、供应链面小。
+（主进程另有 `electron-updater`，语音有 `msedge-tts` / `sherpa-onnx-node`，这些都不在内核里。）
 
 ## 8. 失败模式
 
@@ -159,6 +160,21 @@ queued/running/awaiting ──cancel──► canceled
 - 不做公网中继（用 Tailscale 代替）；
 - 不做任务 DAG / 工作流引擎；
 - 不做向量检索（记忆规模还不需要）。
+
+## 8.2 流程（flow）
+
+可复用的多步任务模板，不是 DAG/工作流引擎（v1）：
+
+| 概念 | 存储 | 说明 |
+|---|---|---|
+| 流程定义 `flow/<id>` | 共享状态（随 op log 同步） | `{ id, name, description, steps[], params[] }`，步骤 `kind` 为 `agent`（当前会话开一轮模型）/ `task`（新建任务会话并等待）/ `manual`（等用户点完成） |
+| 流程实例 `flow-run/<runId>` | 本机状态（不跨设备复制，同 ADR-3） | 每步 `status / startedAt / endedAt / taskId / taskStatus / result / error`，`completed / total / percent`，`currentStepId`，`history[]` |
+
+- 主助理通过 `manage_flow` 工具（list / get / save / start / status / retry / cancel）建流程、启动流程、查进度；对话里出现流程卡片，侧边栏「正在干的流程」显示当前步骤和百分比；
+- 前端有独立「流程」页：模板管理（新建/编辑/删除/启动/参数）、正在运行、运行记录；进度条与百分比按「已完成步骤 / 总步骤」计算；
+- 失败或取消后可「重跑这一步」（重置该步及后续步骤），进程重启会把进行中的实例标成中断；
+- 定时任务的 `flow` 执行器可以到点启动流程；事件规则的动作 `flow` 也可以触发流程；
+- 流程运行写审计（start / retry / cancel），完成时通过主要 IM 渠道通知。
 
 ## 10. 全端 UI 统一
 

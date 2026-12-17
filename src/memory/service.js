@@ -12,6 +12,7 @@ import { FACT_PREFIX, normalizeFact, oneLine, scoreFact, tokenize } from './fact
 import { lastTidyAt, tidyFacts } from './consolidate.js';
 
 const VALID_KINDS = new Set(['mem.set', 'mem.del', 'mem.append']);
+const EPISODE_PREFIX = 'memory/episode/';
 
 export class MemoryService {
   /**
@@ -338,6 +339,21 @@ export class MemoryService {
     for (const item of facts) {
       if (!push(`- ${item.fact.text}`)) break;
     }
+    // L3 事件摘要：近 30 天，按相关度 + 新近度取前 3 条。
+    const episodes = this.episodes(30)
+      .map((episode) => ({
+        episode,
+        score: scoreFact(
+          { text: episode.text, slot: '', keywords: episode.keywords || [], validFrom: episode.at || '', confidence: 0.6, pinned: false },
+          tokens,
+          now,
+        ),
+      }))
+      .sort((a, b) => b.score - a.score)
+      .slice(0, 3);
+    for (const { episode } of episodes) {
+      if (!push(`- [${episode.day || ''}] ${String(episode.text).replace(/\s+/g, ' ').slice(0, 220)}`)) break;
+    }
     return lines.join('\n');
   }
 
@@ -351,6 +367,93 @@ export class MemoryService {
     return tidyFacts(this, options);
   }
 
+  /* ----------------------------- 事件摘要 ----------------------------- */
+
+  localDay(date = new Date()) {
+    return localDay(date);
+  }
+
+  /** 今天（本地日期 YYYY-MM-DD）记住了什么：引用当前有效的事实，不复制内容。 */
+  todayRemembered(day = '', limit = 50) {
+    const target = day || localDay();
+    return this.list({ prefix: FACT_PREFIX, limit: 500 })
+      .filter((entry) => entry.type === 'value' && !entry.deleted)
+      .map((entry) => ({ key: entry.key, fact: normalizeFact(entry.value), updatedAt: entry.updatedAt || 0 }))
+      .filter((item) => item.fact.text && !item.fact.validTo && item.fact.rememberedOn === target)
+      .sort((a, b) => b.updatedAt - a.updatedAt)
+      .slice(0, limit)
+      .map((item) => ({
+        key: item.key,
+        text: item.fact.text,
+        kind: item.fact.kind,
+        confidence: item.fact.confidence,
+        sourceMessageId: item.fact.sourceMessageId || item.fact.source || '',
+        rememberedOn: item.fact.rememberedOn,
+      }));
+  }
+
+  /**
+   * 撤销今天（或指定日期）记住的事实：
+   * 不是物理删除，而是写入一条「撤销」墓碑记录；撤销后的事实打 validTo 归档，
+   * 并且不再出现在召回里。撤销记录本身可以再恢复（restore）。
+   */
+  undoRemembered(day = '', now = new Date()) {
+    const target = day || localDay(now);
+    const items = this.todayRemembered(target, 500);
+    const archived = [];
+    // 直接读取原始条目并归档（保留原事实内容，只加 validTo）。
+    for (const item of items) {
+      const raw = this.get(item.key)?.value;
+      const fact = normalizeFact(raw);
+      this.write({
+        key: item.key,
+        value: { ...fact, validTo: new Date(now).toISOString(), archivedReason: 'undo' },
+      });
+      archived.push({ key: item.key, text: fact.text });
+    }
+    if (archived.length) {
+      this.write({
+        key: `memory/undo/${target}/${Date.now()}`,
+        value: { at: now.toISOString(), day: target, keys: archived.map((row) => row.key), count: archived.length },
+      });
+    }
+    return { day: target, undone: archived.length, items: archived };
+  }
+
+  /** 恢复最近一次撤销（把归档原因是 undo 的事实恢复有效）。 */
+  restoreUndo(day = '', now = new Date()) {
+    const target = day || localDay(now);
+    // 找到最近一次撤销记录（按 key 里的时间戳倒序）。
+    const records = this.list({ prefix: `memory/undo/${target}/`, limit: 50 })
+      .map((entry) => ({ key: entry.key, value: entry.value || {} }))
+      .sort((a, b) => String(b.key).localeCompare(String(a.key)));
+    const last = records[0];
+    if (!last) return { day: target, restored: 0 };
+    let restored = 0;
+    for (const key of last.value.keys || []) {
+      const raw = this.get(key)?.value;
+      if (!raw) continue;
+      const fact = normalizeFact(raw);
+      if (fact.archivedReason !== 'undo') continue;
+      this.write({
+        key,
+        value: { ...fact, validTo: null, archivedReason: '' },
+      });
+      restored += 1;
+    }
+    this.write({ key: last.key, value: { ...last.value, restoredAt: now.toISOString(), restored } });
+    return { day: target, restored };
+  }
+
+  /** 最近的事件摘要（L3）。 */
+  episodes(limit = 20) {
+    return this.list({ prefix: EPISODE_PREFIX, limit: 200 })
+      .filter((entry) => entry.type === 'value' && !entry.deleted && entry.value?.text)
+      .sort((a, b) => String(b.key).localeCompare(String(a.key)))
+      .slice(0, limit)
+      .map((entry) => ({ key: entry.key, ...entry.value }));
+  }
+
   /** 上次整理时间（毫秒）。 */
   lastTidyAt() {
     return lastTidyAt(this);
@@ -359,4 +462,12 @@ export class MemoryService {
   stats() {
     return { ...this.store.stats(), ...this.oplog.stats() };
   }
+}
+
+/** 本地日期 YYYY-MM-DD。 */
+export function localDay(date = new Date()) {
+  const value = date instanceof Date ? date : new Date(date);
+  if (Number.isNaN(value.getTime())) return '';
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${value.getFullYear()}-${pad(value.getMonth() + 1)}-${pad(value.getDate())}`;
 }

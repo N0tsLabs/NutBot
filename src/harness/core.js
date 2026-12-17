@@ -41,8 +41,9 @@ import { BalanceMonitor } from './balance-monitor.js';
 import { RoundtableService } from './roundtable.js';
 import { FileHistory } from './file-history.js';
 import { VoiceService } from './voice.js';
+import { FlowService } from './flows.js';
 import { generateServerCredentials, joinWithPassword, verifyJoinPassword, deriveJoinKey } from './join.js';
-import { buildRekey, pushRekeyPackages, recoverKeyFrom, applyRekeyPackage, isRekeyError } from './rekey.js';
+import { buildRekey, pushRekeyPackages, recoverKeyFrom, applyRekeyPackage, isRekeyError, rotateDeviceKey, DEVICE_KEY_ROTATE_PATH } from './rekey.js';
 import { ChatOutbox } from './outbox.js';
 import { JoinService } from './join-service.js';
 import { BackupService } from './backup-service.js';
@@ -604,6 +605,14 @@ export class HarnessCore {  /**
     ensureMainSession(this);
     this.chat = this.sessions.main;
     this.sessions.resumeOnBoot();
+    // 流程：可复用的步骤模板 + 本机运行实例（进度/百分比/单步重跑）。
+    this.flows = new FlowService({ core: this, logger: this.logger.child('flow') });
+    this.flows.interruptOnBoot();
+    this.events.on('chat.event', (payload) => {
+      if (payload?.type === 'session.updated' && payload.session?.id && payload.session.id !== 'main') {
+        this.flows?.onTaskSessionState?.(payload.session.id, payload.session);
+      }
+    });
 
     // 手机桥：安卓端长轮询领命令、回结果（无障碍树 / 截图 / 点击 / 输入）。
     // 所有手机动作都走手机 App，不再挂 adb 直连。
@@ -670,6 +679,7 @@ export class HarnessCore {  /**
     this.peerServer = new PeerServer({
       settings,
       state: this.state,
+      core: this,
       memory: this.memory,
       tasks: this.tasks,
       blobs: this.blobs,
@@ -754,6 +764,7 @@ export class HarnessCore {  /**
       audit: this.audit,
       events: this.events,
       runProactive: (kind) => this.proactive.runBrief(kind || 'daily'),
+      runFlow: (flowId, params, options) => this.flows.start({ flowId, params, actor: options?.actor, source: options?.source || 'schedule', sessionId: 'main' }),
     });
 
     // 自己的地址写进名册：服务器用 publicUrl，客户端用局域网地址。
@@ -1034,6 +1045,51 @@ export class HarnessCore {  /**
     this.events.emit('key.rotated', { ...applied, recovered: true });
     this.logger.info('已应用服务器下发的共享密钥', { epoch: applied.epoch });
     return applied;
+  }
+
+  /**
+   * 设备密钥轮换：只轮换本机这一对 X25519 设备密钥（中继 E2E 用），不用重新配对。
+   * 新公钥写进名册并随 op log 同步；旧私钥保留有限份用于解历史密封包。
+   */
+  async rotateDeviceKeyAction() {
+    if (!this.initialized || !this.state) {
+      throw new N0tsError('这台设备还没有属于任何 Harness', { code: 'not_initialized', status: 409 });
+    }
+    const previous = this.settings.deviceKey ? { ...this.settings.deviceKey } : null;
+    const next = rotateDeviceKey({ settings: this.settings, state: this.state }).next;
+    const self = this.state.device(this.deviceId);
+    if (self) this.state.upsertDevice({ ...self, publicKey: next.publicKey, keyRotatedAt: new Date().toISOString() });
+    saveLocalSettings(this.settings, { home: this.home });
+    this.refreshSecretKeys();
+    // 通知在线设备：新公钥写进了名册（随同步也会到，这里是即时提醒）。
+    const devices = this.state.devices().filter((device) => device.id !== this.deviceId && device.publicKey);
+    let delivered = 0;
+    for (const device of devices) {
+      if (!device.endpoint) continue;
+      try {
+        await peerRequest({
+          endpoint: device.endpoint,
+          key: this.settings.key,
+          deviceId: this.deviceId,
+          epoch: currentEpoch(this.settings),
+          method: 'POST',
+          path: DEVICE_KEY_ROTATE_PATH,
+          body: { publicKey: next.publicKey, previousPublicKey: previous?.publicKey || '', deviceId: this.deviceId },
+          timeoutMs: 6000,
+        });
+        delivered += 1;
+      } catch {
+        /* 对方离线：名册里的 publicKey 会随同步更新 */
+      }
+    }
+    this.audit?.append?.({
+      actor: 'local',
+      action: 'security.rotate_device_key',
+      target: this.deviceId,
+      detail: { delivered, fingerprint: keyFingerprint(next.publicKey) },
+    });
+    this.events.emit('key.rotated', { deviceKey: true, by: this.deviceId });
+    return { ok: true, publicKey: next.publicKey, previousPublicKey: previous?.publicKey || '', delivered };
   }
 
   /**
@@ -1451,6 +1507,7 @@ export class HarnessCore {  /**
   }
 
   async close() {
+    this.flows?.stop?.();
     this.gateway?.close();
     this.mcp?.close();
     this.channels?.stop();

@@ -14,9 +14,18 @@
 | T5 | Prompt 注入（网页/邮件诱导 agent） | 执行攻击者指令 | 策略 + 人工批准；**没有银弹**，高价值操作应保持 `ask` |
 | T6 | 本机 UI 令牌被局域网拿到 | 通过 `/api/*` 操作 | 令牌在 `harness.json`，UI 走本机回环；浏览器访问需手动输入 |
 | T7 | 恶意设备在名册里 | 可读全部同步状态、投递任务 | 名册是信任边界；移除设备立即停止其同步 |
-| T8 | 供应链 | 依赖被投毒 | 运行时零依赖；只依赖 Electron |
+| T8 | 供应链 | 依赖被投毒 | 内核（HTTP/SSE/crypto/cron/MCP）零框架依赖，只依赖 Node 内置模块；应用层依赖 Electron、`electron-updater`，语音用 `msedge-tts` / `sherpa-onnx-node`，IM 渠道懒加载 Koishi 适配器；核心安装包小、供应链面小 |
 
 ## 2. 加入密码与密钥交换
+
+> 2026 加固：加入密码至少 12 位（`assertJoinPasswordStrength`），scrypt 参数改为 `N=32768, r=8, p=1, maxmem=128MB`；
+> 旧密码仍可用旧参数派生的 `joinKey` 校验，改密码 / 设置新密码后自动升级。界面提供「生成」随机长密码。
+
+## 2.1 可信代理
+
+默认只用 socket 地址做限流。部署在 Caddy/Nginx 后面时，通过 `N0TS_TRUSTED_PROXIES`（逗号分隔 IP 或 CIDR）
+或 `harness.json` 的 `network.trustedProxies` 声明受信代理；只有来自这些地址的请求才会读
+`X-Forwarded-For`，取最右侧的非代理地址。**不要填 `0.0.0.0/0`**，否则任何人都能伪造 IP 绕过限流。
 
 ```
 A: 保存 salt + scrypt(password, salt)（不保存明文密码）
@@ -161,13 +170,13 @@ A → B：
 |---|---|---|
 | 静态加密 | 记忆、快照、任务、审计、附件、上传副本、手机令牌已用共享密钥加密；`harness.json` 与日志仍是明文 | 依赖磁盘加密；v0.3 可选 vault 覆盖密钥与日志 |
 | Toast 通知（Windows 未安装） | 开发版跳过通知 | 安装后由系统注册 |
-| 审计防篡改 | 仅追加 + 轮转 | 可复用记忆哈希链 |
-| 设备认证的细粒度 | 所有设备权限相同 | v0.4 角色 |
+| 审计防篡改 | ✅ 已实现哈希链：每条审计带 `prev`/`hash`，`AuditLog.verifyChain()` 逐条校验，`/api/diagnose` 显示「审计链完整」并指出第几条被改 | 能发现篡改，但不能阻止整份文件被删除（需要外部见证或远程日志） |
+| 设备认证的细粒度 | ✅ 最小版本：设备权限角色 `full / member / read`（`permissions/role/<deviceId>`，随同步生效）；设备页可设置，`/peer/rpc` 按发起设备角色拒绝跨设备遥控和改共享配置 | 更细的「按能力、按路径」角色仍待做 |
 | 提示注入 | 无法识别「被诱导的合法命令」 | 高风险操作永远人工批准 |
-| 设备密钥轮换 | 设备私钥泄露可被冒充 | 共享密钥可轮换；设备密钥对轮换仍待做 |
+| 设备密钥轮换 | ✅ 已实现：`POST /api/security/rotate-device-key`（设置页「轮换设备密钥」）；旧私钥进 `retiredDeviceKeys` 只留 3 把；新公钥写进名册并推送给在线设备 | 名册更新依赖同步（离线设备上线后自动追上）；旧私钥只用于解历史密封包，不能冒充新身份 |
 | 广播仍为明文 | 服务器聚合任务列表时能看到任务元数据 | 视需要改为逐设备密封 |
-| 加入密码离线猜解 | 弱密码可被离线爆破，IP 限流覆盖不到 | 强制长密码 / 改用 PAKE |
-| 反代后的真实 IP | 当前只取 socket IP，所有客户端共用一个限流桶 | 可信代理下读取 X-Forwarded-For |
+| 加入密码离线猜解 | ✅ 已加固：密码至少 12 位（`assertJoinPasswordStrength`），scrypt 成本 N 提升到 32768；仍不是 PAKE，弱密码依然可被离线猜解 | 界面提示并使用随机长密码；PAKE 仍未做 |
+| 反代后的真实 IP | ✅ 已实现：`N0TS_TRUSTED_PROXIES` / `network.trustedProxies` 配置可信代理，只有受信来源才读 `X-Forwarded-For`（取最右侧非代理地址） | 不配置时仍是 socket 地址 |
 | 无密码局域网加入 | 默认关闭；只有显式 `allowOpenJoin` / `N0TS_ALLOW_OPEN_JOIN=1` 才允许免密码匹配 | 需要多设备时建议直接设置加入密码 |
 | 首次初始化 | 未初始化时 `/api/harness/init`、`/api/join`、`/api/setup/*` 只允许本机访问；状态变更接口强制 JSON Content-Type | 公网部署仍建议先在本机完成初始化 |
 | 静态文件权限 | `harness.json` 与数据/日志文件按 0600 创建；Windows 依赖目录 ACL | 多用户 Unix 主机仍建议把整个安装目录放到独立账号下 |

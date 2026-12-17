@@ -250,6 +250,9 @@ function summarizeTool(name, result) {
   if (name === 'grep') return `搜索到 ${result.matches?.length || 0} 条`;
   if (name === 'glob') return `找到 ${result.files?.length || 0} 个文件`;
   if (name === 'todo_write') return result.summary || '更新计划';
+  if (name === 'manage_flow') return result.message || result.summary || '流程操作';
+  if (name === 'memory_episode') return result.saved ? '保存事件摘要' : '没有新摘要';
+  if (name === 'memory_undo') return result.message || '撤销记忆';
   if (name === 'run') return result.timedOut ? '执行超时' : `命令退出码 ${result.code ?? '-'}`;
   if (name === 'copy_file') return `复制 ${result.bytes || 0} 字节（${result.from} → ${result.to}）`;
   if (name === 'list_devices') return `${result.devices?.length || 0} 台设备`;
@@ -298,6 +301,10 @@ export class ChatService {
     this.failed = false;
     /** 本次会话里已被「都允许」授权过的工具名 */
     this.sessionAllowed = new Set();
+    /** 本轮是否内部回合（流程步骤 / 目标续行）：不往对话流写错误气泡。 */
+    this.runInternal = false;
+    /** 给流程 / 自动化等待本轮结果的回调。 */
+    this._finishSend = /** @type {((outcome: any) => void) | null} */ (null);
   }
 
   /* ------------------------------- 线程 ------------------------------- */
@@ -774,11 +781,24 @@ export class ChatService {
     this.active = { runId, abort };
     this.failed = false;
     this.runAutoApprove = Boolean(input?.autoApprove);
+    this.runInternal = Boolean(input?.internal);
     this.emit({ type: 'run.start', runId });
 
+    const done = (outcome) => {
+      this.active = null;
+      this.runAutoApprove = false;
+      try { this._finishSend?.(outcome); } catch { /* ignore */ }
+    };
     void this.run(runId, promptText, abort.signal, { autoApprove: Boolean(input?.autoApprove) })
       .catch((err) => {
         const stopped = abort.signal.aborted;
+        if (this.runInternal) {
+          // 内部回合（流程步骤 / 目标续行）：安静失败，不往用户风控的对话流里写错误气泡。
+          const outcome = { ok: false, stopped, error: stopped ? null : err.message, aborted: stopped, summary: stopped ? '已停止' : err.message };
+          this.emit({ type: 'run.end', runId, ...outcome });
+          done(outcome);
+          return;
+        }
         this.failed = !stopped;
         const message = this.append({
           id: randomId('msg', 12),
@@ -791,7 +811,9 @@ export class ChatService {
           runMs: this.runStartedAt ? Date.now() - this.runStartedAt : null,
         });
         this.emit({ type: 'message', message });
-        this.emit({ type: 'run.end', runId, ok: false, stopped, error: stopped ? null : err.message });
+        const outcome = { ok: false, stopped, error: stopped ? null : err.message, aborted: stopped, summary: stopped ? '已停止' : err.message };
+        this.emit({ type: 'run.end', runId, ...outcome });
+        done(outcome);
       })
       .finally(() => {
         if (this.active?.runId === runId) this.active = null;
@@ -1324,8 +1346,12 @@ export class ChatService {
           finalizeLast(reply.usage, reply.model || model);
           this.lastRunToolCalls = calls;
           this.emit({ type: 'run.end', runId, ok: true, steps, tools: calls, usage });
+          this._finishSend?.({ ok: true, steps, tools: calls, usage });
           void this.memory
             .extract({ userText: text, assistantText: String(reply.text || '').trim(), runId })
+            .catch(() => {});
+          void this.memory
+            .episode?.({ userText: text, assistantText: String(reply.text || '').trim(), runId, sessionId: this.sessionId })
             .catch(() => {});
           return;
         }
@@ -1336,6 +1362,7 @@ export class ChatService {
       if (signal.aborted) {
         this.lastRunToolCalls = calls;
         this.emit({ type: 'run.end', runId, ok: false, stopped: true, steps, tools: calls, usage });
+        this._finishSend?.({ ok: false, stopped: true, aborted: true, summary: '已停止' });
         return;
       }
       const rest = streamPending.trim();
@@ -1350,9 +1377,14 @@ export class ChatService {
         finalizeLast(reply.usage, reply.model || model);
       }
       this.lastRunToolCalls = calls;
-      this.emit({ type: 'run.end', runId, ok: true, steps, tools: calls, usage });
+      const finalSummary = finalText.trim().slice(0, 300);
+      this.emit({ type: 'run.end', runId, ok: true, steps, tools: calls, usage, summary: finalSummary });
+      this._finishSend?.({ ok: true, summary: finalSummary, steps, tools: calls, usage });
       void this.memory
         .extract({ userText: text, assistantText: finalText, runId })
+        .catch(() => {});
+      void this.memory
+        .episode?.({ userText: text, assistantText: finalText, runId, sessionId: this.sessionId })
         .catch(() => {});
       return;
     }

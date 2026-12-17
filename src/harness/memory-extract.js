@@ -7,6 +7,7 @@
  */
 import { resolveDefaultModel } from './models.js';
 import { FACT_PREFIX, clamp01, factKey, normalizeFact, normalizeText } from '../memory/facts.js';
+import { localDay } from '../memory/service.js';
 
 const SYSTEM = `你是记忆整理器。从一轮对话中提取关于用户的、长期有效的信息。
 只输出一个 JSON 对象，格式：
@@ -136,6 +137,7 @@ export class MemoryExtractor {
         .filter(Boolean),
     );
     const now = new Date().toISOString();
+    const day = localDay(new Date());
     const saved = [];
     for (const fact of facts) {
       const key = factKey(fact.slot, fact.text);
@@ -153,6 +155,8 @@ export class MemoryExtractor {
           validFrom: now,
           validTo: null,
           source: runId || 'chat',
+          sourceMessageId: runId || '',
+          rememberedOn: day,
           pinned: false,
           keywords: fact.keywords || [],
         },
@@ -183,5 +187,60 @@ export class MemoryExtractor {
     }
     if (saved.length || profileSaved) this.core.kick();
     return saved;
+  }
+
+  /**
+   * 事件摘要（L3）：把一轮对话压成「发生了什么 / 关键决定 / 未完成事项」。
+   * 只保存短摘要，不保存原文；失败静默跳过，不影响回复。
+   */
+  async episode({ userText, assistantText, runId, sessionId = 'main' }) {
+    if (process.env.N0TS_MEMORY === '0') return null;
+    if (!userText || !assistantText) return null;
+    const memory = this.core.memory || this.core.state.memory;
+    if (!memory?.write) return null;
+    const { provider, conf, model } = await resolveDefaultModel(this.core);
+    const reply = await this.chatFn({
+      provider,
+      apiKey: conf.apiKey,
+      baseURL: conf.baseURL,
+      model,
+      messages: [
+        {
+          role: 'user',
+          content: [
+            `用户说：${String(userText).slice(0, 3000)}`,
+            '',
+            `助手回答：${String(assistantText).slice(0, 3000)}`,
+            '',
+            '输出一个 JSON：{"summary":"一句话总结这次对话发生了什么（不超过 80 字）","decisions":["关键决定（0-3 条）"],"open":["未完成事项（0-3 条）"],"topics":["2-4 个主题词"]}',
+          ].join('\n'),
+        },
+      ],
+      system: '你是对话摘要器。只输出一个 JSON 对象，不要输出其它文字。内容只记录用户和助手实际说过的事。',
+      maxTokens: 300,
+      temperature: 0,
+    });
+    const data = parseJson(reply.text);
+    const summary = String(data?.summary || '').trim().slice(0, 160);
+    if (!summary) return null;
+    const clean = (value, max) => (Array.isArray(value) ? value.map((item) => String(item || '').trim()).filter(Boolean).slice(0, 3).map((item) => item.slice(0, 100)) : []).slice(0, max);
+    const day = localDay(new Date());
+    const at = new Date();
+    const key = `memory/episode/${day}/${at.getTime().toString(36)}_${String(runId || 'run').slice(0, 12)}`;
+    const value = {
+      id: key.slice('memory/episode/'.length),
+      day,
+      at: at.toISOString(),
+      sessionId: String(sessionId || 'main').slice(0, 40),
+      runId: String(runId || '').slice(0, 60),
+      sourceMessageId: String(runId || '').slice(0, 60),
+      text: summary,
+      decisions: clean(data?.decisions, 3),
+      open: clean(data?.open, 3),
+      keywords: clean(data?.topics, 4),
+    };
+    memory.write({ key, value, tags: ['episode'] });
+    this.core.kick?.();
+    return value;
   }
 }

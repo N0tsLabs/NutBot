@@ -23,9 +23,37 @@ import { open as openEnvelope, seal as sealEnvelope, sharedKey } from '../core/e
 import { randomToken } from '../core/ids.js';
 import { currentEpoch, keyForEpoch } from '../core/config.js';
 import { peerRequest } from './pairing.js';
+import { generateDeviceKeys } from '../core/e2e.js';
 
 export const REKEY_PATH = '/peer/rekey';
 export const MAX_RETIRED_KEYS = 10;
+export const DEVICE_KEY_ROTATE_PATH = '/peer/rotate-device-key';
+
+/**
+ * 设备密钥轮换（设备独立轮换自己的那一对 X25519 密钥，不重新配对）：
+ *   1. 本机生成新设备密钥对；旧私钥进 `retiredDeviceKeys`（只保留最近 3 把，用于解历史密封包）；
+ *   2. 新公钥写进共享名册 `device/<id>.publicKey`（随 op log 同步 —— 这是对名册的预期更新）；
+ *   3. 向名册里在线的设备推送 `/peer/rotate-device-key`：对方检查发送方签名、更新名册缓存。
+ * 私钥永远不出本机；即使旧私钥泄漏，泄漏者也只能解旧 epoch 的密封包，不能冒充新身份。
+ */
+/**
+ * @param {{ settings?: any, state?: any, devices?: any[], endpoints?: Record<string,string>, fetchImpl?: any }} [options]
+ */
+export function rotateDeviceKey(options = {}) {
+  /** @type {any} */
+  const opts = options;
+  const { settings, state, devices = [], endpoints = {}, fetchImpl } = opts;
+  const next = generateDeviceKeys();
+  const previous = settings.deviceKey ? { ...settings.deviceKey } : null;
+  const self = settings.device.id;
+  settings.deviceKey = next;
+  settings.deviceKeyEpoch = (Number(settings.deviceKeyEpoch) || 1) + 1;
+  settings.deviceKeyRotatedAt = new Date().toISOString();
+  const retired = Array.isArray(settings.retiredDeviceKeys) ? settings.retiredDeviceKeys.slice() : [];
+  if (previous?.privateKey) retired.push({ publicKey: previous.publicKey, privateKey: previous.privateKey, at: new Date().toISOString() });
+  settings.retiredDeviceKeys = retired.slice(-3);
+  return { next, previous, self };
+}
 
 /** 是否是「需要换钥」类错误，调用方据此触发一次恢复。 */
 export function isRekeyError(err) {

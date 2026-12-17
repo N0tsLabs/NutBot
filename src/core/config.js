@@ -15,6 +15,7 @@
  *   logs/                   日志
  */
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { createCipheriv, createDecipheriv, randomBytes, scryptSync } from 'node:crypto';
 import { homedir, hostname, networkInterfaces, platform } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { N0tsError } from './errors.js';
@@ -83,8 +84,11 @@ export function readJson(file, fallback = null) {
   const raw = readFileSync(file, 'utf8').replace(/^\uFEFF/, '');
   if (!raw.trim()) return fallback;
   try {
-    return JSON.parse(raw);
+    const parsed = JSON.parse(raw);
+    return unwrapVault(parsed, file);
   } catch (err) {
+    // 解密/口令错误本身已经是带 code 的 N0tsError：原样抛出，别包成「配置文件损坏」。
+    if (err?.code === 'vault_passphrase_missing' || err?.code === 'vault_decrypt_failed') throw err;
     throw new N0tsError(`配置文件损坏：${file}（${err.message}）`, {
       code: 'config_invalid',
       status: 500,
@@ -96,11 +100,67 @@ export function readJson(file, fallback = null) {
 export function writeJsonAtomic(file, value) {
   mkdirSync(dirname(file), { recursive: true });
   const tmp = `${file}.tmp-${process.pid}`;
-  writeFileSync(tmp, `${JSON.stringify(value, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 });
+  writeFileSync(tmp, `${JSON.stringify(wrapVault(value, file), null, 2)}\n`, { encoding: 'utf8', mode: 0o600 });
   renameSync(tmp, file);
   // 修复旧版本留下的 0644 文件；Windows 上 chmod 基本是空操作。
   try { chmodSync(file, 0o600); } catch { /* ignore */ }
   return file;
+}
+
+/* ------------------------------- 落盘封装 ------------------------------- */
+
+/**
+ * harness.json 落盘加密（可选）：
+ *   - 设置环境变量 `N0TS_VAULT_PASSPHRASE`（或 harness.json 里已有 `vault.enabled`）后，
+ *     写入的 harness.json 变成 { format: 'n0ts-vault-v1', vault: { kdf, salt, ...encrypted } }；
+ *   - 读取时用同一个口令解开；没有口令时给出清晰错误（不会静默丢弃身份）。
+ * 不设置口令时保持原来的明文 JSON，完全兼容旧数据和所有现有测试。
+ */
+function vaultInfo(file) {
+  return Boolean(String(process.env.N0TS_VAULT_PASSPHRASE || '')) && /harness\.json$/.test(String(file || ''));
+}
+
+export function wrapVault(value, file) {
+  // 只在写入 harness.json 且明确设置了口令时加密；其它配置文件（如 links.json）保持明文。
+  if (!file || !/harness\.json$/.test(String(file))) return value;
+  const passphrase = String(process.env.N0TS_VAULT_PASSPHRASE || '');
+  if (!passphrase || process.env.N0TS_VAULT_WRITE === '0') return value;
+  const salt = randomBytes(16).toString('base64');
+  const key = scryptSync(passphrase, Buffer.from(salt, 'base64'), 32, { N: 16384, r: 8, p: 1 });
+  const iv = randomBytes(12);
+  const cipher = createCipheriv('aes-256-gcm', key, iv);
+  const data = Buffer.concat([cipher.update(JSON.stringify(value), 'utf8'), cipher.final()]);
+  return {
+    format: 'n0ts-vault-v1',
+    vault: {
+      kdf: 'scrypt',
+      salt,
+      iv: iv.toString('base64'),
+      tag: cipher.getAuthTag().toString('base64'),
+      data: data.toString('base64'),
+    },
+  };
+}
+
+export function unwrapVault(parsed, file) {
+  if (!parsed || parsed.format !== 'n0ts-vault-v1') return parsed;
+  const passphrase = String(process.env.N0TS_VAULT_PASSPHRASE || '');
+  if (!passphrase) {
+    throw new N0tsError(`身份文件已加密（${file}），需要设置 N0TS_VAULT_PASSPHRASE 才能读取`, {
+      code: 'vault_passphrase_missing',
+      status: 500,
+    });
+  }
+  try {
+    const vault = parsed.vault || {};
+    const key = scryptSync(passphrase, Buffer.from(vault.salt || '', 'base64'), 32, { N: 16384, r: 8, p: 1 });
+    const decipher = createDecipheriv('aes-256-gcm', key, Buffer.from(vault.iv || '', 'base64'));
+    decipher.setAuthTag(Buffer.from(vault.tag || '', 'base64'));
+    const text = Buffer.concat([decipher.update(Buffer.from(vault.data || '', 'base64')), decipher.final()]).toString('utf8');
+    return JSON.parse(text);
+  } catch (err) {
+    throw new N0tsError(`身份文件解密失败（口令错误或文件被改动）：${file}`, { code: 'vault_decrypt_failed', status: 500, cause: err });
+  }
 }
 
 export function platformInfo() {
@@ -199,7 +259,7 @@ export function normalizeSettings(settings) {
     version: HARNESS_FILE_VERSION,
     keyEpoch: Number(settings.keyEpoch) >= 1 ? Number(settings.keyEpoch) : 1,
     retiredKeys: Array.isArray(settings.retiredKeys) ? settings.retiredKeys.filter((item) => item?.key) : [],
-    network: { port: DEFAULT_PORT, host: '0.0.0.0', advertiseHost: '', allowOpenJoin: false, ...(settings.network || {}) },
+    network: { port: DEFAULT_PORT, host: '0.0.0.0', advertiseHost: '', allowOpenJoin: false, trustedProxies: [], ...(settings.network || {}) },
     device: { ...settings.device, name: sanitizeDeviceName(settings.device?.name) },
   };
   return merged;

@@ -9,6 +9,7 @@ import { N0tsError } from '../core/errors.js';
 import { VERSION } from '../core/config.js';
 import { sendJson } from './http.js';
 import { completeJoin, completeLanJoin, JoinChallenges } from './join.js';
+import { clientIpFrom, setTrustedProxies, trustedProxiesFrom, trustedProxyListNow } from './request-ip.js';
 
 export class JoinService {
   constructor(options) {
@@ -18,6 +19,8 @@ export class JoinService {
     this.challenges = new JoinChallenges();
     this.joinLimiter = new RateLimiter({ max: 30, windowMs: 60_000, lockMs: 600_000 });
     this.joinFailLimiter = new RateLimiter({ max: 8, windowMs: 60_000, lockMs: 600_000 });
+    this.trustedProxies = trustedProxiesFrom(options.settings);
+    setTrustedProxies(this.trustedProxies);
   }
 
   info() {
@@ -111,7 +114,7 @@ export class JoinService {
 }
 
 function requestIp(req) {
-  return String(req?.socket?.remoteAddress || 'unknown').replace(/^::ffff:/, '');
+  return clientIpFrom(req, trustedProxyListNow());
 }
 
 /** 内网/链路本地/回环才算「同一局域网」。 */

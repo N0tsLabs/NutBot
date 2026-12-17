@@ -1,4 +1,4 @@
-import test from 'node:test';
+﻿import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -110,7 +110,7 @@ test('局域网 peer 没设密码时可以直接匹配，服务器仍然必须�
     port: 0,
     host: '127.0.0.1',
     logger: silent,
-    init: { name: '服务器', mode: 'server', password: 'server-pass' },
+    init: { name: '服务器', mode: 'server', password: 'server-pass-1234' },
   });
   const serverClient = await startHarness({ home: homes.serverClient, port: 0, host: '127.0.0.1', logger: silent });
   instances.push(server, serverClient);

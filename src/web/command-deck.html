@@ -1737,12 +1737,12 @@ html[data-layout="minimal"] .live-report h4{font-size:calc(var(--u)*1.16)}
 <div class="deck-login" id="deckLogin" hidden>
   <form class="deck-login-card" id="deckLoginForm" autocomplete="off">
     <h1>坚果 · 中控台</h1>
-    <p>这页要连本机内核。请填浏览器访问令牌（uiToken），不是设备加入密码。</p>
+    <p>输入密码，进入你的坚果。</p>
     <label>
-      <span>访问令牌 · uiToken</span>
-      <input id="deckTokenInput" type="password" placeholder="例如 mKf_xxxxxxxxxxxxxxxx" required />
+      <span>密码</span>
+      <input id="deckTokenInput" type="password" placeholder="输入密码" autocomplete="current-password" required />
     </label>
-    <p class="tip">令牌在软件数据目录的 <code>harness.json</code> 里（<code>uiToken</code> 字段）。主页面「在浏览器中打开」用的就是它；登进去后两页共用同一个令牌。</p>
+    <p class="tip">忘记了？密码在软件数据目录的 <code>harness.json</code> 里（<code>uiToken</code> 一栏），主页面和中控台共用同一个密码。</p>
     <button type="submit">进入</button>
     <p class="error" id="deckLoginError"></p>
   </form>

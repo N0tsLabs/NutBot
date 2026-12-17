@@ -907,13 +907,160 @@ export function createAssistantTools({ core, sessionId = 'main', workspace = '' 
         })).filter((item) => item.content);
         core.state.set(`chat/todo/${sessionId}`, todos);
         const count = (status) => todos.filter((item) => item.status === status).length;
+        const percent = todos.length ? Math.round((count('completed') / todos.length) * 100) : 0;
+        core.events?.emit('chat.event', {
+          type: 'todo.updated',
+          sessionId,
+          todos,
+          percent,
+          at: Date.now(),
+        });
         return {
           ok: true,
           todos,
+          percent,
           summary: `${count('completed')}/${todos.length} 完成`
             + (count('in_progress') ? `，${count('in_progress')} 进行中` : '')
             + (count('pending') ? `，${count('pending')} 待做` : ''),
         };
+      },
+    },
+
+    /**
+     * 流程：把「以后还要做的事」存成可复用的步骤，并显示每一步进度。
+     */
+    manage_flow: {
+      description:
+        '管理流程（可复用的多步任务模板）：'
+        + 'list 列出已有流程；get 读取流程细节；save 新建或修改流程（传 steps 数组）；'
+        + 'start 启动流程并立刻返回 runId（后台按步骤推进，进度会显示在对话里和「正在干活」）；'
+        + 'status 查看运行进度（每步状态、完成百分比、当前步骤）；retry 失败后重跑某一步；cancel 取消。'
+        + '用户说「以后都要做的这事，做成流程」「上次那个流程再跑一遍」或「那个流程到哪了」时用。'
+        + '步骤 kind：agent（在当前会话开一轮模型，默认）、task（新建任务会话）、manual（等用户按完成）。',
+      approval: (args = {}) => !['list', 'get', 'status'].includes(String(args.action || '').toLowerCase()),
+      parameters: {
+        type: 'object',
+        properties: {
+          action: { type: 'string', enum: ['list', 'get', 'save', 'start', 'status', 'retry', 'cancel'] },
+          id: { type: 'string', description: '流程 id 或名称（get / save / start 可用）' },
+          runId: { type: 'string', description: '流程实例 id（status / retry / cancel 需要）' },
+          stepId: { type: 'string', description: 'retry 时指定步骤 id（不传重跑失败步骤或当前步骤）' },
+          name: { type: 'string', description: '流程名' },
+          description: { type: 'string', description: '这个流程做什么、什么时候用' },
+          steps: {
+            type: 'array',
+            description: '步骤列表，按顺序执行',
+            items: {
+              type: 'object',
+              properties: {
+                id: { type: 'string', description: '步骤 id，英文点/横线，留空自动生成' },
+                title: { type: 'string', description: '步骤名' },
+                kind: { type: 'string', enum: ['agent', 'task', 'manual'], description: '执行方式，默认 agent' },
+                instructions: { type: 'string', description: '这一步具体要做什么' },
+                employee: { type: 'string', description: 'task 步骤交给哪个员工（可选）' },
+                device: { type: 'string', description: 'task 步骤在哪台设备执行（可选）' },
+              },
+              required: ['title'],
+            },
+          },
+          params: {
+            type: 'array',
+            description: '流程参数定义（可选），例如 [{"name":"company","description":"公司名"}]',
+            items: {
+              type: 'object',
+              properties: {
+                name: { type: 'string' },
+                description: { type: 'string' },
+                required: { type: 'boolean' },
+              },
+              required: ['name'],
+            },
+          },
+          values: { type: 'object', description: 'start 时传给流程的参数值' },
+        },
+        required: ['action'],
+        additionalProperties: false,
+      },
+      async run(args = {}) {
+        const flows = core.flows;
+        if (!flows) throw new N0tsError('流程服务还没准备好', { code: 'flows_missing', status: 500 });
+        const action = String(args.action || '');
+        if (action === 'list') {
+          return {
+            flows: flows.listFlows().map((flow) => ({
+              id: flow.id,
+              name: flow.name,
+              description: flow.description,
+              steps: flow.steps.map((step) => ({ id: step.id, title: step.title, kind: step.kind })),
+              params: flow.params,
+            })),
+          };
+        }
+        if (action === 'get') {
+          const flow = flows.resolveFlow(args.id || args.name);
+          if (!flow) throw new N0tsError(`流程不存在：${args.id || ''}`, { code: 'flow_missing', status: 404 });
+          return { flow };
+        }
+        if (action === 'save') {
+          const existing = args.id ? flows.resolveFlow(args.id) : null;
+          const flow = flows.saveFlow({
+            id: existing?.id || args.id || '',
+            name: args.name || existing?.name || '',
+            description: args.description ?? existing?.description ?? '',
+            steps: args.steps || existing?.steps || [],
+            params: args.params || existing?.params || [],
+          }, `chat:${core.deviceId}`);
+          return { ok: true, flow: { id: flow.id, name: flow.name, steps: flow.steps.map((step) => ({ id: step.id, title: step.title, kind: step.kind })) }, message: `流程「${flow.name}」已保存（${flow.steps.length} 步）` };
+        }
+        if (action === 'start') {
+          const flow = flows.resolveFlow(args.id || args.name);
+          if (!flow) throw new N0tsError(`流程不存在：${args.id || args.name || ''}`, { code: 'flow_missing', status: 404 });
+          const run = await flows.start({
+            flowId: flow.id,
+            params: args.values || {},
+            sessionId,
+            actor: `chat:${core.deviceId}`,
+            source: 'chat',
+          });
+          return {
+            ok: true,
+            runId: run.id,
+            flowId: run.flowId,
+            status: run.status,
+            percent: run.percent,
+            currentStep: run.steps[run.currentStepIndex]?.title || '',
+            message: `流程「${run.flowName}」已启动（${run.completed}/${run.total} 步，${run.percent}%），进度会显示在对话里`,
+          };
+        }
+        if (action === 'status') {
+          const run = args.runId ? flows.getRun(String(args.runId)) : flows.activeRuns().slice(-1)[0];
+          if (!run) throw new N0tsError('没有找到流程实例', { code: 'flow_run_missing', status: 404 });
+          return {
+            runId: run.id,
+            flow: run.flowName,
+            status: run.status,
+            percent: run.percent,
+            completed: `${run.completed}/${run.total}`,
+            currentStep: run.steps[run.currentStepIndex]?.title || '',
+            steps: run.steps.map((step) => ({
+              id: step.id,
+              title: step.title,
+              kind: step.kind,
+              status: step.status,
+              error: step.error || undefined,
+              taskId: step.taskId || undefined,
+            })),
+          };
+        }
+        if (action === 'retry') {
+          const run = await flows.retryStep(String(args.runId || ''), String(args.stepId || ''), `chat:${core.deviceId}`);
+          return { ok: true, runId: run.id, status: run.status, percent: run.percent };
+        }
+        if (action === 'cancel') {
+          const run = flows.cancelRun(String(args.runId || ''), `chat:${core.deviceId}`);
+          return { ok: true, runId: run.id, status: run.status };
+        }
+        throw new N0tsError('manage_flow 需要 action=list|get|save|start|status|retry|cancel', { code: 'tool_bad_args', status: 400 });
       },
     },
 
@@ -960,9 +1107,10 @@ export function createAssistantTools({ core, sessionId = 'main', workspace = '' 
           id: { type: 'string', description: 'update/remove/run 需要' },
           name: { type: 'string' },
           cron: { type: 'string', description: '例如 0 9 * * *（每天 9 点）' },
-          executor: { type: 'string', enum: ['shell', 'agent', 'proactive'] },
+          executor: { type: 'string', enum: ['shell', 'agent', 'proactive', 'flow'], description: 'flow 表示到点启动一个流程（需要 flowId）' },
           command: { type: 'string', description: 'shell 执行器的命令' },
           prompt: { type: 'string', description: 'agent 执行器的提示词' },
+          flowId: { type: 'string', description: 'executor=flow 时启动的流程 id' },
           deviceName: { type: 'string', description: '在哪台设备上跑；默认本机' },
           enabled: { type: 'boolean' },
         },
@@ -989,6 +1137,10 @@ export function createAssistantTools({ core, sessionId = 'main', workspace = '' 
         }
         if (action === 'create') {
           const device = resolveDeviceByName(core, args.deviceName);
+          if (args.executor === 'flow') {
+            const flow = core.flows?.resolveFlow(args.flowId);
+            if (!flow) throw new N0tsError(`流程不存在：${args.flowId || ''}`, { code: 'flow_missing', status: 404 });
+          }
           const schedule = core.scheduler.create(
             {
               name: args.name,
@@ -996,6 +1148,7 @@ export function createAssistantTools({ core, sessionId = 'main', workspace = '' 
               executor: args.executor,
               command: args.command,
               prompt: args.prompt,
+              flowId: args.flowId,
               deviceId: device.id,
               enabled: args.enabled !== false,
             },
@@ -1011,6 +1164,7 @@ export function createAssistantTools({ core, sessionId = 'main', workspace = '' 
             ...(args.executor !== undefined ? { executor: args.executor } : {}),
             ...(args.command !== undefined ? { command: args.command } : {}),
             ...(args.prompt !== undefined ? { prompt: args.prompt } : {}),
+            ...(args.flowId !== undefined ? { flowId: args.flowId } : {}),
             ...(args.deviceName !== undefined ? { deviceId: resolveDeviceByName(core, args.deviceName).id } : {}),
             ...(args.enabled !== undefined ? { enabled: args.enabled } : {}),
           }, `chat:${core.deviceId}`);
@@ -1023,8 +1177,9 @@ export function createAssistantTools({ core, sessionId = 'main', workspace = '' 
           return { ok: true, removed: true };
         }
         if (action === 'run') {
-          const task = core.scheduler.runNow(String(args.id || ''), `chat:${core.deviceId}`);
-          return { ok: true, taskId: task.id, status: task.status };
+          const result = core.scheduler.runNow(String(args.id || ''), `chat:${core.deviceId}`);
+          if (result?.flow) return { ok: true, flowId: result.flowId, kind: 'flow' };
+          return { ok: true, taskId: result?.id, status: result?.status };
         }
         throw new N0tsError('manage_schedule 需要 action=list|create|update|remove|run', { code: 'tool_bad_args', status: 400 });
       },

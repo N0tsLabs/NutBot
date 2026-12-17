@@ -9,10 +9,12 @@
  * 不会假装能干做不到的事：能力矩阵在 `status().capabilities` 里如实返回，
  * 缺什么就把原因放在 `status().reason`。
  *
- * 声纹没有做：System.Speech 不提供说话人验证，需要额外的声纹模型。
+ * 声纹：真声学声纹需要额外模型；这里提供「文字声纹（最小版本）」——对识别文本做字符
+ * trigram 相似度，作为减少误唤醒的辅助信号（不是安全边界，见 voice/voiceprint.js）。
  */
 import { N0tsError } from '../core/errors.js';
 import { createEngine } from './voice/engines.js';
+import { voiceprintCheck } from './voice/voiceprint.js';
 
 /**
  * 语音模型在真人/噪声下常见的近音误识别。
@@ -188,6 +190,11 @@ export class VoiceService {
       consoleActive: this.consoleActive,
       inputDevice: this.inputDevice,
       inputDeviceSetting: config.inputDevice || '',
+      voiceprintEnabled: config.voiceprintEnabled === true,
+      voiceprintEnrolled: Boolean(config.voiceprintPrint),
+      voiceprintSamples: Number(config.voiceprintSamples) || 0,
+      voiceprintThreshold: Number(config.voiceprintThreshold) || 0.6,
+      voiceprintNote: '文字声纹（非声学），只用于减少误唤醒，不是安全边界',
       level: this.level,
       spectrum: this.spectrum,
       partial: this.partial,
@@ -505,6 +512,17 @@ export class VoiceService {
     // 回声保护要在 directChat 之前：否则 AI 会把扬声器里自己的回复再发一遍。
     if (this.isEcho(spoken)) return;
     if (!isUsableSpeech(spoken, this.pttActive)) return;
+    // 文字声纹：开启且已录入时，相似度太低就当作「不是本人 / 误触发」忽略。
+    if (config.voiceprintEnabled === true && config.voiceprintPrint) {
+      const check = voiceprintCheck(spoken, config);
+      if (check.checked && !check.passed) {
+        try {
+          this.core?.events?.emit?.('chat.event', { type: 'voice.voiceprint', similarity: check.similarity, threshold: check.threshold, text: spoken });
+        } catch { /* ignore */ }
+        this.lastError = '';
+        return;
+      }
+    }
     const now = Date.now();
     if (config.directChat === true) {
       // 中控台是主动对话界面：听到什么就发什么，不再要求唤醒词。

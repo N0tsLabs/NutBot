@@ -98,6 +98,16 @@ pm2 restart n0ts
 - Caddy：`deploy/Caddyfile`（自动证书）
 - Nginx：`deploy/nginx.conf`（注意 `proxy_buffering off` 和长连接超时）
 
+> **套反代后要配可信代理**：默认只会用 socket 地址限流（防伪造）。放在 Caddy/Nginx 后面时，
+> 所有客户端看起来都是 `127.0.0.1`，登录/加入限流就变成了共用一个桶。此时设置：
+>
+> ```bash
+> N0TS_TRUSTED_PROXIES=127.0.0.1,::1   # 或 harness.json 的 network.trustedProxies
+> ```
+>
+> 只有来源在这个列表里的请求才会读 `X-Forwarded-For`，取最右侧的非代理地址作为真实客户端 IP。
+> 列表要只填你自己的反代，不要填 `0.0.0.0/0`（否则任何人都能伪造 IP 绕过限流）。
+
 ---
 
 ## 4. systemd（可选）

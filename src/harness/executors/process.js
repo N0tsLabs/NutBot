@@ -15,9 +15,10 @@ export function isWindows() {
 /** 终止整棵进程树。 */
 export function killTree(child, signal = 'SIGTERM') {
   if (!child || child.exitCode !== null || child.signalCode) return;
+  const pid = child.pid;
   if (isWindows()) {
     try {
-      spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
+      spawn('taskkill', ['/pid', String(pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
     } catch {
       try {
         child.kill();
@@ -27,14 +28,20 @@ export function killTree(child, signal = 'SIGTERM') {
     }
     return;
   }
+  // POSIX：先杀整个进程组（detached 启动时 pid 就是组长），再杀直接子进程兜底。
   try {
-    process.kill(-child.pid, signal);
+    process.kill(-pid, signal);
   } catch {
     try {
       child.kill(signal);
     } catch {
       /* ignore */
     }
+  }
+  try {
+    child.kill(signal);
+  } catch {
+    /* 已经退出 */
   }
 }
 

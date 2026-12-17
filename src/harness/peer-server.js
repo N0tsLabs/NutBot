@@ -12,15 +12,17 @@ import { VERSION, currentEpoch, keyForEpoch } from '../core/config.js';
 import { verifySignature } from './pairing.js';
 import { sendJson } from './http.js';
 import { checkPeerRpc } from './peer-rpc-policy.js';
+import { assertCan, rpcActionOf } from './device-roles.js';
 import { REKEY_PATH, applyPushedPackage } from './rekey.js';
 
 export class PeerServer {
   /**
-   * @param {{ settings: any, state: any, memory: any, tasks: any, blobs?: any, nonces: any, logger?: any, linkServer?: any, localFetch?: Function, audit?: any, onRekeyApplied?: (applied: any) => void }} options
+   * @param {{ settings: any, state: any, core?: any, memory: any, tasks: any, blobs?: any, nonces: any, logger?: any, linkServer?: any, localFetch?: Function, audit?: any, onRekeyApplied?: (applied: any) => void }} options
    */
   constructor(options) {
     this.settings = options.settings;
     this.state = options.state;
+    this.core = options.core || null;
     this.memory = options.memory;
     this.tasks = options.tasks;
     this.blobs = options.blobs;
@@ -186,6 +188,26 @@ export class PeerServer {
       return true;
     }
 
+    if (path === '/peer/rotate-device-key' && req.method === 'POST') {
+      // 设备轮换自己的 X25519 公钥：只有当对方的新公钥确实和记录里的旧公钥不同时才更新名册。
+      const body = parseJson(rawBody);
+      const device = this.state.device(deviceId);
+      const publicKey = String(body?.publicKey || '');
+      if (!device) throw notFound('设备不在名册里');
+      if (!/^[A-Za-z0-9+/=]{40,200}$/.test(publicKey)) throw badRequest('公钥格式非法');
+      if (device.publicKey !== publicKey) {
+        this.state.upsertDevice({ ...device, publicKey, keyRotatedAt: new Date().toISOString() });
+        this.audit?.append?.({
+          actor: `peer:${deviceId}`,
+          action: 'peer.device_key_rotated',
+          target: deviceId,
+          detail: { previousPublicKey: device.publicKey || '', publicKey },
+        });
+      }
+      sendJson(res, 200, { ok: true, publicKey });
+      return true;
+    }
+
     if (path === '/peer/cluster' && req.method === 'GET') {
       if (this.linkServer) {
         sendJson(res, 200, this.linkServer.cluster());
@@ -213,12 +235,14 @@ export class PeerServer {
         }
         if (!body.path) throw badRequest('缺少 path');
         this.assertRpcAllowed(method, body.path, deviceId);
+        this.assertRoleAllowed(method, body.path, deviceId);
         const result = await this.linkServer.rpc(body.target, method, body.path, body.body, { from: deviceId });
         sendJson(res, 200, result);
         return true;
       }
       if (!body?.path) throw badRequest('缺少 path');
       this.assertRpcAllowed(method, body.path, deviceId);
+      this.assertRoleAllowed(method, body.path, deviceId);
       if (!this.localFetch) throw notFound('当前设备不支持中继');
       // 让本机 API 的审计知道这是远端设备发起的，别记成 actor: local。
       const result = await this.localFetch(body.path, method, body.body, { actor: `peer:${deviceId}` });
@@ -238,6 +262,7 @@ export class PeerServer {
 
     if (path === '/peer/tasks' && req.method === 'POST') {
       const body = parseJson(rawBody);
+      this.assertRoleAllowed('POST', '/api/tasks', deviceId);
       const task = this.tasks.create({ ...body, deviceId: this.settings.device.id }, `peer:${deviceId}`);
       sendJson(res, 200, { ok: true, task: { ...task, deviceId: this.settings.device.id, deviceName: this.settings.device.name } });
       return true;
@@ -305,6 +330,24 @@ export class PeerServer {
       detail: { method, code: allowed.code, message: allowed.message },
     });
     throw forbidden(allowed.message, allowed.code);
+  }
+
+  /** 设备权限角色（full/member/read）：只读/普通成员不能跨设备遥控或改共享配置。 */
+  assertRoleAllowed(method, path, from) {
+    try {
+      assertCan(this.core || this.state, from, rpcActionOf(method, path), this.settings?.device?.id || '');
+    } catch (err) {
+      if (err?.code !== 'device_readonly' && err?.code !== 'device_forbidden') throw err;
+      this.logger?.warn?.('设备权限角色拒绝跨设备调用', { from, method, path: String(path).slice(0, 120), code: err.code });
+      this.audit?.append?.({
+        actor: `peer:${from}`,
+        action: 'peer.rpc.role_denied',
+        target: String(path).slice(0, 200),
+        ok: false,
+        detail: { method, code: err.code, message: err.message },
+      });
+      throw err;
+    }
   }
 
   refreshEndpoint(deviceId, req) {

@@ -107,8 +107,12 @@ LangBot 的 `HTTP 通用接入` 是「后端 → LangBot」方向。要把它当
 ## 2. Koishi 适配器（直连平台）
 
 ```bash
-npm i koishi @koishijs/plugin-adapter-qq @koishijs/plugin-adapter-feishu
+npm i koishi @koishijs/plugin-adapter-qq @koishijs/plugin-adapter-lark
 ```
+
+> 飞书适配器已改名：官方维护的包是 `@koishijs/plugin-adapter-lark`（`package.json` 里也是 `@larksuiteoapi/node-sdk`）。
+> 渠道里的 `platform: "feishu"` 是 `lark` 的别名，会加载同一个适配器；新装请用 `plugin-adapter-lark`，
+> 不要再装已经没有维护的 `plugin-adapter-feishu`。
 
 建渠道（凭据原样放进 `options`，字段名就是各适配器的配置项）：
 
@@ -128,7 +132,7 @@ curl -X PUT http://127.0.0.1:17890/api/channels \
 |---|---|---|
 | `qq` | `@koishijs/plugin-adapter-qq` | `id`、`secret`、`token` |
 | `onebot` | `@koishijs/plugin-adapter-onebot` | `selfId`、`token`、`endpoint`（连 NapCat/Lagrange） |
-| `feishu` | `@koishijs/plugin-adapter-feishu` | `appId`、`appSecret`（事件订阅地址指向这台机器） |
+| `feishu` / `lark` | `@koishijs/plugin-adapter-lark` | `appId`、`appSecret`（事件订阅地址指向这台机器，或 `protocol: "ws"` 长连接） |
 | `wecom` | `@koishijs/plugin-adapter-wecom` | `corpId`、`corpSecret`、`agentId`、`token`、`aesKey` |
 | `telegram` | `@koishijs/plugin-adapter-telegram` | `token` |
 

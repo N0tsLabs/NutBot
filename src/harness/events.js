@@ -179,6 +179,19 @@ export class EventAutomation {
   }
 
   async apply(rule, event, context) {
+    if (rule.action === 'flow') {
+      const flow = this.core.flows?.resolveFlow(rule.flowId);
+      if (!flow) throw new Error(`流程不存在：${rule.flowId || ''}`);
+      const run = await this.core.flows.start({
+        flowId: flow.id,
+        params: rule.flowParams || {},
+        actor: `event:${event}`,
+        source: 'event',
+        sessionId: 'main',
+      });
+      this.core.events.emit('flow.event', { type: 'run.created', runId: run.id, run });
+      return;
+    }
     if (rule.action === 'task' || rule.action === 'skill') {
       const prompt = String(rule.prompt || '').trim()
         || `${context.label}：${this.describe(context)}。请根据当前情况处理，必要时通知我。`;

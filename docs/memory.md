@@ -86,7 +86,7 @@
 | `subject + predicate` 自动归一 | ⚠️ 由模型在抽取时给 slot；缺省时用文本指纹 `memo.<hash>` 兜底 |
 | 文本去重 | ✅ 归一化后整句比对，重复跳过 |
 | `validTo` 归档 | ✅ 整理任务写入，可回看 |
-| `sourceMessageId` | ✅ 存了 `source`（runId），UI 尚未做「点回原话」 |
+| `sourceMessageId` | ✅ 存了 `source`（runId）+ `sourceMessageId`；记忆页/「今天记住了什么」里有「原话」按钮，跳回对应对话并高亮 |
 | `pin` | ⚠️ 字段与逻辑已就位（不衰减、加分），还没有「记住」的入口 |
 | embedding 去重 | ❌ 未做（见下方知识库评估） |
 
@@ -125,11 +125,14 @@ L0 身份 + L1 人格                       （固定，约 300–800 字）
 3. pin 的事实永不归档；归档不是删除，op log 里旧值仍在，可以回看；
 4. 生成一份 `memory/tidy/last` 报告（归档了几条、为什么），记忆页可手动触发。
 
-**待做（需要模型）**
+**已实现（需要模型）**（2026）
 
-- 把当天消息压成一条 `episode` 摘要（摘要 + 关键决定 + 未完成事项）；
-- 重复出现 ≥N 次的事实提升为 `fact`；
-- 生成「今天记住了什么」，用户可一键撤销。
+- ✅ 每轮对话结束异步生成一条 `episode` 摘要（`memory/episode/<day>/<time>_<runId>`：`text` + `decisions` + `open` + `keywords`），
+  `memory.recall` 会把近 30 天相关摘要带进上下文（L3）；记忆页「关于你」展示最近事件摘要；
+- ✅ 「今天记住了什么」：`GET /api/memory/today` 按 `rememberedOn`（本地日期）列出当天新记住的事实；
+  记忆页一键「撤销今天记住的」（`POST /api/memory/undo`，打 `validTo` 归档 + 写一条撤销记录，可恢复）
+  和「恢复撤销」（`POST /api/memory/restore`）；
+- ⏳ 重复出现 ≥N 次的事实提升为 `fact`（仍未做）。
 
 参考 OpenClaw 的 dreaming：**整理必须是可审阅的**，不能悄悄改写记忆。
 

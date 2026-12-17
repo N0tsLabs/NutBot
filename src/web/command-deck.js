@@ -162,7 +162,7 @@
     hideBoot(0);
     showDeckLogin('');
     setTimeout(function () {
-      toast('这页要连本机内核，请先填访问令牌');
+      toast('请先输入密码');
     }, 300);
   }
 
@@ -174,12 +174,12 @@
       var err = $('#deckLoginError');
       var value = String(input?.value || '').trim();
       if (!value) return;
-      if (err) err.textContent = '正在核对令牌…';
+      if (err) err.textContent = '正在核对密码…';
       api('/api/login', { method: 'POST', body: { token: value } }).then(function () {
         try { localStorage.setItem('n0ts.token', value); } catch { /* ignore */ }
         location.reload();
       }).catch(function (e) {
-        if (err) err.textContent = e?.message || '令牌无效';
+        if (err) err.textContent = e?.message || '密码不正确';
       });
     });
   }
@@ -3192,7 +3192,7 @@
       void loadIdentity();
     } else {
       setText('#footerLink', '● 未连接');
-      setText('#footerStatus', '需要访问令牌');
+      setText('#footerStatus', '需要密码');
     }
     void refreshConsoleUI();
     void loadBrowser();

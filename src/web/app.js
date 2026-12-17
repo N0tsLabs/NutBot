@@ -61,6 +61,7 @@ const ROUTES = [
   ['approvals', '审批'],
   ['console', '办公室'],
   ['automation', '自动化'],
+  ['flows', '流程'],
   ['memory', '记忆'],
   ['connect', '连接'],
   ['settings', '设置'],
@@ -74,6 +75,7 @@ const PAGE_META = {
   connect: ['连接', '设备与渠道：把手机、电脑和 IM 接进来'],
   memory: ['记忆', '它记住的关于你的事，所有设备同步'],
   automation: ['自动化', '定时任务、技能与 MCP 配置'],
+  flows: ['流程', '可复用的多步任务模板：看每一步执行到哪了、完成百分比'],
   settings: ['设置', '助理、安全、备份与关于'],
   devices: ['设备', '当前接入的设备与在线状态'],
   channels: ['渠道', '把助手接进 QQ、飞书、企业微信、Telegram'],
@@ -162,6 +164,10 @@ const TOOL_LABELS = {
   finish_task: '结束任务',
   update_goal: '更新目标',
   present_plan: '给出计划',
+  manage_flow: '管理流程',
+  todo_write: '更新计划',
+  memory_episode: '保存事件摘要',
+  memory_undo: '撤销记忆',
 };
 
 const TOOL_ICONS = {
@@ -195,6 +201,10 @@ const TOOL_ICONS = {
   finish_task: '✅',
   update_goal: '🎯',
   present_plan: '📋',
+  manage_flow: '🧭',
+  todo_write: '📝',
+  memory_episode: '📔',
+  memory_undo: '↩️',
 };
 
 /** 当前正在做什么：只显示一句，不堆工具卡。 */
@@ -221,6 +231,8 @@ const TOOL_ACTIVITY = {
   phone_current: '正在看手机前台',
   send_photo: '正在发送图片',
   screenshot_computer: '正在截电脑屏幕',
+  manage_flow: '正在管理流程',
+  todo_write: '正在更新计划',
 };
 
 function toolActivity(name) {
@@ -352,11 +364,14 @@ const state = {
   bootstrap: null,
   server: null,
   devices: [],
+  deviceRoles: { roles: [], options: [] },
   tasks: [],
   skills: [],
   tasksLoading: false,
   memoryQuery: '',
   memoryTab: 'you',
+  memoryToday: { day: '', items: [], episodes: [] },
+  memoryTimer: null,
   modelQuery: '',
   modelTab: 'providers',
   team: { employees: [], presets: [], loaded: false },
@@ -402,6 +417,7 @@ const state = {
     quickModels: null,
     hasMore: false,
     outboxCount: 0,
+    todos: [],
   },
   voice: {
     ptt: false,
@@ -428,6 +444,14 @@ const state = {
   roundtable: null,
   roundtableDraft: null,
   roundtableQuery: '',
+  flows: {
+    defs: [],
+    runs: [],
+    loading: false,
+    updatedAt: '',
+    openRunId: '',
+    timer: null,
+  },
 };
 
 const $ = (selector, root = document) => root.querySelector(selector);
@@ -1003,7 +1027,7 @@ async function api(path, options = {}) {
   try { data = text ? JSON.parse(text) : {}; } catch { data = { raw: text }; }
   if (response.status === 401) {
     if (state.route !== 'login') showLogin();
-    throw new Error('访问令牌无效');
+    throw new Error('密码不正确');
   }
   if (!response.ok) {
     const error = new Error(data?.error?.message || `HTTP ${response.status}`);
@@ -1073,7 +1097,9 @@ async function boot() {
     return;
   }
 
-  if (!state.bootstrap.initialized) {
+  // 服务端模式的网页入口不需要“选择这台设备怎么开始”：服务端已经由 n0ts server 初始化并设置好密码，
+  // 打开网页直接输密码登录。只有桌面端（Electron）首次启动才走模式选择向导。
+  if (!state.bootstrap.initialized && state.bootstrap.mode !== 'server') {
     showWizard();
     return;
   }
@@ -1096,8 +1122,11 @@ async function boot() {
   }
   showApp();
   window.NutBotNative?.onReady?.();
+  // 先把当前页渲染出来（有骨架屏/缓存），不要让用户先看到“只有侧栏和标题、正文空白”的一帧。
+  if (!EMBED_CHAT) navigate(location.hash.slice(1) || (state.mode === 'console' ? 'console' : 'assistant'), { push: false });
   await refreshAll();
   startApprovalsPolling();
+  void refreshFlows();
   window.n0tsDesktop?.onUpdateStatus?.((status) => {
     state.update = status || state.update;
     if (status?.status === 'available' && !state.updateNotified) {
@@ -1141,7 +1170,7 @@ async function boot() {
     try { window.parent.postMessage({ type: 'n0ts:embed-ready' }, location.origin); } catch { /* 非 iframe */ }
     return;
   }
-  navigate(location.hash.slice(1) || (state.mode === 'console' ? 'console' : 'assistant'));
+  navigate(location.hash.slice(1) || (state.mode === 'console' ? 'console' : 'assistant'), { push: false });
 }
 
 function storeToken(token) {
@@ -1274,6 +1303,15 @@ async function refreshDevices() {
     state.devices = dedupeDevices(devices);
   } catch (err) {
     /* 离线时保留旧数据 */
+  }
+  try {
+    const data = await api('/api/device-roles');
+    state.deviceRoles = {
+      roles: data.roles || [],
+      options: data.options || [],
+    };
+  } catch {
+    /* 旧版本没有这个接口时不影响设备页 */
   }
 }
 
@@ -1422,6 +1460,13 @@ function renderNavBadges() {
     approvalBadge.classList.toggle('hidden', !approvals);
     approvalBadge.title = approvals ? `${approvals} 项操作等你批准` : '';
   }
+  const flowsBadge = document.getElementById('nav-badge-flows');
+  if (flowsBadge) {
+    const running = activeFlowRuns().length;
+    flowsBadge.textContent = running ? String(running) : '';
+    flowsBadge.classList.toggle('hidden', !running);
+    flowsBadge.title = running ? `${running} 个流程正在运行` : '';
+  }
 }
 
 async function refreshApprovals() {
@@ -1460,6 +1505,27 @@ function startApprovalsPolling() {
     });
   }, 8000);
   void refreshApprovals();
+}
+
+/** 记忆页每 10 秒刷新一次「今天记住了什么」和事件摘要；离开页面自动停。 */
+function startMemoryPolling() {
+  if (state.memoryTimer) return;
+  state.memoryTimer = setInterval(async () => {
+    if (state.route !== 'memory' || document.visibilityState !== 'visible') return;
+    try {
+      const [today, episodes] = await Promise.all([
+        api('/api/memory/today').catch(() => null),
+        api('/api/memory/episodes?limit=10').catch(() => null),
+      ]);
+      if (!today || state.route !== 'memory') return;
+      const next = { day: today.day || '', items: today.items || [], episodes: episodes?.episodes || state.memoryToday.episodes || [] };
+      const changed = JSON.stringify(next) !== JSON.stringify(state.memoryToday);
+      state.memoryToday = next;
+      if (changed && state.memoryTab === 'you') render({ silent: true });
+    } catch {
+      /* ignore */
+    }
+  }, 10_000);
 }
 
 /** 办公室底栏：软件层面的实时状态，不只显示聊天元信息。 */
@@ -1539,6 +1605,9 @@ function connectEvents() {
   source.addEventListener('schedule.updated', () => {
     if (state.route === 'automation') render({ silent: true });
   });
+  source.addEventListener('flow.event', () => {
+    scheduleFlowsRefresh(200);
+  });
   source.addEventListener('chat.event', (event) => {
     const payload = JSON.parse(event.data);
     const sid = payload.sessionId || 'main';
@@ -1580,6 +1649,13 @@ function connectEvents() {
       stopVoiceAudio();
       return;
     }
+    if (payload.type === 'todo.updated') {
+      if (payload.sessionId === current) {
+        state.chat.todos = Array.isArray(payload.todos) ? payload.todos : [];
+        scheduleChatRender();
+      }
+      return;
+    }
     if (payload.type === 'approval' || payload.type === 'approval.resolved') {
       if (payload.type === 'approval') {
         window.NutBotNative?.notifyApproval?.(payload.tool || '工具调用', approvalDetailText({ args: payload.args || {} }));
@@ -1589,6 +1665,7 @@ function connectEvents() {
       void refreshApprovals().then(() => {
         if (state.route === 'approvals') render({ silent: true });
       });
+      scheduleFlowsRefresh(200);
     }
     if (sid !== current) return;
     if (payload.type === 'run.start') {
@@ -1899,7 +1976,7 @@ function describeLoadError(err) {
     return '连接不上主机。请确认主机已启动、地址正确；客户端模式还需要这台设备能访问主机所在的网络。';
   }
   if (/timeout|超时/i.test(message)) return '主机响应超时。稍后重试；如果主机在休眠或网络很慢，先确认主机在线。';
-  if (/401|令牌|登录/i.test(message)) return '登录已失效，请重新进入坚果助手。';
+    if (/401|密码|令牌|登录/i.test(message)) return '登录已失效，请重新进入坚果助手。';
   return message || '未知错误';
 }
 
@@ -2595,6 +2672,15 @@ function chatMessageNode(message, options = {}) {
   const metaNode = message.compact || options.showMeta === false ? null : chatFootNode(message);
   const hasText = String(message.text || '').trim().length > 0 || Boolean(message.taskCard);
 
+  // 流程步骤的开始标记：不显示成一堆气泡，而是渲染成流程卡片（进度实时刷新）。
+  if (message.kind === 'flow') {
+    return h('div', { class: 'chat-msg assistant flow-msg' },
+      h('div', { class: 'chat-bubble flow-bubble', dataset: { flowRunId: message.flowRunId || '' } },
+        flowCardBody(message.flowRunId),
+      ),
+    );
+  }
+
   if (message.roundtable) {
     return h('div', { class: 'chat-msg assistant' },
       h('div', { class: 'chat-bubble roundtable-bubble' }, roundtableCardNode(message.roundtable, message, Boolean(state.chat.roundtableHandled?.[message.id])), metaNode),
@@ -2626,6 +2712,33 @@ function chatMessageNode(message, options = {}) {
       : null,
     images.length ? h('div', { class: 'chat-image-block' }, images) : null,
   );
+}
+
+/** 当前会话的待办计划卡片：步骤 + 完成百分比。 */
+function todoCardNode() {
+  const todos = state.chat.todos || [];
+  if (!todos.length) return null;
+  const done = todos.filter((item) => item.status === 'completed').length;
+  const percent = todos.length ? Math.round((done / todos.length) * 100) : 0;
+  const mark = { pending: '', in_progress: '◐', completed: '✓', cancelled: '×' };
+  const node = h('div', { class: 'chat-msg assistant todo-msg' },
+    h('div', { class: 'chat-bubble todo-bubble' },
+      h('div', { class: 'todo-head' },
+        h('b', {}, '当前计划'),
+        h('span', { class: 'spacer' }),
+        h('span', { class: 'todo-percent' }, `${done}/${todos.length} · ${percent}%`),
+      ),
+      h('div', { class: 'flow-progress' }, h('i', { style: `width:${percent}%` })),
+      h('ol', { class: 'todo-list' }, ...todos.map((item) => h('li', { class: `todo-item todo-${item.status}` },
+        h('span', { class: `todo-mark ${item.status}` }, mark[item.status] || ''),
+        h('span', { class: 'todo-text' }, item.content || ''),
+        item.status === 'in_progress' ? h('span', { class: 'todo-state' }, '进行中') : null,
+      ))),
+    ),
+  );
+  node.dataset.key = 'state:todo';
+  node.dataset.sig = `todo:${todos.map((item) => `${item.status}:${item.content}`).join('|')}`;
+  return node;
 }
 
 /**
@@ -2837,13 +2950,16 @@ function chatNodes() {
     const inRun = message.role === 'assistant' && Boolean(message.runId);
     const node = chatMessageNode(message, { showMeta: !inRun });
     nodes.push(keyed(node, message._key || `msg:${message.id}`, message._signature || messageSignature(message)));
-    if (inRun) {
+    if (inRun && message.kind !== 'flow') {
       const tools = toolByRun.get(message.runId) || [];
       // 和普通消息共用同一个页脚组件，避免两套间距和两套按钮样式。
       const bubble = node.querySelector('.chat-bubble');
       (bubble || node).appendChild(chatFootNode(message, tools));
     }
   });
+  // 当前会话的待办计划：todo_write 维护，直接显示步骤和完成百分比。
+  const todoNode = todoCardNode();
+  if (todoNode) nodes.push(todoNode);
   if (state.chat.activity) {
     nodes.push(keyed(h('div', { class: 'chat-activity' },
       h('span', { class: 'chat-activity-dot' }),
@@ -3016,6 +3132,7 @@ function renderChatList(options = {}) {
   }
   state.chat.nodeCache = nextCache;
   renderPendingActions();
+  renderChatFlows();
 }
 
 /**
@@ -3250,7 +3367,7 @@ async function refreshChat(sid = state.chat.sessionId) {
   }
   const seq = ++chatLoadSeq;
   const [data, pending] = await Promise.all([
-    api(`/api/chat/messages?limit=60&sid=${encodeURIComponent(sid)}`),
+    api(`/api/chat/messages?limit=60&sid=${encodeURIComponent(sid)}&todos=1`),
     api('/api/approvals').catch(() => null),
   ]);
   // 慢请求回来时如果已经切了会话/有更新的请求，丢掉旧结果。
@@ -3270,6 +3387,11 @@ async function refreshChat(sid = state.chat.sessionId) {
   );
   state.chat.hasMore = Boolean(data.hasMore);
   state.chat.loaded = true;
+  state.chat.todos = Array.isArray(data.todos) ? data.todos : [];
+  if (fetched.some((message) => message.kind === 'flow')) {
+    // 对话里带流程卡片：补一次流程运行列表，卡片才能显示最新进度。
+    if (!(state.flows.runs || []).length) void refreshFlows();
+  }
   const known = new Set(state.chat.approvals.map((item) => item.id));
   for (const item of pending?.approvals || []) {
     if ((item.sessionId || 'main') !== sid || known.has(item.id)) continue;
@@ -3319,6 +3441,7 @@ async function refreshSessions() {
   renderSessionList();
   renderRunningTasks();
   renderNavBadges();
+  renderLiveFlows();
   if (state.route === 'console') renderOfficeFooter();
   updateThreadHead();
   updateChatMeta();
@@ -3357,9 +3480,449 @@ async function refreshLive() {
       loading: false,
     };
     renderLiveWorkers();
+    void refreshFlows();
   } catch {
     state.live.loading = false;
   }
+}
+
+/* ------------------------------- 流程 ------------------------------- */
+
+const FLOW_STATUS_LABEL = {
+  running: ['进行中', 'run'],
+  awaiting_task: ['等任务', 'wait'],
+  done: ['已完成', 'done'],
+  failed: ['失败', 'bad'],
+  cancelled: ['已取消', 'bad'],
+};
+const FLOW_STEP_LABEL = {
+  pending: ['待做', ''],
+  in_progress: ['进行中', 'run'],
+  done: ['完成', 'done'],
+  failed: ['失败', 'bad'],
+  skipped: ['跳过', ''],
+  cancelled: ['取消', 'bad'],
+};
+const FLOW_STEP_KIND = {
+  agent: '助手',
+  task: '任务',
+  manual: '手动',
+};
+
+async function refreshFlows() {
+  if (state.flows.loading) return;
+  state.flows.loading = true;
+  try {
+    const [defs, runs] = await Promise.all([
+      api('/api/flows').catch(() => ({ flows: state.flows.defs || [] })),
+      api('/api/flow-runs?limit=30').catch(() => ({ runs: state.flows.runs || [] })),
+    ]);
+    state.flows.defs = defs.flows || [];
+    state.flows.runs = runs.runs || [];
+    state.flows.updatedAt = new Date().toISOString();
+  } finally {
+    state.flows.loading = false;
+  }
+  renderLiveFlows();
+  renderNavBadges();
+  if (state.route === 'flows') render({ silent: true });
+  // 在对话里时，流程消息卡片要跟着进度刷新；按 runId 缓存 body 节点再回填。
+  if (state.route === 'assistant' && document.querySelector('.flow-card-body')) {
+    refreshFlowCardBodies();
+  }
+  // 对话里还有打开着的待办卡片：进度更新时一起刷新。
+  if (state.route === 'assistant' && document.querySelector('.todo-msg')) {
+    renderChatList();
+  }
+}
+
+function scheduleFlowsRefresh(delay = 300) {
+  if (state.flows.timer) clearTimeout(state.flows.timer);
+  state.flows.timer = setTimeout(() => {
+    state.flows.timer = null;
+    void refreshFlows();
+  }, delay);
+}
+
+function activeFlowRuns() {
+  return (state.flows.runs || []).filter((run) => !['done', 'failed', 'cancelled'].includes(run.status));
+}
+
+function flowPercentBar(run, className = 'flow-progress') {
+  const percent = Math.max(0, Math.min(100, Number(run?.percent) || 0));
+  return h('div', { class: className, role: 'progressbar', 'aria-valuemin': '0', 'aria-valuemax': '100', 'aria-valuenow': String(percent) },
+    h('i', { style: `width:${percent}%` }),
+  );
+}
+
+/** 对话页输入框上方：当前会话正在跑的（或刚结束的）流程，带进度条和百分比。 */
+function renderChatFlows() {
+  const box = document.getElementById('chat-flows');
+  if (!box) return;
+  const current = state.chat.sessionId || 'main';
+  const runs = (state.flows.runs || [])
+    .filter((run) => (run.sessionId || 'main') === current)
+    .slice(0, 3);
+  if (!runs.length) {
+    box.classList.add('hidden');
+    box.replaceChildren();
+    return;
+  }
+  box.classList.remove('hidden');
+  box.replaceChildren(...runs.map((run) => {
+    const [label, tone] = FLOW_STATUS_LABEL[run.status] || [run.status, ''];
+    const currentStep = run.steps?.[run.currentStepIndex];
+    const active = !['done', 'failed', 'cancelled'].includes(run.status);
+    const actions = flowActionButtons(run);
+    return h('div', { class: `chat-flow-card${active ? ' active' : ''}` },
+      h('div', { class: 'chat-flow-head' },
+        h('span', { class: 'chat-flow-name' }, run.flowName || '流程'),
+        h('span', { class: `task-tag ${tone === 'bad' ? 'error' : tone}` }, label),
+        h('span', { class: 'chat-flow-step' }, currentStep ? `当前：${currentStep.title}` : `${run.completed}/${run.total} 步`),
+        h('span', { class: 'spacer' }),
+        h('span', { class: 'flow-percent' }, `${run.percent ?? 0}%`),
+        ...actions,
+      ),
+      flowPercentBar(run, 'flow-progress chat-flow-progress'),
+    );
+  }));
+}
+
+function flowStepRow(run, step) {
+  const [label, tone] = FLOW_STEP_LABEL[step.status] || ['待做', ''];
+  const isCurrent = step.id === run.currentStepId && !['done', 'failed', 'cancelled', 'skipped'].includes(step.status);
+  const tail = [];
+  if (step.kind && step.kind !== 'agent') tail.push(h('span', { class: 'flow-step-kind' }, FLOW_STEP_KIND[step.kind] || step.kind));
+  if (step.taskId) {
+    tail.push(h('button', {
+      class: 'ghost sm',
+      onclick: () => { state.chat.sessionId = step.taskId; state.chat.loaded = false; navigate('assistant'); },
+    }, '看任务'));
+  }
+  return h('li', { class: `flow-step flow-step-${step.status}${isCurrent ? ' current' : ''}` },
+    h('span', { class: `flow-step-dot ${tone}` }, step.status === 'done' ? '✓' : step.status === 'failed' ? '!' : step.status === 'cancelled' ? '×' : ''),
+    h('span', { class: 'flow-step-title' }, step.title || step.id),
+    h('span', { class: 'spacer' }),
+    tail,
+    h('span', { class: `flow-step-state ${tone}` }, label),
+    step.error ? h('div', { class: 'flow-step-error' }, step.error) : null,
+    step.result && step.status === 'done' ? h('div', { class: 'flow-step-result' }, step.result) : null,
+  );
+}
+
+/** 流程卡片上的操作按钮（完成手动步骤 / 取消 / 重跑）。 */
+function flowActionButtons(run, options = {}) {
+  const current = run.steps?.[run.currentStepIndex];
+  const active = !['done', 'failed', 'cancelled'].includes(run.status);
+  const actions = [];
+  if (options.actions === false) return actions;
+  if (active && current?.kind === 'manual') {
+    actions.push(h('button', {
+      class: 'sm primary',
+      onclick: async (event) => {
+        event.currentTarget.disabled = true;
+        try {
+          await api(`/api/flow-runs/${run.id}/complete`, { method: 'POST', body: { stepId: current.id } });
+          await refreshFlows();
+        } catch (err) {
+          toast(err.message, true);
+          event.currentTarget.disabled = false;
+        }
+      },
+    }, '完成这一步'));
+  }
+  if (active) {
+    actions.push(h('button', {
+      class: 'sm ghost',
+      title: '取消流程',
+      onclick: async (event) => {
+        event.currentTarget.disabled = true;
+        try {
+          await api(`/api/flow-runs/${run.id}/cancel`, { method: 'POST' });
+          await refreshFlows();
+        } catch (err) {
+          toast(err.message, true);
+          event.currentTarget.disabled = false;
+        }
+      },
+    }, '取消'));
+  }
+  if (!active && run.status !== 'done') {
+    actions.push(h('button', {
+      class: 'sm ghost',
+      title: '从失败/取消的那一步重跑',
+      onclick: async (event) => {
+        event.currentTarget.disabled = true;
+        try {
+          await api(`/api/flow-runs/${run.id}/retry`, { method: 'POST', body: {} });
+          await refreshFlows();
+        } catch (err) {
+          toast(err.message, true);
+          event.currentTarget.disabled = false;
+        }
+      },
+    }, '重跑这一步'));
+  }
+  return actions;
+}
+
+function flowRunCard(run, options = {}) {
+  const [label, tone] = FLOW_STATUS_LABEL[run.status] || [run.status, ''];
+  const current = run.steps?.[run.currentStepIndex];
+  const active = !['done', 'failed', 'cancelled'].includes(run.status);
+  const actions = flowActionButtons(run, options);
+  return h('div', { class: `flow-card${active ? ' active' : ''}`, dataset: { runId: run.id } },
+    h('div', { class: 'flow-card-head' },
+      h('span', { class: 'flow-card-title' }, run.flowName || '流程'),
+      h('span', { class: `task-tag ${tone === 'bad' ? 'error' : tone}` }, label),
+      h('span', { class: 'spacer' }),
+      h('span', { class: 'flow-percent' }, `${run.percent ?? 0}%`),
+    ),
+    flowPercentBar(run),
+    h('div', { class: 'flow-card-meta muted small' },
+      `${run.completed ?? 0}/${run.total ?? 0} 步完成`,
+      current ? ` · 当前：${current.title}` : '',
+      run.deviceName ? ` · ${run.deviceName}` : '',
+      run.createdAt ? ` · ${fmtTime(run.createdAt)}` : '',
+    ),
+    h('ol', { class: 'flow-steps' }, ...(run.steps || []).map((step) => flowStepRow(run, step))),
+    run.error && run.status !== 'failed' ? h('div', { class: 'flow-card-error' }, run.error) : null,
+    actions.length ? h('div', { class: 'flow-card-actions' }, ...actions) : null,
+  );
+}
+
+/** 对话里的流程卡片：按 runId 在本地流程缓存里取最新进度回填。 */
+function flowCardBody(runId) {
+  const run = (state.flows.runs || []).find((item) => item.id === runId);
+  if (!run) return h('div', { class: 'flow-card-body muted small' }, '流程进度加载中…');
+  return flowCardNode(run);
+}
+
+function flowCardNode(run) {
+  return h('div', { class: 'flow-card-body' }, flowRunCard(run));
+}
+
+function refreshFlowCardBodies() {
+  for (const body of document.querySelectorAll('.flow-card-body')) {
+    const runId = body?.closest('[data-flow-run-id]')?.dataset?.flowRunId || body.dataset.flowRunId;
+    if (!runId) continue;
+    const run = (state.flows.runs || []).find((item) => item.id === runId);
+    if (!run) continue;
+    body.replaceChildren(flowRunCard(run));
+  }
+}
+
+function flowView() {
+  const defs = state.flows.defs || [];
+  const runs = state.flows.runs || [];
+  const startForm = (flow) => (event) => {
+    const button = event.currentTarget;
+    const values = {};
+    const card = button.closest('.flow-def');
+    for (const input of card?.querySelectorAll('[data-flow-param]') || []) {
+      values[input.dataset.flowParam] = input.value;
+    }
+    button.disabled = true;
+    api('/api/flow-runs', { method: 'POST', body: { flowId: flow.id, params: values } })
+      .then(async () => {
+        toast(`流程「${flow.name}」已启动`);
+        await refreshFlows();
+      })
+      .catch((err) => {
+        toast(err.message, true);
+        button.disabled = false;
+      });
+  };
+  const defCard = (flow) => h('div', { class: 'card flow-def', style: 'display:grid;gap:12px' },
+    h('div', { class: 'row', style: 'gap:10px;align-items:flex-start' },
+      h('div', { style: 'flex:1;min-width:0' },
+        h('div', { style: 'font-weight:650' }, flow.name),
+        flow.description ? h('div', { class: 'muted small', style: 'margin-top:4px' }, flow.description) : null,
+        h('div', { class: 'muted small mono', style: 'margin-top:4px' }, `${flow.id} · ${flow.steps?.length || 0} 步`),
+      ),
+      h('button', { class: 'sm ghost', onclick: () => openFlowForm(flow) }, '编辑'),
+      h('button', {
+        class: 'sm danger',
+        onclick: async () => {
+          const ok = await confirmDialog({ title: '删除流程', message: `删除流程「${flow.name}」？已有运行记录不受影响。`, confirmText: '删除', danger: true });
+          if (!ok) return;
+          try {
+            await api(`/api/flows/${encodeURIComponent(flow.id)}`, { method: 'DELETE' });
+            toast('流程已删除');
+            await refreshFlows();
+          } catch (err) {
+            toast(err.message, true);
+          }
+        },
+      }, '删除'),
+    ),
+    h('ol', { class: 'flow-def-steps' }, ...(flow.steps || []).map((step, index) =>
+      h('li', { class: 'flow-def-step' },
+        h('span', { class: 'flow-def-step-no' }, String(index + 1)),
+        h('span', { class: 'flow-def-step-title' }, step.title),
+        h('span', { class: 'flow-step-kind' }, FLOW_STEP_KIND[step.kind] || step.kind || '助手'),
+        h('span', { class: 'spacer' }),
+        step.employee ? h('span', { class: 'muted small' }, step.employee) : null,
+      ),
+    )),
+    (flow.params || []).length
+      ? h('div', { class: 'flow-params', style: 'display:grid;gap:8px' },
+          ...(flow.params || []).map((param) => h('label', { class: 'field', style: 'margin:0' },
+            h('span', {}, `${param.name}${param.required ? ' *' : ''}${param.description ? ` · ${param.description}` : ''}`),
+            h('input', { placeholder: param.description || param.name, dataset: { flowParam: param.name } }),
+          )))
+      : null,
+    h('div', { class: 'row', style: 'gap:8px' },
+      h('button', { class: 'sm primary', onclick: startForm(flow) }, '启动流程'),
+      h('span', { class: 'muted small' }, '启动后每一步的进度会实时显示在对话里和左侧「正在干活」'),
+    ),
+  );
+  const active = runs.filter((run) => !['done', 'failed', 'cancelled'].includes(run.status));
+  const history = runs.filter((run) => !active.includes(run));
+  return h('div', { style: 'display:grid;gap:16px' },
+    h('div', { class: 'toolbar' },
+      h('span', { class: 'muted small' }, `${defs.length} 个流程 · ${active.length} 个正在运行`),
+      h('span', { class: 'muted small' }, '也可以在对话里说「把这件事做成流程」，让助理帮你建'),
+      h('span', { class: 'spacer' }),
+      h('button', { class: 'ghost sm', onclick: () => refreshFlows() }, '刷新'),
+      h('button', { class: 'primary sm', onclick: () => openFlowForm(null) }, '＋ 新建流程'),
+    ),
+    active.length ? h('div', { class: 'section-title' }, h('h2', {}, '正在运行')) : null,
+    ...active.map((run) => h('div', { class: 'card', style: 'padding:14px' }, flowRunCard(run))),
+    h('div', { class: 'section-title' }, h('h2', {}, '流程模板')),
+    defs.length
+      ? h('div', { style: 'display:grid;gap:12px' }, ...defs.map(defCard))
+      : h('div', { class: 'card empty' }, h('span', { class: 'big' }, '🧭'), '还没有流程。新建一个，或让助理把常做的事做成流程。'),
+    h('div', { class: 'section-title', style: 'margin-top:8px' }, h('h2', {}, '运行记录')),
+    history.length
+      ? h('div', { style: 'display:grid;gap:12px' }, ...history.slice(0, 30).map((run) => h('div', { class: 'card', style: 'padding:14px' }, flowRunCard(run))))
+      : h('div', { class: 'muted small' }, '还没有运行记录。'),
+  );
+}
+
+function openFlowForm(flow = null) {
+  const name = h('input', { value: flow?.name || '', placeholder: '例如：每周汇报' });
+  const idInput = h('input', { value: flow?.id || '', placeholder: '留空自动生成（字母、数字、点、横线）' });
+  const description = h('textarea', { rows: '2', placeholder: '这个流程做什么、什么时候用' }, flow?.description || '');
+  const stepsBox = h('div', { style: 'display:grid;gap:8px' });
+  const paramsInput = h('input', { value: (flow?.params || []).map((item) => `${item.name}${item.required ? '*' : ''}`).join('，'), placeholder: '可选参数，逗号分隔，例如 week，company' });
+  const stepState = (flow?.steps || []).map((step) => ({
+    title: step.title || '',
+    kind: step.kind || 'agent',
+    instructions: step.instructions || '',
+    employee: step.employee || '',
+  }));
+  if (!stepState.length) stepState.push({ title: '', kind: 'agent', instructions: '', employee: '' });
+  const renderSteps = () => {
+    stepsBox.replaceChildren(...stepState.map((step, index) => h('div', { class: 'flow-form-step', dataset: { index: String(index) }, style: 'display:grid;gap:6px;padding:10px;border:1px solid var(--line);border-radius:12px' },
+      h('div', { class: 'row', style: 'gap:8px;align-items:center' },
+        h('span', { class: 'muted small' }, `第 ${index + 1} 步`),
+        h('input', { value: step.title, placeholder: '步骤名，例如：收集数据', style: 'flex:1', oninput: (event) => { step.title = event.target.value; } }),
+        h('select', { onchange: (event) => { step.kind = event.target.value; } },
+          h('option', { value: 'agent', selected: step.kind === 'agent' }, '助手执行'),
+          h('option', { value: 'task', selected: step.kind === 'task' }, '新建任务'),
+          h('option', { value: 'manual', selected: step.kind === 'manual' }, '我来完成'),
+        ),
+        h('button', {
+          class: 'ghost sm',
+          title: '删除这一步',
+          onclick: () => {
+            stepState.splice(index, 1);
+            if (!stepState.length) stepState.push({ title: '', kind: 'agent', instructions: '', employee: '' });
+            renderSteps();
+          },
+        }, '删除'),
+      ),
+      h('textarea', { rows: '2', placeholder: '这一步具体做什么（会作为指令交给助手/任务）', oninput: (event) => { step.instructions = event.target.value; } }, step.instructions),
+      step.kind === 'task'
+        ? h('input', { value: step.employee, placeholder: '交给哪个员工（可选，留空用通用执行）', oninput: (event) => { step.employee = event.target.value; } })
+        : null,
+    )));
+  };
+  renderSteps();
+  const submit = async () => {
+    const steps = stepState
+      .filter((step) => step.title.trim() || step.instructions.trim())
+      .map((step) => ({
+        id: '',
+        title: step.title.trim() || '步骤',
+        kind: step.kind,
+        instructions: step.instructions.trim(),
+        employee: step.kind === 'task' ? step.employee.trim() : '',
+      }));
+    try {
+      if (!name.value.trim()) return toast('给流程起个名字', true);
+      if (!steps.length) return toast('至少要有 1 个步骤', true);
+      const params = paramsInput.value.split(/[,，\s]+/u).map((item) => item.trim()).filter(Boolean).map((item) => ({
+        name: item.replace(/\*$/, ''),
+        required: item.endsWith('*'),
+      }));
+      await api('/api/flows', {
+        method: 'POST',
+        body: {
+          id: idInput.value.trim() || flow?.id || '',
+          name: name.value.trim(),
+          description: description.value.trim(),
+          steps,
+          params,
+        },
+      });
+      closeModal();
+      toast('流程已保存');
+      await refreshFlows();
+    } catch (err) {
+      toast(err.message, true);
+    }
+  };
+  openModal(h('div', { class: 'modal-shell' },
+    h('div', { class: 'modal-head' }, h('h3', {}, flow ? '编辑流程' : '新建流程')),
+    h('div', { class: 'modal-body', style: 'display:grid;gap:12px' },
+      h('div', { class: 'field' }, h('span', {}, '名称'), name),
+      h('div', { class: 'field' }, h('span', {}, '流程 id（可选）'), idInput),
+      h('div', { class: 'field' }, h('span', {}, '说明'), description),
+      h('div', { class: 'field' }, h('span', {}, '步骤（按顺序执行）'), stepsBox,
+        h('button', { class: 'ghost sm', onclick: () => { stepState.push({ title: '', kind: 'agent', instructions: '', employee: '' }); renderSteps(); } }, '＋ 添加步骤')),
+      h('div', { class: 'field' }, h('span', {}, '参数（可选，带 * 表示必填）'), paramsInput),
+      h('div', { class: 'hint-box' }, '「助手执行」会在对话里开一轮模型；「新建任务」会开一个后台任务会话并等它完成；「我来完成」会停下来等你点完成。'),
+    ),
+    h('div', { class: 'modal-foot' },
+      h('button', { class: 'ghost', onclick: closeModal }, '取消'),
+      h('button', { class: 'primary', onclick: submit }, '保存'),
+    ),
+  ));
+}
+
+/** 侧边栏正在运行的流程：名称 + 进度条 + 百分比，点一下进流程页。 */
+function renderLiveFlows() {
+  const box = $('#live-flows');
+  if (!box) return;
+  const runs = activeFlowRuns().slice(0, 4);
+  if (!runs.length) {
+    box.classList.add('hidden');
+    box.replaceChildren();
+    return;
+  }
+  box.classList.remove('hidden');
+  box.replaceChildren(
+    h('div', { class: 'live-workers-head', role: 'button', tabindex: '0', onclick: () => navigate('flows') },
+      h('b', {}, '正在跑的流程'),
+      h('span', { class: 'spacer' }),
+      h('span', {}, String(runs.length)),
+    ),
+    ...runs.map((run) => h('button', {
+      class: 'live-task live-flow',
+      type: 'button',
+      title: `${run.flowName} · ${run.completed}/${run.total} 步 · ${run.percent}%`,
+      onclick: () => navigate('flows'),
+    },
+      h('span', { class: 'live-task-title' }, run.flowName || '流程'),
+      h('span', { class: 'flow-mini-bar' }, h('i', { style: `width:${Math.max(0, Math.min(100, Number(run.percent) || 0))}%` })),
+      h('span', { class: 'live-task-meta' },
+        h('span', { class: 'dot run' }),
+        h('span', {}, `${run.completed}/${run.total} 步 · ${run.percent ?? 0}%${run.steps?.[run.currentStepIndex]?.title ? ` · ${run.steps[run.currentStepIndex].title}` : ''}`),
+      ),
+    )),
+  );
 }
 
 function engineMetaOf(id) {
@@ -6846,6 +7409,7 @@ const views = {
             .finally(() => { state.chat.loadingOlder = false; });
         },
       }, chatNodes()),
+      h('div', { id: 'chat-flows', class: 'chat-flows hidden' }),
       h('div', { id: 'pending-actions', class: 'pending-actions hidden' }),
       h('div', { id: 'running-tasks', class: 'running-tasks hidden' }),
       h('div', {
@@ -7129,6 +7693,8 @@ const views = {
     await refreshDevices();
     const isServer = state.bootstrap?.mode === 'server';
     const self = state.bootstrap?.device;
+    const roleEntry = (device) => (state.deviceRoles.roles || []).find((item) => item.id === device.id);
+    let pendingRole = 'full';
     const deviceCard = (device) => h(
       'div',
       { class: 'card' },
@@ -7137,6 +7703,7 @@ const views = {
         h('strong', {}, device.name),
         device.self ? h('span', { class: 'chip' }, '本机') : null,
         device.role === 'server' ? h('span', { class: 'chip' }, '主机') : null,
+        roleEntry(device) ? h('span', { class: 'chip' }, `权限 · ${roleEntry(device).roleLabel}`) : null,
         h('span', { class: `chip ${device.online ? 'done' : 'bad'}` }, device.self ? '在线' : device.online ? '在线' : '离线'),
       ),
       h(
@@ -7150,11 +7717,13 @@ const views = {
       device.self || device.role === 'server'
         ? h('div', { class: 'row', style: 'margin-top:12px' },
             h('button', { class: 'sm', onclick: () => editDevice(device) }, '重命名'),
+            isServer ? h('button', { class: 'sm ghost', onclick: () => openRoleForm(device) }, '权限角色') : null,
           )
         : h(
             'div',
             { class: 'row', style: 'margin-top:12px' },
             h('button', { class: 'sm', onclick: () => editDevice(device) }, '重命名'),
+            h('button', { class: 'sm ghost', onclick: () => openRoleForm(device) }, '权限角色'),
             h('button', {
               class: 'sm danger',
               onclick: async () => {
@@ -7266,7 +7835,28 @@ const views = {
             h('strong', {}, '共享密钥'),
             h('div', { class: 'muted small', style: 'margin-top:4px' },
               `epoch ${state.bootstrap?.harness?.keyEpoch || 1} · 移除设备后更换`),
+            h('div', { class: 'muted small' }, '设备密钥（中继加密用的那一对）可以单独轮换，不用其它设备重新配对。'),
           ),
+          h('button', {
+            class: 'sm ghost',
+            onclick: async () => {
+              const ok = await confirmDialog({
+                title: '轮换设备密钥',
+                message: '这台设备会生成新的中继加密密钥对，并把公钥写入名册。',
+                detail: '其它设备随同步自动更新公钥；旧私钥保留有限份用于解历史消息。',
+                confirmText: '轮换',
+              });
+              if (!ok) return;
+              try {
+                const result = await api('/api/security/rotate-device-key', { method: 'POST', body: {} });
+                toast(`设备密钥已轮换${result.delivered ? `；已通知 ${result.delivered} 台` : ''}`);
+                await refreshDevices();
+                render({ silent: true });
+              } catch (err) {
+                toast(err.message, true);
+              }
+            },
+          }, '轮换设备密钥'),
           h('button', {
             class: 'sm danger',
             onclick: async () => {
@@ -7334,13 +7924,17 @@ const views = {
   },
 
   async memory() {
+    startMemoryPolling();
     const query = new URLSearchParams({ limit: '100' });
     if (state.memoryQuery) query.set('q', state.memoryQuery);
-    const [data, profileData, harnessData] = await Promise.all([
+    const [data, profileData, harnessData, todayData, episodesData] = await Promise.all([
       api(`/api/memory?${query}`),
       api('/api/memory?prefix=profile%2F&limit=50'),
       api('/api/harness'),
+      api('/api/memory/today').catch(() => ({ day: '', items: [] })),
+      api('/api/memory/episodes?limit=10').catch(() => ({ episodes: [] })),
     ]);
+    state.memoryToday = { day: todayData.day || '', items: todayData.items || [], episodes: episodesData.episodes || [] };
     const userName = harnessData.identity?.userName || '';
     const search = debounce(() => render({ silent: true }), 260);
     const knownProfile = Object.fromEntries(
@@ -7405,6 +7999,44 @@ const views = {
     const visibleItems = data.items.filter((item) => state.memoryQuery || /^(profile|fact|journal)\//.test(item.key));
     const memoryLabel = (key) => key.startsWith('profile/') ? '关于你' : key.startsWith('fact/') ? '事实' : key.startsWith('journal/') ? '记录' : '记忆';
     const sourceLabel = (item) => (item.value && item.value.source === 'manual' ? '手动添加' : item.deviceId === selfId ? '本机对话' : '对话');
+    /** 记忆的来源：可以跳回原对话消息（runId → 消息）或打开事件摘要。 */
+    const sourceIdOf = (value) => (value && typeof value === 'object' ? String(value.sourceMessageId || value.source || '') : '');
+    const jumpToSource = async (value) => {
+      const sourceId = sourceIdOf(value);
+      if (!sourceId || sourceId === 'manual') return;
+      let target = null;
+      for (const message of state.chat.messages || []) {
+        if (message.runId === sourceId || message.id === sourceId) { target = message; break; }
+      }
+      if (!target && sourceId.startsWith('memory/')) {
+        const episode = (state.memoryToday.episodes || []).find((item) => item.key === sourceId || item.id === sourceId);
+        if (episode) {
+          toast(`事件摘要：${String(episode.text || '').slice(0, 80)}`);
+          return;
+        }
+      }
+      if (!target) {
+        // 当前页没加载到这条消息：切到主会话再试一次。
+        state.chat.sessionId = 'main';
+        state.chat.loaded = false;
+        navigate('assistant');
+        await refreshChat('main').catch(() => {});
+        target = (state.chat.messages || []).find((message) => message.runId === sourceId || message.id === sourceId);
+      } else {
+        state.chat.sessionId = target.sessionId || 'main';
+        state.chat.loaded = false;
+        navigate('assistant');
+      }
+      if (!target) {
+        toast('原消息已经不在了（可能被清空或归档）');
+        return;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 120));
+      const bubble = document.querySelector(`[data-key="run:${target.runId}"], [data-key="msg:${target.id}"]`);
+      bubble?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      bubble?.classList.add('highlight');
+      setTimeout(() => bubble?.classList.remove('highlight'), 1600);
+    };
     const editItem = (item) => {
       const text = h('textarea', { rows: '4' });
       text.value = memoryEntryText(item.value);
@@ -7447,6 +8079,63 @@ const views = {
       'div',
       {},
       memoryTabs,
+      onlyMem('you', (() => {
+        const today = state.memoryToday || { day: '', items: [], episodes: [] };
+        const todayCard = h('div', { class: 'card memory-today', style: 'display:grid;gap:10px' },
+          h('div', { class: 'row', style: 'gap:8px;align-items:center' },
+            h('div', { style: 'flex:1;min-width:0' },
+              h('div', { style: 'font-weight:650' }, '今天记住了什么'),
+              h('div', { class: 'muted small', style: 'margin-top:2px' }, `${today.day || '今天'} · ${today.items.length} 条新记忆`),
+            ),
+            today.items.length
+              ? h('button', {
+                class: 'sm ghost',
+                onclick: async (event) => {
+                  const button = event.currentTarget;
+                  button.disabled = true;
+                  try {
+                    const result = await api('/api/memory/undo', { method: 'POST', body: { day: today.day } });
+                    toast(result.message || '已撤销');
+                    render({ silent: true });
+                  } catch (err) {
+                    toast(err.message, true);
+                    button.disabled = false;
+                  }
+                },
+              }, '撤销今天记住的')
+              : null,
+            h('button', {
+              class: 'sm ghost',
+              onclick: async (event) => {
+                event.currentTarget.disabled = true;
+                try {
+                  const result = await api('/api/memory/restore', { method: 'POST', body: { day: today.day } });
+                  toast(result.message || '已恢复');
+                  render({ silent: true });
+                } catch (err) {
+                  toast(err.message, true);
+                }
+              },
+            }, '恢复撤销'),
+          ),
+          today.items.length
+            ? h('div', { class: 'memory-today-list' }, ...today.items.slice(0, 8).map((item) => h('div', { class: 'memory-today-item' },
+              h('span', { class: 'memory-today-text' }, item.text),
+              item.sourceMessageId ? h('button', { class: 'ghost sm', title: '回到原对话', onclick: () => void jumpToSource({ sourceMessageId: item.sourceMessageId }) }, '原话') : null,
+            )))
+            : h('div', { class: 'muted small' }, '今天还没有新记住的事。你说一句「记住…」或聊到关于你的事，会出现在这里。'),
+        );
+        const episodesCard = today.episodes.length
+          ? h('div', { class: 'card memory-episodes', style: 'display:grid;gap:8px' },
+              h('div', { style: 'font-weight:650' }, '事件摘要'),
+              ...today.episodes.slice(0, 6).map((episode) => h('div', { class: 'memory-episode-item' },
+                h('span', { class: 'muted small mono' }, episode.day || ''),
+                h('span', { class: 'memory-episode-text' }, episode.text),
+              )),
+            )
+          : null;
+        return h('div', { style: 'display:grid;gap:12px' }, todayCard, episodesCard);
+      })()),
       onlyMem('assistant', [
       h('div', { class: 'section-title' }, h('h2', {}, '关于助理'), h('span', { class: 'spacer' }),
         h('span', { class: 'muted small' }, '名字、语气和偏好都随记忆同步到所有设备')),
@@ -7569,7 +8258,12 @@ const views = {
                       {},
                       h('td', { class: 'nowrap', title: item.key }, memoryLabel(item.key)),
                       h('td', {}, truncate(item.type === 'list' ? (item.items || []).map((entry) => entry.text).join(' | ') : memoryEntryText(item.value), 90)),
-                      h('td', { class: 'muted small' }, sourceLabel(item)),
+                      h('td', { class: 'muted small' },
+                        sourceLabel(item),
+                        sourceIdOf(item.value) && sourceIdOf(item.value) !== 'manual'
+                          ? h('button', { class: 'link-btn', title: '回到原对话', onclick: () => void jumpToSource(item.value) }, '原话')
+                          : null,
+                      ),
                       h('td', { class: 'muted small' }, fmtTime(item.updatedAt)),
                       h('td', {},
                         item.type === 'list' ? null : h('button', {
@@ -7635,6 +8329,11 @@ const views = {
         : state.modelTab === 'roundtable'
           ? h('div', {}, roundtableView(), decisionHistoryView())
           : modelsProvidersView(data, catalog));
+  },
+
+  async flows() {
+    await refreshFlows();
+    return flowView();
   },
 
   async automation() {
@@ -8738,6 +9437,66 @@ const views = {
               }
             },
           }, '保存语音设置'),
+        ),
+        h('div', { class: 'card', style: 'display:grid;gap:10px;background:var(--surface-2)' },
+          h('div', { style: 'font-weight:650' }, '声纹（文字版，最小可用）'),
+          h('div', { class: 'muted small' }, '真实的声学声纹需要额外模型；这里用识别出来的文字做「说话习惯」指纹，只能降低误唤醒，不是安全边界。开启后，相似度低于阈值的句子会被忽略。'),
+          h('div', { class: 'muted small' }, voiceStatus?.voiceprintEnrolled
+            ? `已录入 ${voiceStatus.voiceprintSamples || 1} 次 · 阈值 ${voiceStatus.voiceprintThreshold || 0.6}`
+            : '还没有录入声纹'),
+          h('div', { class: 'row', style: 'gap:8px;flex-wrap:wrap' },
+            h('input', { id: 'voiceprint-sample', placeholder: '读一句固定的话，例如：请用自然语速读这句话，我帮你记住我的声音。', style: 'flex:1;min-width:220px' }),
+            h('button', {
+              class: 'ghost sm',
+              onclick: async (event) => {
+                const input = document.getElementById('voiceprint-sample');
+                const text = String(input?.value || '').trim();
+                if (text.length < 6) return toast('至少说一句完整的话（6 个字以上）', true);
+                event.currentTarget.disabled = true;
+                try {
+                  const result = await api('/api/voice/voiceprint/enroll', { method: 'POST', body: { text } });
+                  toast(`声纹已录入（第 ${result.samples} 次）`);
+                  render({ silent: true });
+                } catch (err) {
+                  toast(err.message, true);
+                  event.currentTarget.disabled = false;
+                }
+              },
+            }, '录入声纹'),
+            h('button', {
+              class: 'ghost sm',
+              onclick: async (event) => {
+                event.currentTarget.disabled = true;
+                try {
+                  await api('/api/voice/voiceprint/disable', { method: 'POST', body: {} });
+                  toast('声纹已关闭');
+                  render({ silent: true });
+                } catch (err) {
+                  toast(err.message, true);
+                  event.currentTarget.disabled = false;
+                }
+              },
+            }, '关闭声纹'),
+            h('button', {
+              class: 'ghost sm',
+              onclick: async (event) => {
+                const input = document.getElementById('voiceprint-sample');
+                const text = String(input?.value || '').trim();
+                if (!text) return toast('先输入一句话再校验', true);
+                event.currentTarget.disabled = true;
+                try {
+                  const result = await api('/api/voice/voiceprint/verify', { method: 'POST', body: { text } });
+                  toast(result.checked
+                    ? `相似度 ${result.similarity}（阈值 ${result.threshold}）：${result.passed ? '通过' : '不通过'}`
+                    : `未开启/未录入（${result.reason}）`, !result.passed);
+                } catch (err) {
+                  toast(err.message, true);
+                } finally {
+                  event.currentTarget.disabled = false;
+                }
+              },
+            }, '校验相似度'),
+          ),
         ),
       ),
       ]),
@@ -10197,10 +10956,18 @@ function openCustomProvider() {
 
 function openJoinPassword() {
   const enabled = Boolean(state.bootstrap?.harness?.joinEnabled);
-  const input = h('input', { type: 'password', placeholder: enabled ? '新密码' : '密码', autocomplete: 'new-password' });
+  const input = h('input', { type: 'password', placeholder: enabled ? '新密码（至少 12 位）' : '密码（至少 12 位）', autocomplete: 'new-password' });
+  const generate = () => {
+    const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789';
+    const bytes = new Uint8Array(20);
+    crypto.getRandomValues(bytes);
+    input.value = [...bytes].map((byte) => alphabet[byte % alphabet.length]).join('');
+    input.type = 'text';
+  };
   const submit = async () => {
     const password = input.value;
     if (!password) return toast('密码不能为空', true);
+    if (password.length < 12) return toast('加入密码至少 12 位', true);
     try {
       await api('/api/security/join-password', { method: 'POST', body: { password, reset: enabled } });
       if (state.bootstrap?.harness) state.bootstrap.harness.joinEnabled = true;
@@ -10222,14 +10989,50 @@ function openJoinPassword() {
           ? '改完后，新设备要用新密码加入；已加入的设备不受影响。'
           : '设置后，同一网络的新设备会发现这台电脑，输入密码就能加入。'),
       h('div', { class: 'field' }, h('span', {}, '密码'), input),
-      h('div', { class: 'hint-box' }, '密码不会明文保存。'),
+      h('div', { class: 'hint-box' }, '密码不会明文保存；至少 12 位，建议点「生成」用随机长密码。'),
     ),
     h('div', { class: 'modal-foot' },
+      h('button', { class: 'ghost', onclick: generate }, '生成'),
       h('button', { class: 'ghost', onclick: closeModal }, '取消'),
       h('button', { class: 'primary', onclick: submit }, enabled ? '保存新密码' : '设置密码'),
     ),
   ));
   setTimeout(() => input.focus(), 30);
+}
+
+/** 设置某台设备的权限角色（full / member / read）。 */
+function openRoleForm(device) {
+  const current = (state.deviceRoles.roles || []).find((item) => item.id === device.id)?.role || 'full';
+  const options = (state.deviceRoles.options || []).length
+    ? state.deviceRoles.options
+    : [
+        { role: 'full', label: '完全权限' },
+        { role: 'member', label: '普通成员' },
+        { role: 'read', label: '只读' },
+      ];
+  const select = h('select', {}, ...options.map((item) => h('option', { value: item.role, selected: item.role === current }, item.label)));
+  const submit = async () => {
+    try {
+      await api('/api/device-roles', { method: 'POST', body: { deviceId: device.id, role: select.value } });
+      closeModal();
+      toast(`「${device.name}」权限已设为 ${options.find((item) => item.role === select.value)?.label || select.value}`);
+      await refreshDevices();
+      render({ silent: true });
+    } catch (err) {
+      toast(err.message, true);
+    }
+  };
+  openModal(h('div', { class: 'modal-shell' },
+    h('div', { class: 'modal-head' }, h('h3', {}, `「${device.name}」的权限角色`)),
+    h('div', { class: 'modal-body' },
+      h('div', { class: 'field' }, h('span', {}, '权限角色'), select),
+      h('div', { class: 'hint-box' }, '完全权限：可以操作其它设备、修改共享配置和处理审批。普通成员：可以对话、查看和操作自己的工作区，但不能跨设备遥控或改共享配置。只读：只能对话和查看。'),
+    ),
+    h('div', { class: 'modal-foot' },
+      h('button', { class: 'ghost', onclick: closeModal }, '取消'),
+      h('button', { class: 'primary', onclick: submit }, '保存'),
+    ),
+  ));
 }
 
 const PERSONA_PRESETS = {
@@ -10777,13 +11580,16 @@ $('#login-form').addEventListener('submit', async (event) => {
       body: JSON.stringify({ token }),
     });
     const data = await response.json();
-    if (!response.ok) throw new Error(data?.error?.message || '令牌无效');
+    if (!response.ok) throw new Error(data?.error?.message || '密码不正确');
     storeToken(token);
     showApp();
+    // 立刻渲染当前页面：refreshAll 的请求回来之前先显示骨架/缓存，避免空白的“对话”页。
+    const targetRoute = location.hash.slice(1) || (state.mode === 'console' ? 'console' : 'assistant');
+    navigate(targetRoute, { push: false });
     await refreshAll();
     connectEvents();
-    // 从 /office 或 #console 打开时，登录后直接回到办公室模式。
-    navigate(location.hash.slice(1) || (state.mode === 'console' ? 'console' : 'assistant'));
+    // refreshAll 完成后用最新数据重绘当前页。
+    if (state.route === targetRoute) render({ silent: false });
   } catch (err) {
     error.textContent = err.message;
   }
@@ -10897,19 +11703,18 @@ function modeStep() {
     );
 
   return h('div', { class: 'wizard-body' },
-    h('div', { class: 'row', style: 'gap:12px;margin-bottom:4px' },
-      h('span', { style: 'font-size:34px' }, '🥜'),
+    h('div', { class: 'row', style: 'gap:12px;margin-bottom:4px;align-items:center' },
+      h('img', { class: 'wizard-logo', src: '/icon.png?v=2', alt: '', width: '44', height: '44' }),
       h('div', {},
         h('h1', { class: 'wizard-title', style: 'font-size:24px' }, '坚果助手'),
         h('p', { class: 'wizard-sub', style: 'margin-top:4px' }, '一个 Harness，所有电脑。先决定这台设备怎么开始。'),
       ),
     ),
     h('div', { class: 'wizard-choice wizard-choice-three' },
-      choice('◉', '仅本机使用', '数据只在这台电脑，不需要配置其他设备。', 'local'),
-      choice('✦', '创建主机', '这台电脑保存数据，其他设备可以加入。', 'create'),
-      choice('⇄', '加入另一台设备', '连接到已有的主机，共用同一份记忆。', 'join'),
+      choice('◉', '仅本机使用', '这台电脑独立保存全部数据，不连接其他设备；之后可在「连接」页打开联机。', 'local'),
+      choice('✦', '创建主机', '这台电脑当主机保存共享数据，同一局域网的其他电脑、手机可以加入。', 'create'),
+      choice('⇄', '加入另一台设备', '连到已有的主机或另一台单机设备，共用同一份人格、记忆和会话；需要对方地址和加入密码。', 'join'),
     ),
-    h('p', { class: 'muted small' }, '只在本机用选第一个；以后想让电脑或手机一起用，再到「连接」页设置密码即可。'),
   );
 }
 
@@ -10986,7 +11791,7 @@ async function ensureProviders() {
   if (wizard.providers) return;
   if (wizard.loadingProviders) return wizard.loadingProviders;
   wizard.loadingProviders = (async () => {
-    const data = await apiPublic('/api/setup/catalog?limit=300');
+    const data = await apiPublic('/api/setup/catalog?limit=1000');
     wizard.providers = data.providers || [];
     if (!wizard.localLoaded) {
       wizard.localLoaded = true;
@@ -11027,29 +11832,67 @@ async function selectProvider(id) {
 }
 
 function modelStep() {
-  const search = h('input', { class: 'wizard-provider-search', placeholder: '搜索供应商，例如 deepseek / openai / claude', value: wizard.providerQuery });
+  const search = h('input', { class: 'wizard-provider-search', placeholder: '搜索供应商或模型，例如 deepseek / openai / gpt / claude', value: wizard.providerQuery });
+  /** 中文搜索词映射：用户搜「GPT」「千问」时要能找到对应供应商。 */
+  const SEARCH_ALIASES = {
+    gpt: ['openai', 'gpt'],
+    chatgpt: ['openai', 'gpt'],
+    千问: ['qwen', 'alibaba'],
+    通义: ['qwen', 'alibaba'],
+    文心: ['ernie', 'baidu'],
+    豆包: ['doubao', 'volcengine'],
+    智谱: ['zhipu', 'glm'],
+    月之暗面: ['moonshot', 'kimi'],
+    混元: ['hunyuan', 'tencent'],
+  };
+  const matchedProviders = () => {
+    const raw = wizard.providerQuery.trim().toLowerCase();
+    const terms = raw ? [raw, ...(SEARCH_ALIASES[raw] || [])] : [];
+    const has = (provider, term) => provider.id.toLowerCase().includes(term)
+      || provider.name.toLowerCase().includes(term)
+      || (provider.models || []).some((model) => String(model.id || '').toLowerCase().includes(term) || String(model.name || '').toLowerCase().includes(term));
+    const rank = (provider) => {
+      if (!raw) return 0;
+      const id = provider.id.toLowerCase();
+      if (id === raw) return 0;
+      if (terms.some((term) => id === term)) return 1;
+      if (terms.some((term) => id.startsWith(term) || provider.name.toLowerCase().startsWith(term))) return 2;
+      if (terms.some((term) => has(provider, term))) return 3;
+      return 9;
+    };
+    return wizard.providers
+      .filter((provider) => !raw || terms.some((term) => has(provider, term)))
+      .map((provider, index) => ({ provider, index, rank: rank(provider) }))
+      .sort((a, b) => a.rank - b.rank || a.index - b.index)
+      .map((item) => item.provider);
+  };
 
   const list = h('div', { class: 'wizard-providers' });
+  const resultHint = h('div', { class: 'wizard-provider-hint muted small' }, '');
   const renderList = () => {
     if (!wizard.providers) {
       list.replaceChildren(h('div', { class: 'muted small', style: 'padding:8px' }, '加载供应商目录…'));
       return;
     }
-    const query = wizard.providerQuery.trim().toLowerCase();
-    const items = wizard.providers
-      .filter((provider) => !query || provider.name.toLowerCase().includes(query) || provider.id.includes(query))
-      .slice(0, 12);
+    const matched = matchedProviders();
+    const items = matched.slice(0, 12);
+    resultHint.textContent = wizard.providerQuery.trim() && matched.length
+      ? `匹配 ${matched.length} 个供应商，显示前 ${items.length} 个`
+      : '';
     list.replaceChildren(
       ...items.map((provider) =>
         h('div', {
           class: `wizard-provider${wizard.selectedProvider?.id === provider.id ? ' active' : ''}`,
           onclick: () => { selectProvider(provider.id).catch((err) => toast(err.message, true)); },
         },
-          h('span', {}, provider.name),
+          h('span', { class: 'wizard-provider-name' }, provider.name),
           h('span', { class: 'meta' }, `${provider.modelCount} 个模型`),
         ),
       ),
     );
+    if (!items.length) {
+      list.replaceChildren(h('div', { class: 'muted small', style: 'padding:8px' }, '没找到供应商；可以点下方「自定义地址」填写自己的接口。'));
+    }
   };
   search.addEventListener('input', () => { wizard.providerQuery = search.value; renderList(); });
   if (!wizard.providers) ensureProviders().then(renderList).catch(() => renderList());
@@ -11081,19 +11924,34 @@ function modelStep() {
       ),
     ));
   }
-  parts.push(h('div', { class: 'field' }, h('span', {}, '供应商'), search, list));
-  if (wizard.selectedProvider && (wizard.selectedProvider.costHint || wizard.selectedProvider.keyUrl)) {
-    parts.push(h('div', { class: 'hint-box' },
-      wizard.selectedProvider.recommended ? h('span', { class: 'chip' }, '推荐') : null,
-      wizard.selectedProvider.costHint ? ` 成本档位：${wizard.selectedProvider.costHint}` : '',
-      wizard.selectedProvider.keyUrl
-        ? h('div', { style: 'margin-top:6px' }, h('a', { href: wizard.selectedProvider.keyUrl, target: '_blank', rel: 'noreferrer' }, '去获取 API Key'))
-        : null,
-      wizard.selectedProvider.pricingUrl
-        ? h('a', { style: 'margin-left:12px', href: wizard.selectedProvider.pricingUrl, target: '_blank', rel: 'noreferrer' }, '查看价格')
-        : null,
-    ));
-  }
+  const selected = wizard.selectedProvider;
+  /** 右侧详情卡：选择后展示当前供应商的信息和操作入口。 */
+  const detail = h('div', { class: 'wizard-provider-detail' },
+    selected
+      ? h('div', { class: 'wizard-provider-detail-head' },
+          h('div', { class: 'wizard-provider-detail-name' }, selected.name || selected.id),
+          selected.recommended ? h('span', { class: 'chip mini' }, '推荐') : null,
+          selected.costHint ? h('span', { class: 'chip mini' }, `成本 ${selected.costHint}`) : null,
+        )
+      : h('div', { class: 'wizard-provider-detail-head wizard-provider-detail-empty' }, '在左侧选一个供应商'),
+    selected
+      ? h('div', { class: 'muted small' }, `${selected.models?.length || 0} 个模型 · ${selected.api || '使用默认接口'}`)
+      : null,
+    selected && (selected.keyUrl || selected.pricingUrl)
+      ? h('div', { class: 'wizard-provider-detail-links' },
+          selected.keyUrl
+            ? h('a', { class: 'link-btn', href: selected.keyUrl, target: '_blank', rel: 'noreferrer' }, '获取 API Key ↗')
+            : null,
+          selected.pricingUrl
+            ? h('a', { class: 'link-btn', href: selected.pricingUrl, target: '_blank', rel: 'noreferrer' }, '查看价格 ↗')
+            : null,
+        )
+      : null,
+  );
+  parts.push(
+    h('div', { class: 'field' }, h('span', {}, '供应商'), search, resultHint, list),
+    detail,
+  );
 
   if (wizard.customMode) {
     const name = h('input', { value: wizard.data.model.providerName || '', placeholder: '供应商名称，例如公司网关', oninput: (event) => { wizard.data.model.providerName = event.target.value; } });

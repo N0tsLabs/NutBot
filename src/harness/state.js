@@ -33,7 +33,7 @@ import {
 import { defaultWorkerConfig, normalizeWorkerConfig } from './workers/registry.js';
 import { badRequest, notFound } from '../core/errors.js';
 
-const RESERVED = ['harness/', 'config/', 'device/', 'skill/', 'schedule/', 'mcp/', 'team/', 'event/'];
+const RESERVED = ['harness/', 'config/', 'device/', 'skill/', 'schedule/', 'mcp/', 'team/', 'event/', 'flow/', 'flow-run/', 'pid/'];
 
 function normalizeRoundtableModels(value) {
   return (Array.isArray(value) ? value : [])
@@ -424,6 +424,15 @@ export class HarnessState {
     if (patch.bargeIn !== undefined) next.bargeIn = Boolean(patch.bargeIn);
     if (patch.echoGuard !== undefined) next.echoGuard = Boolean(patch.echoGuard);
     if (patch.sttFormat !== undefined) next.sttFormat = patch.sttFormat === 'lines' ? 'lines' : 'json';
+    // 声纹（文字版，最小实现）：只作为减少误唤醒的辅助信号，不是安全边界。
+    if (patch.voiceprintEnabled !== undefined) next.voiceprintEnabled = Boolean(patch.voiceprintEnabled);
+    if (patch.voiceprintPrint !== undefined) next.voiceprintPrint = String(patch.voiceprintPrint || '').slice(0, 20000);
+    if (patch.voiceprintSamples !== undefined) next.voiceprintSamples = Math.max(0, Number(patch.voiceprintSamples) || 0);
+    if (patch.voiceprintThreshold !== undefined) {
+      const threshold = Number(patch.voiceprintThreshold);
+      if (Number.isFinite(threshold)) next.voiceprintThreshold = Math.min(0.99, Math.max(0.1, threshold));
+    }
+    if (patch.voiceprintUpdatedAt !== undefined) next.voiceprintUpdatedAt = String(patch.voiceprintUpdatedAt || '');
     next.updatedAt = new Date().toISOString();
     this.set('voice/config', next);
     return next;
@@ -924,7 +933,7 @@ function normalizeClock(value, fallback) {
 
 function normalizeEventRule(value = {}) {
   const event = EVENT_TYPES.includes(String(value.event)) ? String(value.event) : 'task.failed';
-  const action = ['notify', 'task', 'skill'].includes(String(value.action)) ? String(value.action) : 'notify';
+  const action = ['notify', 'task', 'skill', 'flow'].includes(String(value.action)) ? String(value.action) : 'notify';
   const executor = ['agent', 'shell'].includes(String(value.executor)) ? String(value.executor) : 'agent';
   return {
     id: String(value.id || '').slice(0, 60),
@@ -936,6 +945,8 @@ function normalizeEventRule(value = {}) {
     executor,
     command: String(value.command || '').slice(0, 4000),
     skill: String(value.skill || '').slice(0, 64),
+    flowId: String(value.flowId || '').slice(0, 48),
+    flowParams: value.flowParams && typeof value.flowParams === 'object' ? value.flowParams : {},
     deviceId: String(value.deviceId || '').slice(0, 64),
     cooldownMin: Math.max(0, Math.min(24 * 60, Number(value.cooldownMin) || 0)),
     updatedAt: value.updatedAt || new Date().toISOString(),

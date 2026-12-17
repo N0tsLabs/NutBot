@@ -1,4 +1,4 @@
-<!doctype html>
+﻿<!doctype html>
 <html lang="zh-CN">
   <head>
     <meta charset="utf-8" />
@@ -15,7 +15,7 @@
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-title" content="坚果助手" />
     <link rel="stylesheet" href="/tokens.css?v=1" />
-    <link rel="stylesheet" href="/style.css?v=45" />
+    <link rel="stylesheet" href="/style.css?v=47" />
     <link rel="stylesheet" href="/ui-components.css?v=12" />
   </head>
   <body>
@@ -32,17 +32,16 @@
       <form id="login-form" class="login-card" autocomplete="off">
         <img class="login-logo" src="/icon.png?v=2" alt="" />
         <h1>坚果助手</h1>
-        <p class="muted">这里要填的是浏览器访问令牌（uiToken），不是设备加入密码。</p>
+        <p class="muted">输入密码，进入你的坚果。</p>
         <label>
-          <span>访问令牌 · uiToken</span>
-          <input id="token-input" type="password" placeholder="例如 mKf_xxxxxxxxxxxxxxxx" required />
+          <span>密码</span>
+          <input id="token-input" type="password" placeholder="输入密码" autocomplete="current-password" required />
         </label>
         <details class="login-help">
-          <summary>在哪里找到这个令牌？</summary>
-          <p>打开软件数据目录里的 <code>harness.json</code>，复制 <code>uiToken</code> 字段。</p>
+          <summary>忘了密码？</summary>
+          <p>密码保存在本机，查看方式：打开数据目录里的 <code>harness.json</code>，找 <code>uiToken</code> 一栏。</p>
           <p>Windows 服务版：<code>%APPDATA%\NutBotServer\harness.json</code></p>
           <p>便携版 / 源码运行：软件目录下的 <code>harness.json</code></p>
-          <p>「加入密码」是另一台设备连接主机时用的，不填在这里。</p>
         </details>
         <button type="submit" class="primary">进入</button>
         <p id="login-error" class="error"></p>
@@ -78,6 +77,10 @@
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M12 7v5l3 2"/></svg>
             <span class="nav-label">自动化</span>
           </button>
+          <button data-route="flows" title="流程">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="6" height="6" rx="1.5"/><rect x="15" y="14" width="6" height="6" rx="1.5"/><path d="M9 7h4a2 2 0 0 1 2 2v5"/></svg>
+            <span class="nav-label">流程</span><span class="nav-badge hidden" id="nav-badge-flows"></span>
+          </button>
           <button data-route="memory" title="记忆">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 4 7l8 4 8-4-8-4z"/><path d="M4 12l8 4 8-4"/><path d="M4 17l8 4 8-4"/></svg>
             <span class="nav-label">记忆</span>
@@ -97,6 +100,7 @@
         </nav>
 
         <div id="live-workers" class="live-workers hidden"></div>
+        <div id="live-flows" class="live-flows hidden"></div>
 
         <div class="sidebar-foot">
           <div id="update-widget" class="update-widget" hidden></div>
@@ -165,6 +169,6 @@
     <script src="/polyfills.js?v=1"></script>
     <script src="/brand-icons.js?v=4"></script>
     <script src="/ui-components.js?v=9"></script>
-    <script type="module" src="/app.js?v=65"></script>
+    <script type="module" src="/app.js?v=68"></script>
   </body>
 </html>
