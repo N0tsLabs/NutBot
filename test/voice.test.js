@@ -184,12 +184,13 @@ test('朗读：自动朗读回复；说话时打断，并清空待播队列', ()
   const engine = fakeEngine();
   const service = new VoiceService({ core: fakeCore({}, []), engine });
 
-  service.onChatEvent({ type: 'message', message: { role: 'assistant', kind: 'text', text: '第一句' } });
+  service.voiceRunId = 'run-test';
+  service.onChatEvent({ type: 'message', message: { role: 'assistant', kind: 'text', text: '第一句', runId: 'run-test' } });
   assert.equal(service.status().speaking, true);
   assert.deepEqual(engine.calls, ['speak:第一句']);
 
   // 正在朗读时又来一条：进队列，不打断
-  service.onChatEvent({ type: 'message', message: { role: 'assistant', kind: 'text', text: '第二句' } });
+  service.onChatEvent({ type: 'message', message: { role: 'assistant', kind: 'text', text: '第二句', runId: 'run-test' } });
   assert.equal(engine.calls.length, 1);
 
   // 用户按说话键：立即打断，队列清空
@@ -218,7 +219,8 @@ test('朗读完成后接着播队列里的下一条', () => {
 test('自动朗读关闭时，助手消息不发声', () => {
   const engine = fakeEngine();
   const service = new VoiceService({ core: fakeCore({ autoSpeak: false }, []), engine });
-  service.onChatEvent({ type: 'message', message: { role: 'assistant', kind: 'text', text: '不该读' } });
+  service.voiceRunId = 'run-test';
+  service.onChatEvent({ type: 'message', message: { role: 'assistant', kind: 'text', text: '不该读', runId: 'run-test' } });
   assert.deepEqual(engine.calls, []);
 });
 
@@ -515,7 +517,8 @@ test('Edge 客户端朗读：助手消息通过 voice.speak 事件发给网页',
   };
   const service = new VoiceService({ core, engine: fakeEngine() });
   service.start();
-  events.emit('chat.event', { type: 'message', message: { role: 'assistant', kind: 'text', text: '你好呀' } });
+  service.voiceRunId = 'run-test';
+  events.emit('chat.event', { sessionId: 'main', type: 'message', message: { role: 'assistant', kind: 'text', text: '你好呀', runId: 'run-test' } });
   assert.deepEqual(emitted, ['你好呀']);
   assert.equal(service.status().phase, 'speaking');
   service.stop();

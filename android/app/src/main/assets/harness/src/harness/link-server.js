@@ -20,6 +20,7 @@ import { initSse, sendJson, writeSse } from './http.js';
 import { completeJoin, JoinChallenges } from './join.js';
 import { checkPeerRpc } from './peer-rpc-policy.js';
 import { RateLimiter } from '../core/rate-limit.js';
+import { clientIpFrom, setTrustedProxies, trustedProxiesFrom, trustedProxyListNow } from './request-ip.js';
 
 const ONLINE_TTL_MS = 30_000;
 const RPC_TIMEOUT_MS = 15_000;
@@ -39,6 +40,8 @@ export class LinkServer {
     // 加入接口限流：challenge 防刷，complete 只对失败计数并锁定。
     this.joinLimiter = new RateLimiter({ max: 30, windowMs: 60_000, lockMs: 600_000 });
     this.joinFailLimiter = new RateLimiter({ max: 8, windowMs: 60_000, lockMs: 600_000 });
+    this.trustedProxies = trustedProxiesFrom(options.settings);
+    setTrustedProxies(this.trustedProxies);
     /** @type {Map<string, any>} deviceId -> SSE response */
     this.channels = new Map();
     /** @type {Map<string, { resolve: Function, timer: NodeJS.Timeout }>} */
@@ -467,7 +470,7 @@ function hashToken(token) {
 }
 
 function requestIp(req) {
-  return String(req?.socket?.remoteAddress || 'unknown').replace(/^::ffff:/, '');
+  return clientIpFrom(req, trustedProxyListNow());
 }
 
 function rateLimited(retryAfterMs) {

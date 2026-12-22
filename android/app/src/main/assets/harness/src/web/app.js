@@ -51,22 +51,22 @@ const SCHEDULE_STATUS = {
 };
 const ROUTES = [
   ["assistant", "对话"],
-  ["voice", "语音"],
   ["approvals", "审批"],
   ["console", "办公室"],
   ["automation", "自动化"],
+  ["flows", "流程"],
   ["memory", "记忆"],
   ["connect", "连接"],
   ["settings", "设置"]
 ];
 const PAGE_META = {
   assistant: ["对话", "和它说一句话，它自己决定做什么"],
-  voice: ["语音", "只显示它听到的内容，不会自动发给 AI"],
   approvals: ["审批", "需要你决定的动作，手机和电脑共用同一个收件箱"],
   console: ["办公室", "所有会话的实时状态"],
   connect: ["连接", "设备与渠道：把手机、电脑和 IM 接进来"],
   memory: ["记忆", "它记住的关于你的事，所有设备同步"],
   automation: ["自动化", "定时任务、技能与 MCP 配置"],
+  flows: ["流程", "可复用的多步任务模板：看每一步执行到哪了、完成百分比"],
   settings: ["设置", "助理、安全、备份与关于"],
   devices: ["设备", "当前接入的设备与在线状态"],
   channels: ["渠道", "把助手接进 QQ、飞书、企业微信、Telegram"],
@@ -148,7 +148,11 @@ const TOOL_LABELS = {
   cancel_task: "取消任务",
   finish_task: "结束任务",
   update_goal: "更新目标",
-  present_plan: "给出计划"
+  present_plan: "给出计划",
+  manage_flow: "管理流程",
+  todo_write: "更新计划",
+  memory_episode: "保存事件摘要",
+  memory_undo: "撤销记忆"
 };
 const TOOL_ICONS = {
   list_devices: "🖥",
@@ -180,7 +184,11 @@ const TOOL_ICONS = {
   cancel_task: "⛔",
   finish_task: "✅",
   update_goal: "🎯",
-  present_plan: "📋"
+  present_plan: "📋",
+  manage_flow: "🧭",
+  todo_write: "📝",
+  memory_episode: "📔",
+  memory_undo: "↩️"
 };
 const TOOL_ACTIVITY = {
   read_file: "正在读取文件",
@@ -204,7 +212,9 @@ const TOOL_ACTIVITY = {
   phone_open_app: "正在打开手机 App",
   phone_current: "正在看手机前台",
   send_photo: "正在发送图片",
-  screenshot_computer: "正在截电脑屏幕"
+  screenshot_computer: "正在截电脑屏幕",
+  manage_flow: "正在管理流程",
+  todo_write: "正在更新计划"
 };
 function toolActivity(name) {
   if (!name) return "正在处理";
@@ -320,11 +330,14 @@ const state = {
   bootstrap: null,
   server: null,
   devices: [],
+  deviceRoles: { roles: [], options: [] },
   tasks: [],
   skills: [],
   tasksLoading: false,
   memoryQuery: "",
   memoryTab: "you",
+  memoryToday: { day: "", items: [], episodes: [] },
+  memoryTimer: null,
   modelQuery: "",
   modelTab: "providers",
   team: { employees: [], presets: [], loaded: false },
@@ -369,17 +382,18 @@ const state = {
     lastRun: null,
     quickModels: null,
     hasMore: false,
-    outboxCount: 0
+    outboxCount: 0,
+    todos: []
   },
   voice: {
-    ptt: false,
-    hotkey: "Ctrl+Shift+Space",
     status: null,
     phase: "idle",
     audio: null,
     queue: [],
     playing: false,
     objectUrl: "",
+    speechId: "",
+    lastQueuedSpeechId: "",
     muted: false
   },
   update: { status: "idle" },
@@ -395,7 +409,15 @@ const state = {
   goPlan: localStorage.getItem("n0ts.goPlan") || "go",
   roundtable: null,
   roundtableDraft: null,
-  roundtableQuery: ""
+  roundtableQuery: "",
+  flows: {
+    defs: [],
+    runs: [],
+    loading: false,
+    updatedAt: "",
+    openRunId: "",
+    timer: null
+  }
 };
 const $ = (selector, root = document) => root.querySelector(selector);
 const view = () => $("#view");
@@ -925,7 +947,7 @@ async function api(path, options = {}) {
   }
   if (response.status === 401) {
     if (state.route !== "login") showLogin();
-    throw new Error("访问令牌无效");
+    throw new Error("密码不正确");
   }
   if (!response.ok) {
     const error = new Error(((_a2 = data == null ? void 0 : data.error) == null ? void 0 : _a2.message) || `HTTP ${response.status}`);
@@ -988,7 +1010,7 @@ async function boot() {
     $("#boot").innerHTML = `<p>无法连接本机内核：${String(err.message)}</p>`;
     return;
   }
-  if (!state.bootstrap.initialized) {
+  if (!state.bootstrap.initialized && state.bootstrap.mode !== "server") {
     showWizard();
     return;
   }
@@ -1010,8 +1032,10 @@ async function boot() {
   }
   showApp();
   (_d2 = (_c2 = window.NutBotNative) == null ? void 0 : _c2.onReady) == null ? void 0 : _d2.call(_c2);
+  if (!EMBED_CHAT) navigate(location.hash.slice(1) || (state.mode === "console" ? "console" : "assistant"), { push: false });
   await refreshAll();
   startApprovalsPolling();
+  void refreshFlows();
   (_f2 = (_e2 = window.n0tsDesktop) == null ? void 0 : _e2.onUpdateStatus) == null ? void 0 : _f2.call(_e2, (status) => {
     state.update = status || state.update;
     if ((status == null ? void 0 : status.status) === "available" && !state.updateNotified) {
@@ -1035,7 +1059,6 @@ async function boot() {
     if (state.route === "settings") render({ silent: true });
   });
   api("/api/voice/status").then((voice) => {
-    if (voice == null ? void 0 : voice.hotkey) state.voice.hotkey = voice.hotkey;
     applyVoiceState(voice);
   }).catch(() => {
   });
@@ -1055,7 +1078,7 @@ async function boot() {
     }
     return;
   }
-  navigate(location.hash.slice(1) || (state.mode === "console" ? "console" : "assistant"));
+  navigate(location.hash.slice(1) || (state.mode === "console" ? "console" : "assistant"), { push: false });
 }
 function storeToken(token) {
   state.token = token;
@@ -1181,6 +1204,14 @@ async function refreshDevices() {
     const { devices } = await api("/api/devices");
     state.devices = dedupeDevices(devices);
   } catch (err) {
+  }
+  try {
+    const data = await api("/api/device-roles");
+    state.deviceRoles = {
+      roles: data.roles || [],
+      options: data.options || []
+    };
+  } catch (e) {
   }
 }
 async function refreshTasks() {
@@ -1309,6 +1340,13 @@ function renderNavBadges() {
     approvalBadge.classList.toggle("hidden", !approvals);
     approvalBadge.title = approvals ? `${approvals} 项操作等你批准` : "";
   }
+  const flowsBadge = document.getElementById("nav-badge-flows");
+  if (flowsBadge) {
+    const running = activeFlowRuns().length;
+    flowsBadge.textContent = running ? String(running) : "";
+    flowsBadge.classList.toggle("hidden", !running);
+    flowsBadge.title = running ? `${running} 个流程正在运行` : "";
+  }
 }
 async function refreshApprovals() {
   var _a2, _b2, _c2;
@@ -1343,6 +1381,24 @@ function startApprovalsPolling() {
     });
   }, 8e3);
   void refreshApprovals();
+}
+function startMemoryPolling() {
+  if (state.memoryTimer) return;
+  state.memoryTimer = setInterval(async () => {
+    if (state.route !== "memory" || document.visibilityState !== "visible") return;
+    try {
+      const [today, episodes] = await Promise.all([
+        api("/api/memory/today").catch(() => null),
+        api("/api/memory/episodes?limit=10").catch(() => null)
+      ]);
+      if (!today || state.route !== "memory") return;
+      const next = { day: today.day || "", items: today.items || [], episodes: (episodes == null ? void 0 : episodes.episodes) || state.memoryToday.episodes || [] };
+      const changed = JSON.stringify(next) !== JSON.stringify(state.memoryToday);
+      state.memoryToday = next;
+      if (changed && state.memoryTab === "you") render({ silent: true });
+    } catch (e) {
+    }
+  }, 1e4);
 }
 function renderOfficeFooter() {
   var _a2, _b2;
@@ -1418,6 +1474,9 @@ function connectEvents() {
   source.addEventListener("schedule.updated", () => {
     if (state.route === "automation") render({ silent: true });
   });
+  source.addEventListener("flow.event", () => {
+    scheduleFlowsRefresh(200);
+  });
   source.addEventListener("chat.event", (event) => {
     var _a3, _b2, _c2, _d2, _e2, _f2, _g2;
     const payload = JSON.parse(event.data);
@@ -1439,24 +1498,26 @@ function connectEvents() {
     if (payload.type === "message" && ((_c2 = (_b2 = (_a3 = payload.message) == null ? void 0 : _a3.roundtable) == null ? void 0 : _b2.memo) == null ? void 0 : _c2.needsUser)) {
       notifyRoundtableDecision(payload.message);
     }
-    if (payload.type === "voice.partial") {
-      updateVoiceDemoPartial(payload.text || "");
-      return;
-    }
-    if (payload.type === "voice.heard") {
-      pushVoiceDemoFinal(payload.text || "", payload.at);
-      return;
-    }
     if (payload.type === "voice.state") {
       applyVoiceState(payload.voice || {});
       return;
     }
     if (payload.type === "voice.speak") {
-      queueVoiceSpeech(payload.text || "");
+      queueVoiceSpeech(payload.text || "", {
+        local: payload.local === true || payload.ack === true,
+        speechId: payload.speechId || ""
+      });
       return;
     }
     if (payload.type === "voice.stop") {
       stopVoiceAudio();
+      return;
+    }
+    if (payload.type === "todo.updated") {
+      if (payload.sessionId === current) {
+        state.chat.todos = Array.isArray(payload.todos) ? payload.todos : [];
+        scheduleChatRender();
+      }
       return;
     }
     if (payload.type === "approval" || payload.type === "approval.resolved") {
@@ -1468,6 +1529,7 @@ function connectEvents() {
       void refreshApprovals().then(() => {
         if (state.route === "approvals") render({ silent: true });
       });
+      scheduleFlowsRefresh(200);
     }
     if (sid !== current) return;
     if (payload.type === "run.start") {
@@ -1752,7 +1814,7 @@ function describeLoadError(err) {
     return "连接不上主机。请确认主机已启动、地址正确；客户端模式还需要这台设备能访问主机所在的网络。";
   }
   if (/timeout|超时/i.test(message)) return "主机响应超时。稍后重试；如果主机在休眠或网络很慢，先确认主机在线。";
-  if (/401|令牌|登录/i.test(message)) return "登录已失效，请重新进入坚果助手。";
+  if (/401|密码|令牌|登录/i.test(message)) return "登录已失效，请重新进入坚果助手。";
   return message || "未知错误";
 }
 function setPageProgress(active) {
@@ -1820,7 +1882,6 @@ async function render(options = {}) {
       if (route !== "login") state.pageCache.set(route, { node, at: Date.now() });
       container.replaceChildren(node);
     }
-    updateVoiceOrb();
     if (options.silent) container.scrollTop = scroll;
     if (activeId) {
       const element = document.getElementById(activeId);
@@ -2459,6 +2520,17 @@ function chatMessageNode(message, options = {}) {
   ) : null;
   const metaNode = message.compact || options.showMeta === false ? null : chatFootNode(message);
   const hasText = String(message.text || "").trim().length > 0 || Boolean(message.taskCard);
+  if (message.kind === "flow") {
+    return h(
+      "div",
+      { class: "chat-msg assistant flow-msg" },
+      h(
+        "div",
+        { class: "chat-bubble flow-bubble", dataset: { flowRunId: message.flowRunId || "" } },
+        flowCardBody(message.flowRunId)
+      )
+    );
+  }
   if (message.roundtable) {
     return h(
       "div",
@@ -2494,6 +2566,39 @@ function chatMessageNode(message, options = {}) {
     ) : null,
     images.length ? h("div", { class: "chat-image-block" }, images) : null
   );
+}
+function todoCardNode() {
+  const todos = state.chat.todos || [];
+  if (!todos.length) return null;
+  const done = todos.filter((item) => item.status === "completed").length;
+  const percent = todos.length ? Math.round(done / todos.length * 100) : 0;
+  const mark = { pending: "", in_progress: "◐", completed: "✓", cancelled: "×" };
+  const node = h(
+    "div",
+    { class: "chat-msg assistant todo-msg" },
+    h(
+      "div",
+      { class: "chat-bubble todo-bubble" },
+      h(
+        "div",
+        { class: "todo-head" },
+        h("b", {}, "当前计划"),
+        h("span", { class: "spacer" }),
+        h("span", { class: "todo-percent" }, `${done}/${todos.length} · ${percent}%`)
+      ),
+      h("div", { class: "flow-progress" }, h("i", { style: `width:${percent}%` })),
+      h("ol", { class: "todo-list" }, ...todos.map((item) => h(
+        "li",
+        { class: `todo-item todo-${item.status}` },
+        h("span", { class: `todo-mark ${item.status}` }, mark[item.status] || ""),
+        h("span", { class: "todo-text" }, item.content || ""),
+        item.status === "in_progress" ? h("span", { class: "todo-state" }, "进行中") : null
+      )))
+    )
+  );
+  node.dataset.key = "state:todo";
+  node.dataset.sig = `todo:${todos.map((item) => `${item.status}:${item.content}`).join("|")}`;
+  return node;
 }
 function runDetailNode(message, tools) {
   var _a2;
@@ -2710,12 +2815,14 @@ function chatNodes() {
     const inRun = message.role === "assistant" && Boolean(message.runId);
     const node = chatMessageNode(message, { showMeta: !inRun });
     nodes.push(keyed(node, message._key || `msg:${message.id}`, message._signature || messageSignature(message)));
-    if (inRun) {
+    if (inRun && message.kind !== "flow") {
       const tools = toolByRun.get(message.runId) || [];
       const bubble = node.querySelector(".chat-bubble");
       (bubble || node).appendChild(chatFootNode(message, tools));
     }
   });
+  const todoNode = todoCardNode();
+  if (todoNode) nodes.push(todoNode);
   if (state.chat.activity) {
     nodes.push(keyed(h(
       "div",
@@ -2882,6 +2989,7 @@ function renderChatList(options = {}) {
   }
   state.chat.nodeCache = nextCache;
   renderPendingActions();
+  renderChatFlows();
 }
 function updateStreamingBubble() {
   var _a2, _b2, _c2, _d2;
@@ -3102,7 +3210,7 @@ async function refreshChat(sid = state.chat.sessionId) {
   }
   const seq = ++chatLoadSeq;
   const [data, pending] = await Promise.all([
-    api(`/api/chat/messages?limit=60&sid=${encodeURIComponent(sid)}`),
+    api(`/api/chat/messages?limit=60&sid=${encodeURIComponent(sid)}&todos=1`),
     api("/api/approvals").catch(() => null)
   ]);
   if (seq !== chatLoadSeq || sid !== state.chat.sessionId) return;
@@ -3115,6 +3223,10 @@ async function refreshChat(sid = state.chat.sessionId) {
   );
   state.chat.hasMore = Boolean(data.hasMore);
   state.chat.loaded = true;
+  state.chat.todos = Array.isArray(data.todos) ? data.todos : [];
+  if (fetched.some((message) => message.kind === "flow")) {
+    if (!(state.flows.runs || []).length) void refreshFlows();
+  }
   const known = new Set(state.chat.approvals.map((item) => item.id));
   for (const item of (pending == null ? void 0 : pending.approvals) || []) {
     if ((item.sessionId || "main") !== sid || known.has(item.id)) continue;
@@ -3161,6 +3273,7 @@ async function refreshSessions() {
   renderSessionList();
   renderRunningTasks();
   renderNavBadges();
+  renderLiveFlows();
   if (state.route === "console") renderOfficeFooter();
   updateThreadHead();
   updateChatMeta();
@@ -3193,9 +3306,493 @@ async function refreshLive() {
       loading: false
     };
     renderLiveWorkers();
+    void refreshFlows();
   } catch (e) {
     state.live.loading = false;
   }
+}
+const FLOW_STATUS_LABEL = {
+  running: ["进行中", "run"],
+  awaiting_task: ["等任务", "wait"],
+  done: ["已完成", "done"],
+  failed: ["失败", "bad"],
+  cancelled: ["已取消", "bad"]
+};
+const FLOW_STEP_LABEL = {
+  pending: ["待做", ""],
+  in_progress: ["进行中", "run"],
+  done: ["完成", "done"],
+  failed: ["失败", "bad"],
+  skipped: ["跳过", ""],
+  cancelled: ["取消", "bad"]
+};
+const FLOW_STEP_KIND = {
+  agent: "助手",
+  task: "任务",
+  manual: "手动"
+};
+async function refreshFlows() {
+  if (state.flows.loading) return;
+  state.flows.loading = true;
+  try {
+    const [defs, runs] = await Promise.all([
+      api("/api/flows").catch(() => ({ flows: state.flows.defs || [] })),
+      api("/api/flow-runs?limit=30").catch(() => ({ runs: state.flows.runs || [] }))
+    ]);
+    state.flows.defs = defs.flows || [];
+    state.flows.runs = runs.runs || [];
+    state.flows.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
+  } finally {
+    state.flows.loading = false;
+  }
+  renderLiveFlows();
+  renderNavBadges();
+  if (state.route === "flows") render({ silent: true });
+  if (state.route === "assistant" && document.querySelector(".flow-card-body")) {
+    refreshFlowCardBodies();
+  }
+  if (state.route === "assistant" && document.querySelector(".todo-msg")) {
+    renderChatList();
+  }
+}
+function scheduleFlowsRefresh(delay = 300) {
+  if (state.flows.timer) clearTimeout(state.flows.timer);
+  state.flows.timer = setTimeout(() => {
+    state.flows.timer = null;
+    void refreshFlows();
+  }, delay);
+}
+function activeFlowRuns() {
+  return (state.flows.runs || []).filter((run) => !["done", "failed", "cancelled"].includes(run.status));
+}
+function flowPercentBar(run, className = "flow-progress") {
+  const percent = Math.max(0, Math.min(100, Number(run == null ? void 0 : run.percent) || 0));
+  return h(
+    "div",
+    { class: className, role: "progressbar", "aria-valuemin": "0", "aria-valuemax": "100", "aria-valuenow": String(percent) },
+    h("i", { style: `width:${percent}%` })
+  );
+}
+function renderChatFlows() {
+  const box = document.getElementById("chat-flows");
+  if (!box) return;
+  const current = state.chat.sessionId || "main";
+  const runs = (state.flows.runs || []).filter((run) => (run.sessionId || "main") === current).slice(0, 3);
+  if (!runs.length) {
+    box.classList.add("hidden");
+    box.replaceChildren();
+    return;
+  }
+  box.classList.remove("hidden");
+  box.replaceChildren(...runs.map((run) => {
+    var _a2, _b2;
+    const [label, tone] = FLOW_STATUS_LABEL[run.status] || [run.status, ""];
+    const currentStep = (_a2 = run.steps) == null ? void 0 : _a2[run.currentStepIndex];
+    const active = !["done", "failed", "cancelled"].includes(run.status);
+    const actions = flowActionButtons(run);
+    return h(
+      "div",
+      { class: `chat-flow-card${active ? " active" : ""}` },
+      h(
+        "div",
+        { class: "chat-flow-head" },
+        h("span", { class: "chat-flow-name" }, run.flowName || "流程"),
+        h("span", { class: `task-tag ${tone === "bad" ? "error" : tone}` }, label),
+        h("span", { class: "chat-flow-step" }, currentStep ? `当前：${currentStep.title}` : `${run.completed}/${run.total} 步`),
+        h("span", { class: "spacer" }),
+        h("span", { class: "flow-percent" }, `${(_b2 = run.percent) != null ? _b2 : 0}%`),
+        ...actions
+      ),
+      flowPercentBar(run, "flow-progress chat-flow-progress")
+    );
+  }));
+}
+function flowStepRow(run, step) {
+  const [label, tone] = FLOW_STEP_LABEL[step.status] || ["待做", ""];
+  const isCurrent = step.id === run.currentStepId && !["done", "failed", "cancelled", "skipped"].includes(step.status);
+  const tail = [];
+  if (step.kind && step.kind !== "agent") tail.push(h("span", { class: "flow-step-kind" }, FLOW_STEP_KIND[step.kind] || step.kind));
+  if (step.taskId) {
+    tail.push(h("button", {
+      class: "ghost sm",
+      onclick: () => {
+        state.chat.sessionId = step.taskId;
+        state.chat.loaded = false;
+        navigate("assistant");
+      }
+    }, "看任务"));
+  }
+  return h(
+    "li",
+    { class: `flow-step flow-step-${step.status}${isCurrent ? " current" : ""}` },
+    h("span", { class: `flow-step-dot ${tone}` }, step.status === "done" ? "✓" : step.status === "failed" ? "!" : step.status === "cancelled" ? "×" : ""),
+    h("span", { class: "flow-step-title" }, step.title || step.id),
+    h("span", { class: "spacer" }),
+    tail,
+    h("span", { class: `flow-step-state ${tone}` }, label),
+    step.error ? h("div", { class: "flow-step-error" }, step.error) : null,
+    step.result && step.status === "done" ? h("div", { class: "flow-step-result" }, step.result) : null
+  );
+}
+function flowActionButtons(run, options = {}) {
+  var _a2;
+  const current = (_a2 = run.steps) == null ? void 0 : _a2[run.currentStepIndex];
+  const active = !["done", "failed", "cancelled"].includes(run.status);
+  const actions = [];
+  if (options.actions === false) return actions;
+  if (active && (current == null ? void 0 : current.kind) === "manual") {
+    actions.push(h("button", {
+      class: "sm primary",
+      onclick: async (event) => {
+        event.currentTarget.disabled = true;
+        try {
+          await api(`/api/flow-runs/${run.id}/complete`, { method: "POST", body: { stepId: current.id } });
+          await refreshFlows();
+        } catch (err) {
+          toast(err.message, true);
+          event.currentTarget.disabled = false;
+        }
+      }
+    }, "完成这一步"));
+  }
+  if (active) {
+    actions.push(h("button", {
+      class: "sm ghost",
+      title: "取消流程",
+      onclick: async (event) => {
+        event.currentTarget.disabled = true;
+        try {
+          await api(`/api/flow-runs/${run.id}/cancel`, { method: "POST" });
+          await refreshFlows();
+        } catch (err) {
+          toast(err.message, true);
+          event.currentTarget.disabled = false;
+        }
+      }
+    }, "取消"));
+  }
+  if (!active && run.status !== "done") {
+    actions.push(h("button", {
+      class: "sm ghost",
+      title: "从失败/取消的那一步重跑",
+      onclick: async (event) => {
+        event.currentTarget.disabled = true;
+        try {
+          await api(`/api/flow-runs/${run.id}/retry`, { method: "POST", body: {} });
+          await refreshFlows();
+        } catch (err) {
+          toast(err.message, true);
+          event.currentTarget.disabled = false;
+        }
+      }
+    }, "重跑这一步"));
+  }
+  return actions;
+}
+function flowRunCard(run, options = {}) {
+  var _a2, _b2, _c2, _d2;
+  const [label, tone] = FLOW_STATUS_LABEL[run.status] || [run.status, ""];
+  const current = (_a2 = run.steps) == null ? void 0 : _a2[run.currentStepIndex];
+  const active = !["done", "failed", "cancelled"].includes(run.status);
+  const actions = flowActionButtons(run, options);
+  return h(
+    "div",
+    { class: `flow-card${active ? " active" : ""}`, dataset: { runId: run.id } },
+    h(
+      "div",
+      { class: "flow-card-head" },
+      h("span", { class: "flow-card-title" }, run.flowName || "流程"),
+      h("span", { class: `task-tag ${tone === "bad" ? "error" : tone}` }, label),
+      h("span", { class: "spacer" }),
+      h("span", { class: "flow-percent" }, `${(_b2 = run.percent) != null ? _b2 : 0}%`)
+    ),
+    flowPercentBar(run),
+    h(
+      "div",
+      { class: "flow-card-meta muted small" },
+      `${(_c2 = run.completed) != null ? _c2 : 0}/${(_d2 = run.total) != null ? _d2 : 0} 步完成`,
+      current ? ` · 当前：${current.title}` : "",
+      run.deviceName ? ` · ${run.deviceName}` : "",
+      run.createdAt ? ` · ${fmtTime(run.createdAt)}` : ""
+    ),
+    h("ol", { class: "flow-steps" }, ...(run.steps || []).map((step) => flowStepRow(run, step))),
+    run.error && run.status !== "failed" ? h("div", { class: "flow-card-error" }, run.error) : null,
+    actions.length ? h("div", { class: "flow-card-actions" }, ...actions) : null
+  );
+}
+function flowCardBody(runId) {
+  const run = (state.flows.runs || []).find((item) => item.id === runId);
+  if (!run) return h("div", { class: "flow-card-body muted small" }, "流程进度加载中…");
+  return flowCardNode(run);
+}
+function flowCardNode(run) {
+  return h("div", { class: "flow-card-body" }, flowRunCard(run));
+}
+function refreshFlowCardBodies() {
+  var _a2, _b2;
+  for (const body of document.querySelectorAll(".flow-card-body")) {
+    const runId = ((_b2 = (_a2 = body == null ? void 0 : body.closest("[data-flow-run-id]")) == null ? void 0 : _a2.dataset) == null ? void 0 : _b2.flowRunId) || body.dataset.flowRunId;
+    if (!runId) continue;
+    const run = (state.flows.runs || []).find((item) => item.id === runId);
+    if (!run) continue;
+    body.replaceChildren(flowRunCard(run));
+  }
+}
+function flowView() {
+  const defs = state.flows.defs || [];
+  const runs = state.flows.runs || [];
+  const startForm = (flow) => (event) => {
+    const button = event.currentTarget;
+    const values = {};
+    const card = button.closest(".flow-def");
+    for (const input of (card == null ? void 0 : card.querySelectorAll("[data-flow-param]")) || []) {
+      values[input.dataset.flowParam] = input.value;
+    }
+    button.disabled = true;
+    api("/api/flow-runs", { method: "POST", body: { flowId: flow.id, params: values } }).then(async () => {
+      toast(`流程「${flow.name}」已启动`);
+      await refreshFlows();
+    }).catch((err) => {
+      toast(err.message, true);
+      button.disabled = false;
+    });
+  };
+  const defCard = (flow) => {
+    var _a2;
+    return h(
+      "div",
+      { class: "card flow-def", style: "display:grid;gap:12px" },
+      h(
+        "div",
+        { class: "row", style: "gap:10px;align-items:flex-start" },
+        h(
+          "div",
+          { style: "flex:1;min-width:0" },
+          h("div", { style: "font-weight:650" }, flow.name),
+          flow.description ? h("div", { class: "muted small", style: "margin-top:4px" }, flow.description) : null,
+          h("div", { class: "muted small mono", style: "margin-top:4px" }, `${flow.id} · ${((_a2 = flow.steps) == null ? void 0 : _a2.length) || 0} 步`)
+        ),
+        h("button", { class: "sm ghost", onclick: () => openFlowForm(flow) }, "编辑"),
+        h("button", {
+          class: "sm danger",
+          onclick: async () => {
+            const ok = await confirmDialog({ title: "删除流程", message: `删除流程「${flow.name}」？已有运行记录不受影响。`, confirmText: "删除", danger: true });
+            if (!ok) return;
+            try {
+              await api(`/api/flows/${encodeURIComponent(flow.id)}`, { method: "DELETE" });
+              toast("流程已删除");
+              await refreshFlows();
+            } catch (err) {
+              toast(err.message, true);
+            }
+          }
+        }, "删除")
+      ),
+      h("ol", { class: "flow-def-steps" }, ...(flow.steps || []).map(
+        (step, index) => h(
+          "li",
+          { class: "flow-def-step" },
+          h("span", { class: "flow-def-step-no" }, String(index + 1)),
+          h("span", { class: "flow-def-step-title" }, step.title),
+          h("span", { class: "flow-step-kind" }, FLOW_STEP_KIND[step.kind] || step.kind || "助手"),
+          h("span", { class: "spacer" }),
+          step.employee ? h("span", { class: "muted small" }, step.employee) : null
+        )
+      )),
+      (flow.params || []).length ? h(
+        "div",
+        { class: "flow-params", style: "display:grid;gap:8px" },
+        ...(flow.params || []).map((param) => h(
+          "label",
+          { class: "field", style: "margin:0" },
+          h("span", {}, `${param.name}${param.required ? " *" : ""}${param.description ? ` · ${param.description}` : ""}`),
+          h("input", { placeholder: param.description || param.name, dataset: { flowParam: param.name } })
+        ))
+      ) : null,
+      h(
+        "div",
+        { class: "row", style: "gap:8px" },
+        h("button", { class: "sm primary", onclick: startForm(flow) }, "启动流程"),
+        h("span", { class: "muted small" }, "启动后每一步的进度会实时显示在对话里和左侧「正在干活」")
+      )
+    );
+  };
+  const active = runs.filter((run) => !["done", "failed", "cancelled"].includes(run.status));
+  const history2 = runs.filter((run) => !active.includes(run));
+  return h(
+    "div",
+    { style: "display:grid;gap:16px" },
+    h(
+      "div",
+      { class: "toolbar" },
+      h("span", { class: "muted small" }, `${defs.length} 个流程 · ${active.length} 个正在运行`),
+      h("span", { class: "muted small" }, "也可以在对话里说「把这件事做成流程」，让助理帮你建"),
+      h("span", { class: "spacer" }),
+      h("button", { class: "ghost sm", onclick: () => refreshFlows() }, "刷新"),
+      h("button", { class: "primary sm", onclick: () => openFlowForm(null) }, "＋ 新建流程")
+    ),
+    active.length ? h("div", { class: "section-title" }, h("h2", {}, "正在运行")) : null,
+    ...active.map((run) => h("div", { class: "card", style: "padding:14px" }, flowRunCard(run))),
+    h("div", { class: "section-title" }, h("h2", {}, "流程模板")),
+    defs.length ? h("div", { style: "display:grid;gap:12px" }, ...defs.map(defCard)) : h("div", { class: "card empty" }, h("span", { class: "big" }, "🧭"), "还没有流程。新建一个，或让助理把常做的事做成流程。"),
+    h("div", { class: "section-title", style: "margin-top:8px" }, h("h2", {}, "运行记录")),
+    history2.length ? h("div", { style: "display:grid;gap:12px" }, ...history2.slice(0, 30).map((run) => h("div", { class: "card", style: "padding:14px" }, flowRunCard(run)))) : h("div", { class: "muted small" }, "还没有运行记录。")
+  );
+}
+function openFlowForm(flow = null) {
+  const name = h("input", { value: (flow == null ? void 0 : flow.name) || "", placeholder: "例如：每周汇报" });
+  const idInput = h("input", { value: (flow == null ? void 0 : flow.id) || "", placeholder: "留空自动生成（字母、数字、点、横线）" });
+  const description = h("textarea", { rows: "2", placeholder: "这个流程做什么、什么时候用" }, (flow == null ? void 0 : flow.description) || "");
+  const stepsBox = h("div", { style: "display:grid;gap:8px" });
+  const paramsInput = h("input", { value: ((flow == null ? void 0 : flow.params) || []).map((item) => `${item.name}${item.required ? "*" : ""}`).join("，"), placeholder: "可选参数，逗号分隔，例如 week，company" });
+  const stepState = ((flow == null ? void 0 : flow.steps) || []).map((step) => ({
+    title: step.title || "",
+    kind: step.kind || "agent",
+    instructions: step.instructions || "",
+    employee: step.employee || ""
+  }));
+  if (!stepState.length) stepState.push({ title: "", kind: "agent", instructions: "", employee: "" });
+  const renderSteps = () => {
+    stepsBox.replaceChildren(...stepState.map((step, index) => h(
+      "div",
+      { class: "flow-form-step", dataset: { index: String(index) }, style: "display:grid;gap:6px;padding:10px;border:1px solid var(--line);border-radius:12px" },
+      h(
+        "div",
+        { class: "row", style: "gap:8px;align-items:center" },
+        h("span", { class: "muted small" }, `第 ${index + 1} 步`),
+        h("input", { value: step.title, placeholder: "步骤名，例如：收集数据", style: "flex:1", oninput: (event) => {
+          step.title = event.target.value;
+        } }),
+        h(
+          "select",
+          { onchange: (event) => {
+            step.kind = event.target.value;
+          } },
+          h("option", { value: "agent", selected: step.kind === "agent" }, "助手执行"),
+          h("option", { value: "task", selected: step.kind === "task" }, "新建任务"),
+          h("option", { value: "manual", selected: step.kind === "manual" }, "我来完成")
+        ),
+        h("button", {
+          class: "ghost sm",
+          title: "删除这一步",
+          onclick: () => {
+            stepState.splice(index, 1);
+            if (!stepState.length) stepState.push({ title: "", kind: "agent", instructions: "", employee: "" });
+            renderSteps();
+          }
+        }, "删除")
+      ),
+      h("textarea", { rows: "2", placeholder: "这一步具体做什么（会作为指令交给助手/任务）", oninput: (event) => {
+        step.instructions = event.target.value;
+      } }, step.instructions),
+      step.kind === "task" ? h("input", { value: step.employee, placeholder: "交给哪个员工（可选，留空用通用执行）", oninput: (event) => {
+        step.employee = event.target.value;
+      } }) : null
+    )));
+  };
+  renderSteps();
+  const submit = async () => {
+    const steps = stepState.filter((step) => step.title.trim() || step.instructions.trim()).map((step) => ({
+      id: "",
+      title: step.title.trim() || "步骤",
+      kind: step.kind,
+      instructions: step.instructions.trim(),
+      employee: step.kind === "task" ? step.employee.trim() : ""
+    }));
+    try {
+      if (!name.value.trim()) return toast("给流程起个名字", true);
+      if (!steps.length) return toast("至少要有 1 个步骤", true);
+      const params = paramsInput.value.split(/[,，\s]+/u).map((item) => item.trim()).filter(Boolean).map((item) => ({
+        name: item.replace(/\*$/, ""),
+        required: item.endsWith("*")
+      }));
+      await api("/api/flows", {
+        method: "POST",
+        body: {
+          id: idInput.value.trim() || (flow == null ? void 0 : flow.id) || "",
+          name: name.value.trim(),
+          description: description.value.trim(),
+          steps,
+          params
+        }
+      });
+      closeModal();
+      toast("流程已保存");
+      await refreshFlows();
+    } catch (err) {
+      toast(err.message, true);
+    }
+  };
+  openModal(h(
+    "div",
+    { class: "modal-shell" },
+    h("div", { class: "modal-head" }, h("h3", {}, flow ? "编辑流程" : "新建流程")),
+    h(
+      "div",
+      { class: "modal-body", style: "display:grid;gap:12px" },
+      h("div", { class: "field" }, h("span", {}, "名称"), name),
+      h("div", { class: "field" }, h("span", {}, "流程 id（可选）"), idInput),
+      h("div", { class: "field" }, h("span", {}, "说明"), description),
+      h(
+        "div",
+        { class: "field" },
+        h("span", {}, "步骤（按顺序执行）"),
+        stepsBox,
+        h("button", { class: "ghost sm", onclick: () => {
+          stepState.push({ title: "", kind: "agent", instructions: "", employee: "" });
+          renderSteps();
+        } }, "＋ 添加步骤")
+      ),
+      h("div", { class: "field" }, h("span", {}, "参数（可选，带 * 表示必填）"), paramsInput),
+      h("div", { class: "hint-box" }, "「助手执行」会在对话里开一轮模型；「新建任务」会开一个后台任务会话并等它完成；「我来完成」会停下来等你点完成。")
+    ),
+    h(
+      "div",
+      { class: "modal-foot" },
+      h("button", { class: "ghost", onclick: closeModal }, "取消"),
+      h("button", { class: "primary", onclick: submit }, "保存")
+    )
+  ));
+}
+function renderLiveFlows() {
+  const box = $("#live-flows");
+  if (!box) return;
+  const runs = activeFlowRuns().slice(0, 4);
+  if (!runs.length) {
+    box.classList.add("hidden");
+    box.replaceChildren();
+    return;
+  }
+  box.classList.remove("hidden");
+  box.replaceChildren(
+    h(
+      "div",
+      { class: "live-workers-head", role: "button", tabindex: "0", onclick: () => navigate("flows") },
+      h("b", {}, "正在跑的流程"),
+      h("span", { class: "spacer" }),
+      h("span", {}, String(runs.length))
+    ),
+    ...runs.map((run) => {
+      var _a2, _b2, _c2;
+      return h(
+        "button",
+        {
+          class: "live-task live-flow",
+          type: "button",
+          title: `${run.flowName} · ${run.completed}/${run.total} 步 · ${run.percent}%`,
+          onclick: () => navigate("flows")
+        },
+        h("span", { class: "live-task-title" }, run.flowName || "流程"),
+        h("span", { class: "flow-mini-bar" }, h("i", { style: `width:${Math.max(0, Math.min(100, Number(run.percent) || 0))}%` })),
+        h(
+          "span",
+          { class: "live-task-meta" },
+          h("span", { class: "dot run" }),
+          h("span", {}, `${run.completed}/${run.total} 步 · ${(_a2 = run.percent) != null ? _a2 : 0}%${((_c2 = (_b2 = run.steps) == null ? void 0 : _b2[run.currentStepIndex]) == null ? void 0 : _c2.title) ? ` · ${run.steps[run.currentStepIndex].title}` : ""}`)
+        )
+      );
+    })
+  );
 }
 function engineMetaOf(id) {
   return state.workers.find((worker) => worker.id === id) || state.workers.find((worker) => worker.id === "builtin") || { id: id || "builtin", name: id || "内置", icon: id || "builtin", color: "#959595", available: true };
@@ -5069,160 +5666,20 @@ async function addChatImage(file) {
     toast(err.message, true);
   }
 }
-function matchesHotkey(event, accelerator) {
-  const parts = String(accelerator || "").split("+").map((part) => part.trim().toLowerCase()).filter(Boolean);
-  if (!parts.length) return false;
-  const key = parts.pop();
-  const needCtrl = parts.includes("ctrl") || parts.includes("control");
-  const needAlt = parts.includes("alt");
-  const needShift = parts.includes("shift");
-  const needMeta = parts.includes("meta") || parts.includes("cmd") || parts.includes("command");
-  const eventKey = event.key === " " ? "space" : String(event.key || "").toLowerCase();
-  return eventKey === key && event.ctrlKey === needCtrl && event.altKey === needAlt && event.shiftKey === needShift && event.metaKey === needMeta;
-}
-function updatePttButton() {
-  var _a2;
-  const button = $("#chat-mic");
-  if (!button) return;
-  const active = Boolean((_a2 = state.voice.status) == null ? void 0 : _a2.enabled) || state.voice.phase && state.voice.phase !== "idle";
-  button.textContent = state.voice.ptt ? "🎤 正在听…" : active ? "🎤 说话" : "🎤 按住说话";
-  button.classList.toggle("recording", state.voice.ptt || state.voice.phase === "listening");
-}
-const VOICE_PHASE_LABEL = {
-  idle: "语音待命",
-  listening: "我在听",
-  thinking: "正在想",
-  speaking: "正在说",
-  error: "语音出错",
-  wake: "我在"
-};
 function applyVoiceState(voice = {}) {
   if (!voice || typeof voice !== "object") return;
   state.voice.status = voice;
-  if (voice.hotkey) state.voice.hotkey = voice.hotkey;
   state.voice.phase = voice.phase || (voice.running ? "listening" : "idle");
   if (state.voice.phase !== "speaking") stopVoiceAudio({ quiet: true, server: false });
-  updateVoiceOrb();
-  syncVoiceDemo(voice);
 }
-function updateVoiceOrb() {
-  const orb = $("#voice-orb");
-  if (!orb) return;
-  const status = state.voice.status || {};
-  const phase = state.voice.phase || "idle";
-  const visible = Boolean(status.enabled) || phase !== "idle";
-  orb.classList.toggle("hidden", !visible);
-  orb.dataset.phase = phase;
-  orb.setAttribute("aria-label", VOICE_PHASE_LABEL[phase] || "语音");
-  const label = orb.querySelector(".voice-orb-label");
-  if (label) label.textContent = VOICE_PHASE_LABEL[phase] || "语音";
-  const hint = orb.querySelector(".voice-orb-hint");
-  if (hint) {
-    hint.textContent = phase === "speaking" ? "点一下停止" : phase === "listening" ? "直接说话，不用再喊唤醒词" : "";
-  }
-  const button = $("#chat-mic");
-  if (button) {
-    const active = Boolean(status.enabled) || phase !== "idle";
-    button.textContent = state.voice.ptt ? "🎤 正在听…" : active ? "🎤 说话" : "🎤 按住说话";
-    button.classList.toggle("recording", state.voice.ptt || phase === "listening");
-  }
-}
-const voiceDemo = { finals: [], partial: "" };
-let voiceDemoAutoTried = false;
-function voiceDemoSeed(history2 = []) {
-  if (voiceDemo.finals.length) return;
-  for (const entry of history2) {
-    const text = String((entry == null ? void 0 : entry.text) || "").trim();
-    if (!text) continue;
-    voiceDemo.finals.push({
-      text,
-      at: entry.at || (/* @__PURE__ */ new Date()).toISOString(),
-      ms: Date.parse(entry.at) || Date.now()
-    });
-  }
-  if (voiceDemo.finals.length > 80) voiceDemo.finals = voiceDemo.finals.slice(-80);
-}
-function updateVoiceDemoPartial(text) {
-  voiceDemo.partial = String(text || "").trim();
-  const el = document.getElementById("voice-demo-partial");
-  if (!el) return;
-  el.textContent = voiceDemo.partial || "等待你说话…";
-  el.classList.toggle("live", Boolean(voiceDemo.partial));
-}
-function pushVoiceDemoFinal(text, at) {
-  const value = String(text || "").trim();
-  if (!value) return;
-  const now = Date.now();
-  const last = voiceDemo.finals[voiceDemo.finals.length - 1];
-  if (last && last.text === value && now - last.ms < 1200) return;
-  voiceDemo.finals.push({ text: value, at: at || new Date(now).toISOString(), ms: now });
-  if (voiceDemo.finals.length > 80) voiceDemo.finals.shift();
-  updateVoiceDemoPartial("");
-  renderVoiceDemoFinals();
-}
-function renderVoiceDemoFinals() {
-  const box = document.getElementById("voice-demo-finals");
-  if (!box) return;
-  const items = voiceDemo.finals.slice().reverse();
-  if (!items.length) {
-    box.replaceChildren(h(
-      "div",
-      { class: "voice-demo-empty muted small" },
-      "还没有识别记录。点「开始识别」后直接说话即可。"
-    ));
-    return;
-  }
-  box.replaceChildren(...items.map((item) => h(
-    "div",
-    { class: "voice-demo-item" },
-    h("span", { class: "voice-demo-time muted small" }, fmtTime(item.at)),
-    h("span", { class: "voice-demo-text" }, item.text)
-  )));
-}
-function syncVoiceDemo(voice = state.voice.status) {
-  const status = voice || {};
-  const running = Boolean(status.running);
-  const enabled = Boolean(status.enabled);
-  const toggle = document.getElementById("voice-demo-toggle");
-  if (toggle) {
-    toggle.textContent = running ? "暂停识别" : enabled ? "继续识别" : "开始识别";
-    toggle.classList.toggle("primary", !running);
-  }
-  const dot = document.getElementById("voice-demo-dot");
-  if (dot) dot.classList.toggle("on", running);
-  const meta = document.getElementById("voice-demo-meta");
-  if (meta) {
-    const bits = [running ? "正在监听" : enabled ? "已暂停" : "未开启"];
-    if (status.engine) bits.push("引擎 " + status.engine);
-    if (status.inputDevice) bits.push("麦克风 " + status.inputDevice);
-    if (status.wakeWord) bits.push("唤醒词「" + status.wakeWord + "」");
-    bits.push(status.chatEnabled ? "会送入对话" : "仅识别，不送入对话");
-    if (status.lastError) bits.push(status.lastError);
-    meta.textContent = bits.join(" · ");
-  }
-}
-async function toggleVoiceDemo() {
-  const status = state.voice.status || {};
-  const next = !status.running;
-  const button = document.getElementById("voice-demo-toggle");
-  if (button) button.disabled = true;
-  try {
-    const result = await api("/api/voice/config", { method: "PUT", body: { enabled: next } });
-    applyVoiceState(result);
-    syncVoiceDemo(result);
-    toast(result.running ? "语音识别已开启，直接说话即可" : "语音识别已暂停");
-  } catch (err) {
-    toast(err.message, true);
-  } finally {
-    if (button) button.disabled = false;
-  }
-}
-function queueVoiceSpeech(text) {
+function queueVoiceSpeech(text, options = {}) {
   var _a2;
   const value = String(text || "").trim();
   if (!value || state.voice.muted) return;
   if ((_a2 = state.voice.status) == null ? void 0 : _a2.consoleOpen) return;
-  state.voice.queue.push(value);
+  const queuedId = String(options.speechId || "");
+  state.voice.queue.push({ text: value, local: options.local === true, speechId: queuedId });
+  if (queuedId) state.voice.lastQueuedSpeechId = queuedId;
   if (!state.voice.playing) void playNextVoice();
 }
 async function playNextVoice() {
@@ -5230,13 +5687,15 @@ async function playNextVoice() {
   if (state.voice.playing) return;
   if (!state.voice.queue.length) return;
   const generation = state.voice.generation || 0;
-  const text = state.voice.queue.shift();
+  const item = state.voice.queue.shift();
+  const text = typeof item === "string" ? item : String((item == null ? void 0 : item.text) || "");
+  const localOnly = typeof item === "object" && (item == null ? void 0 : item.local) === true;
   state.voice.playing = true;
   state.voice.phase = "speaking";
-  updateVoiceOrb();
+  state.voice.speechId = typeof item === "object" && (item == null ? void 0 : item.speechId) ? String(item.speechId) : "";
   try {
     let played = false;
-    if (((_a2 = state.voice.status) == null ? void 0 : _a2.ttsProvider) !== "system") {
+    if (!localOnly && ((_a2 = state.voice.status) == null ? void 0 : _a2.ttsProvider) !== "system") {
       const response = await fetch("/api/voice/tts", {
         method: "POST",
         headers: {
@@ -5264,6 +5723,7 @@ async function playNextVoice() {
         else finishVoicePlayback();
       };
       audio.onerror = () => {
+        if (generation !== (state.voice.generation || 0)) return;
         cleanupVoiceAudio();
         state.voice.playing = false;
         finishVoicePlayback();
@@ -5286,6 +5746,7 @@ async function playNextVoice() {
       else finishVoicePlayback();
     }
   } catch (err) {
+    if (generation !== (state.voice.generation || 0)) return;
     state.voice.playing = false;
     if (typeof speechSynthesis !== "undefined") {
       try {
@@ -5303,11 +5764,13 @@ async function playNextVoice() {
       } catch (e) {
       }
     }
+    if (generation !== (state.voice.generation || 0)) return;
     if (state.voice.queue.length) void playNextVoice();
     else finishVoicePlayback();
   }
 }
 function cleanupVoiceAudio() {
+  var _a2, _b2;
   if (state.voice.audio) {
     try {
       state.voice.audio.pause();
@@ -5322,14 +5785,20 @@ function cleanupVoiceAudio() {
     }
     state.voice.objectUrl = "";
   }
+  try {
+    (_b2 = (_a2 = window.speechSynthesis) == null ? void 0 : _a2.cancel) == null ? void 0 : _b2.call(_a2);
+  } catch (e) {
+  }
 }
 function finishVoicePlayback() {
   var _a2;
   cleanupVoiceAudio();
   state.voice.playing = false;
   state.voice.phase = ((_a2 = state.voice.status) == null ? void 0 : _a2.enabled) ? "listening" : "idle";
-  updateVoiceOrb();
-  api("/api/voice/spoken", { method: "POST" }).catch(() => {
+  const speechId = state.voice.speechId;
+  state.voice.speechId = "";
+  state.voice.lastQueuedSpeechId = "";
+  api("/api/voice/spoken", { method: "POST", body: speechId ? { speechId } : {} }).catch(() => {
   });
 }
 function stopVoiceAudio(options = {}) {
@@ -5337,26 +5806,13 @@ function stopVoiceAudio(options = {}) {
   cleanupVoiceAudio();
   state.voice.playing = false;
   state.voice.queue = [];
+  const speechId = state.voice.lastQueuedSpeechId || state.voice.speechId;
+  state.voice.speechId = "";
+  state.voice.lastQueuedSpeechId = "";
   if (!options.quiet) toast("已停止朗读");
   if (!options.server) return;
-  api("/api/voice/spoken", { method: "POST" }).catch(() => {
+  api("/api/voice/spoken", { method: "POST", body: speechId ? { speechId } : {} }).catch(() => {
   });
-}
-async function toggleVoiceMode() {
-  if (state.voice.phase === "speaking" || state.voice.playing) {
-    stopVoiceAudio({ server: true });
-    return;
-  }
-  const status = state.voice.status || {};
-  const next = !status.enabled;
-  try {
-    const result = await api("/api/voice/config", { method: "PUT", body: { enabled: next } });
-    applyVoiceState(result);
-    if (next && !result.running) toast(result.reason || "语音没有启动成功，请检查麦克风", true);
-    else toast(next ? "语音已开启，喊唤醒词或直接说话" : "语音已关闭");
-  } catch (err) {
-    toast(err.message, true);
-  }
 }
 async function previewVoice(voice) {
   var _a2;
@@ -5377,17 +5833,14 @@ async function previewVoice(voice) {
     const audio = new Audio(url);
     state.voice.audio = audio;
     state.voice.phase = "speaking";
-    updateVoiceOrb();
     audio.onended = () => {
       var _a3;
       cleanupVoiceAudio();
       state.voice.phase = ((_a3 = state.voice.status) == null ? void 0 : _a3.enabled) ? "listening" : "idle";
-      updateVoiceOrb();
     };
     await audio.play();
   } catch (err) {
     state.voice.phase = ((_a2 = state.voice.status) == null ? void 0 : _a2.enabled) ? "listening" : "idle";
-    updateVoiceOrb();
     if (typeof speechSynthesis !== "undefined") {
       try {
         const utterance = new SpeechSynthesisUtterance("你好，我是坚果。现在的声音你听得清楚吗？");
@@ -5400,43 +5853,6 @@ async function previewVoice(voice) {
     }
     toast(err.message || "试听失败", true);
   }
-}
-function nativeVoiceBridge() {
-  return window.NutBotNative && typeof window.NutBotNative.startVoice === "function" ? window.NutBotNative : null;
-}
-async function startPushToTalk() {
-  if (state.voice.ptt) return;
-  state.voice.ptt = true;
-  state.voice.phase = "listening";
-  updatePttButton();
-  updateVoiceOrb();
-  const native = nativeVoiceBridge();
-  if (native) {
-    native.startVoice();
-    return;
-  }
-  try {
-    await api("/api/voice/ptt", { method: "POST", body: { action: "start" } });
-  } catch (err) {
-    state.voice.ptt = false;
-    updatePttButton();
-    toast(err.message, true);
-  }
-}
-function stopPushToTalk() {
-  if (!state.voice.ptt) return;
-  state.voice.ptt = false;
-  updatePttButton();
-  updateVoiceOrb();
-  const native = nativeVoiceBridge();
-  if (native) {
-    native.stopVoice();
-    return;
-  }
-  setTimeout(() => {
-    api("/api/voice/ptt", { method: "POST", body: { action: "stop" } }).catch(() => {
-    });
-  }, 900);
 }
 async function sendSuggestedText(text) {
   const input = $("#chat-input");
@@ -5508,7 +5924,6 @@ async function sendChat() {
   }
 }
 window.NutBotVoice = (text) => {
-  state.voice.ptt = false;
   const value = String(text || "").trim();
   if (!value) return;
   const input = $("#chat-input");
@@ -6461,72 +6876,6 @@ const views = {
     setTimeout(() => sendOfficeAuth(frame), 150);
     return frame;
   },
-  async voice() {
-    let status = state.voice.status || null;
-    try {
-      status = await api("/api/voice/status");
-      applyVoiceState(status);
-    } catch (e) {
-    }
-    voiceDemoSeed((status == null ? void 0 : status.heardHistory) || []);
-    if (!voiceDemo.partial && (status == null ? void 0 : status.partial)) voiceDemo.partial = status.partial;
-    const toggle = h("button", { id: "voice-demo-toggle", class: "primary", onclick: () => toggleVoiceDemo() }, "开始识别");
-    const clear = h("button", {
-      class: "ghost",
-      onclick: () => {
-        voiceDemo.finals = [];
-        voiceDemo.partial = "";
-        updateVoiceDemoPartial("");
-        renderVoiceDemoFinals();
-      }
-    }, "清空记录");
-    const live = h(
-      "div",
-      { class: "voice-demo-live" },
-      h(
-        "div",
-        { class: "voice-demo-live-head" },
-        h("span", { id: "voice-demo-dot", class: "voice-demo-dot" }),
-        h("span", { class: "muted small" }, "实时识别")
-      ),
-      h("div", { id: "voice-demo-partial", class: "voice-demo-partial" }, "等待你说话…")
-    );
-    setTimeout(() => {
-      updateVoiceDemoPartial(voiceDemo.partial);
-      renderVoiceDemoFinals();
-      syncVoiceDemo(status || state.voice.status);
-      if (!voiceDemoAutoTried && !(status == null ? void 0 : status.running)) {
-        voiceDemoAutoTried = true;
-        setTimeout(() => {
-          var _a2;
-          if (state.route === "voice" && !((_a2 = state.voice.status) == null ? void 0 : _a2.running)) void toggleVoiceDemo();
-        }, 350);
-      }
-    }, 0);
-    return h(
-      "div",
-      { class: "voice-demo" },
-      h(
-        "div",
-        { class: "voice-demo-head" },
-        h(
-          "div",
-          {},
-          h("h2", {}, "语音识别测试"),
-          h("p", { class: "muted small", style: "margin:4px 0 0" }, "这里只做识别测试；真正的语音对话在中控台。")
-        ),
-        h("div", { class: "row", style: "gap:8px" }, toggle, clear)
-      ),
-      live,
-      h(
-        "div",
-        { class: "voice-demo-hint muted small" },
-        "直接说话即可，不用喊唤醒词。中控台开启「语音直接送入对话」后，说话会进入对话；本页只显示识别结果。"
-      ),
-      h("div", { id: "voice-demo-finals", class: "voice-demo-finals" }),
-      h("div", { id: "voice-demo-meta", class: "muted small" }, "正在读取语音状态…")
-    );
-  },
   async approvals() {
     var _a2;
     await refreshApprovals();
@@ -6796,6 +7145,7 @@ const views = {
           });
         }
       }, chatNodes()),
+      h("div", { id: "chat-flows", class: "chat-flows hidden" }),
       h("div", { id: "pending-actions", class: "pending-actions hidden" }),
       h("div", { id: "running-tasks", class: "running-tasks hidden" }),
       h(
@@ -7099,6 +7449,8 @@ const views = {
     await refreshDevices();
     const isServer = ((_a2 = state.bootstrap) == null ? void 0 : _a2.mode) === "server";
     const self = (_b2 = state.bootstrap) == null ? void 0 : _b2.device;
+    const roleEntry = (device) => (state.deviceRoles.roles || []).find((item) => item.id === device.id);
+    let pendingRole = "full";
     const deviceCard = (device) => h(
       "div",
       { class: "card" },
@@ -7109,6 +7461,7 @@ const views = {
         h("strong", {}, device.name),
         device.self ? h("span", { class: "chip" }, "本机") : null,
         device.role === "server" ? h("span", { class: "chip" }, "主机") : null,
+        roleEntry(device) ? h("span", { class: "chip" }, `权限 · ${roleEntry(device).roleLabel}`) : null,
         h("span", { class: `chip ${device.online ? "done" : "bad"}` }, device.self ? "在线" : device.online ? "在线" : "离线")
       ),
       h(
@@ -7122,11 +7475,13 @@ const views = {
       device.self || device.role === "server" ? h(
         "div",
         { class: "row", style: "margin-top:12px" },
-        h("button", { class: "sm", onclick: () => editDevice(device) }, "重命名")
+        h("button", { class: "sm", onclick: () => editDevice(device) }, "重命名"),
+        isServer ? h("button", { class: "sm ghost", onclick: () => openRoleForm(device) }, "权限角色") : null
       ) : h(
         "div",
         { class: "row", style: "margin-top:12px" },
         h("button", { class: "sm", onclick: () => editDevice(device) }, "重命名"),
+        h("button", { class: "sm ghost", onclick: () => openRoleForm(device) }, "权限角色"),
         h("button", {
           class: "sm danger",
           onclick: async () => {
@@ -7269,8 +7624,29 @@ const views = {
               "div",
               { class: "muted small", style: "margin-top:4px" },
               `epoch ${((_g2 = (_f2 = state.bootstrap) == null ? void 0 : _f2.harness) == null ? void 0 : _g2.keyEpoch) || 1} · 移除设备后更换`
-            )
+            ),
+            h("div", { class: "muted small" }, "设备密钥（中继加密用的那一对）可以单独轮换，不用其它设备重新配对。")
           ),
+          h("button", {
+            class: "sm ghost",
+            onclick: async () => {
+              const ok = await confirmDialog({
+                title: "轮换设备密钥",
+                message: "这台设备会生成新的中继加密密钥对，并把公钥写入名册。",
+                detail: "其它设备随同步自动更新公钥；旧私钥保留有限份用于解历史消息。",
+                confirmText: "轮换"
+              });
+              if (!ok) return;
+              try {
+                const result = await api("/api/security/rotate-device-key", { method: "POST", body: {} });
+                toast(`设备密钥已轮换${result.delivered ? `；已通知 ${result.delivered} 台` : ""}`);
+                await refreshDevices();
+                render({ silent: true });
+              } catch (err) {
+                toast(err.message, true);
+              }
+            }
+          }, "轮换设备密钥"),
           h("button", {
             class: "sm danger",
             onclick: async () => {
@@ -7345,13 +7721,17 @@ const views = {
   },
   async memory() {
     var _a2, _b2, _c2, _d2, _e2, _f2;
+    startMemoryPolling();
     const query = new URLSearchParams({ limit: "100" });
     if (state.memoryQuery) query.set("q", state.memoryQuery);
-    const [data, profileData, harnessData] = await Promise.all([
+    const [data, profileData, harnessData, todayData, episodesData] = await Promise.all([
       api(`/api/memory?${query}`),
       api("/api/memory?prefix=profile%2F&limit=50"),
-      api("/api/harness")
+      api("/api/harness"),
+      api("/api/memory/today").catch(() => ({ day: "", items: [] })),
+      api("/api/memory/episodes?limit=10").catch(() => ({ episodes: [] }))
     ]);
+    state.memoryToday = { day: todayData.day || "", items: todayData.items || [], episodes: episodesData.episodes || [] };
     const userName = ((_a2 = harnessData.identity) == null ? void 0 : _a2.userName) || "";
     const search = debounce(() => render({ silent: true }), 260);
     const knownProfile = Object.fromEntries(
@@ -7415,6 +7795,46 @@ const views = {
     const visibleItems = data.items.filter((item) => state.memoryQuery || /^(profile|fact|journal)\//.test(item.key));
     const memoryLabel = (key) => key.startsWith("profile/") ? "关于你" : key.startsWith("fact/") ? "事实" : key.startsWith("journal/") ? "记录" : "记忆";
     const sourceLabel = (item) => item.value && item.value.source === "manual" ? "手动添加" : item.deviceId === selfId ? "本机对话" : "对话";
+    const sourceIdOf = (value) => value && typeof value === "object" ? String(value.sourceMessageId || value.source || "") : "";
+    const jumpToSource = async (value) => {
+      const sourceId = sourceIdOf(value);
+      if (!sourceId || sourceId === "manual") return;
+      let target = null;
+      for (const message of state.chat.messages || []) {
+        if (message.runId === sourceId || message.id === sourceId) {
+          target = message;
+          break;
+        }
+      }
+      if (!target && sourceId.startsWith("memory/")) {
+        const episode = (state.memoryToday.episodes || []).find((item) => item.key === sourceId || item.id === sourceId);
+        if (episode) {
+          toast(`事件摘要：${String(episode.text || "").slice(0, 80)}`);
+          return;
+        }
+      }
+      if (!target) {
+        state.chat.sessionId = "main";
+        state.chat.loaded = false;
+        navigate("assistant");
+        await refreshChat("main").catch(() => {
+        });
+        target = (state.chat.messages || []).find((message) => message.runId === sourceId || message.id === sourceId);
+      } else {
+        state.chat.sessionId = target.sessionId || "main";
+        state.chat.loaded = false;
+        navigate("assistant");
+      }
+      if (!target) {
+        toast("原消息已经不在了（可能被清空或归档）");
+        return;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 120));
+      const bubble = document.querySelector(`[data-key="run:${target.runId}"], [data-key="msg:${target.id}"]`);
+      bubble == null ? void 0 : bubble.scrollIntoView({ behavior: "smooth", block: "center" });
+      bubble == null ? void 0 : bubble.classList.add("highlight");
+      setTimeout(() => bubble == null ? void 0 : bubble.classList.remove("highlight"), 1600);
+    };
     const editItem = (item) => {
       const text = h("textarea", { rows: "4" });
       text.value = memoryEntryText(item.value);
@@ -7464,6 +7884,69 @@ const views = {
       "div",
       {},
       memoryTabs,
+      onlyMem("you", (() => {
+        const today = state.memoryToday || { day: "", items: [], episodes: [] };
+        const todayCard = h(
+          "div",
+          { class: "card memory-today", style: "display:grid;gap:10px" },
+          h(
+            "div",
+            { class: "row", style: "gap:8px;align-items:center" },
+            h(
+              "div",
+              { style: "flex:1;min-width:0" },
+              h("div", { style: "font-weight:650" }, "今天记住了什么"),
+              h("div", { class: "muted small", style: "margin-top:2px" }, `${today.day || "今天"} · ${today.items.length} 条新记忆`)
+            ),
+            today.items.length ? h("button", {
+              class: "sm ghost",
+              onclick: async (event) => {
+                const button = event.currentTarget;
+                button.disabled = true;
+                try {
+                  const result = await api("/api/memory/undo", { method: "POST", body: { day: today.day } });
+                  toast(result.message || "已撤销");
+                  render({ silent: true });
+                } catch (err) {
+                  toast(err.message, true);
+                  button.disabled = false;
+                }
+              }
+            }, "撤销今天记住的") : null,
+            h("button", {
+              class: "sm ghost",
+              onclick: async (event) => {
+                event.currentTarget.disabled = true;
+                try {
+                  const result = await api("/api/memory/restore", { method: "POST", body: { day: today.day } });
+                  toast(result.message || "已恢复");
+                  render({ silent: true });
+                } catch (err) {
+                  toast(err.message, true);
+                }
+              }
+            }, "恢复撤销")
+          ),
+          today.items.length ? h("div", { class: "memory-today-list" }, ...today.items.slice(0, 8).map((item) => h(
+            "div",
+            { class: "memory-today-item" },
+            h("span", { class: "memory-today-text" }, item.text),
+            item.sourceMessageId ? h("button", { class: "ghost sm", title: "回到原对话", onclick: () => void jumpToSource({ sourceMessageId: item.sourceMessageId }) }, "原话") : null
+          ))) : h("div", { class: "muted small" }, "今天还没有新记住的事。你说一句「记住…」或聊到关于你的事，会出现在这里。")
+        );
+        const episodesCard = today.episodes.length ? h(
+          "div",
+          { class: "card memory-episodes", style: "display:grid;gap:8px" },
+          h("div", { style: "font-weight:650" }, "事件摘要"),
+          ...today.episodes.slice(0, 6).map((episode) => h(
+            "div",
+            { class: "memory-episode-item" },
+            h("span", { class: "muted small mono" }, episode.day || ""),
+            h("span", { class: "memory-episode-text" }, episode.text)
+          ))
+        ) : null;
+        return h("div", { style: "display:grid;gap:12px" }, todayCard, episodesCard);
+      })()),
       onlyMem("assistant", [
         h(
           "div",
@@ -7625,7 +8108,12 @@ const views = {
                     {},
                     h("td", { class: "nowrap", title: item.key }, memoryLabel(item.key)),
                     h("td", {}, truncate(item.type === "list" ? (item.items || []).map((entry) => entry.text).join(" | ") : memoryEntryText(item.value), 90)),
-                    h("td", { class: "muted small" }, sourceLabel(item)),
+                    h(
+                      "td",
+                      { class: "muted small" },
+                      sourceLabel(item),
+                      sourceIdOf(item.value) && sourceIdOf(item.value) !== "manual" ? h("button", { class: "link-btn", title: "回到原对话", onclick: () => void jumpToSource(item.value) }, "原话") : null
+                    ),
                     h("td", { class: "muted small" }, fmtTime(item.updatedAt)),
                     h(
                       "td",
@@ -7689,6 +8177,10 @@ const views = {
       tabs,
       state.modelTab === "employees" ? teamView() : state.modelTab === "roundtable" ? h("div", {}, roundtableView(), decisionHistoryView()) : modelsProvidersView(data, catalog)
     );
+  },
+  async flows() {
+    await refreshFlows();
+    return flowView();
   },
   async automation() {
     var _a2, _b2, _c2, _d2, _e2, _f2, _g2, _h;
@@ -7985,7 +8477,7 @@ const views = {
     );
   },
   async settings() {
-    var _a2, _b2, _c2, _d2, _e2, _f2, _g2, _h, _i;
+    var _a2, _b2, _c2, _d2, _e2, _f2, _g2, _h, _i, _j;
     const [harness, config, permissions] = await Promise.all([
       api("/api/harness"),
       api("/api/config"),
@@ -7999,7 +8491,8 @@ const views = {
     const voiceStatus = await api("/api/voice/status").catch(() => ({
       supported: false,
       enabled: false,
-      wakeWord: "坚果",
+      wakeWord: "小坚果",
+      wakeReply: "在的",
       autoSpeak: true,
       ttsProvider: "edge",
       edgeVoice: "zh-CN-XiaoxiaoNeural",
@@ -8008,7 +8501,13 @@ const views = {
     }));
     const browser = await api("/api/browse/status").catch(() => ({ connected: false, installed: false, configured: false }));
     const voiceEnabled = switchInput({ checked: voiceStatus.enabled });
-    const voiceWake = h("input", { value: voiceStatus.wakeWord || "坚果", placeholder: "唤醒词，例如 坚果、贾维斯" });
+    const voiceWake = h("input", { value: voiceStatus.wakeWord || "小坚果", placeholder: "唤醒词，例如 小坚果、贾维斯" });
+    const voiceWakeReply = h("input", {
+      id: "set-voice-wake-reply",
+      value: (_a2 = voiceStatus.wakeReply) != null ? _a2 : "在的",
+      maxlength: 40,
+      placeholder: "在的"
+    });
     const voiceLang = menuSelect({
       value: voiceStatus.culture || "zh-CN",
       options: [
@@ -8036,7 +8535,6 @@ const views = {
     });
     const voiceContinuous = switchInput({ checked: voiceStatus.continuous !== false });
     const voiceBarge = switchInput({ checked: voiceStatus.bargeIn !== false });
-    const voiceHotkey = h("input", { value: voiceStatus.hotkey || "Ctrl+Shift+Space", placeholder: "例如 Ctrl+Shift+Space" });
     const channelData = await api("/api/channels").catch(() => ({ channels: [], koishi: null }));
     const deviceData = await api("/api/devices").catch(() => ({ devices: [] }));
     const deviceName2 = (id) => {
@@ -8317,7 +8815,7 @@ const views = {
       });
     }
     const notifyToggle = switchInput({
-      checked: ((_a2 = config.ui) == null ? void 0 : _a2.notify) !== false,
+      checked: ((_b2 = config.ui) == null ? void 0 : _b2.notify) !== false,
       onchange: () => {
         state.notifyEnabled = notifyToggle.checked;
         localStorage.setItem("n0ts.notify", state.notifyEnabled ? "1" : "0");
@@ -8358,9 +8856,9 @@ const views = {
     );
     const fileHistoryNode = await fileHistoryCard();
     const balanceCfg = config.balance || {};
-    const minCny = h("input", { type: "number", min: "0", step: "1", value: String((_b2 = balanceCfg.minBalanceCny) != null ? _b2 : 10), style: "width:110px" });
-    const minUsd = h("input", { type: "number", min: "0", step: "1", value: String((_c2 = balanceCfg.minBalanceUsd) != null ? _c2 : 3), style: "width:110px" });
-    const minQuota = h("input", { type: "number", min: "1", max: "100", value: String((_d2 = balanceCfg.minQuotaPercent) != null ? _d2 : 15), style: "width:110px" });
+    const minCny = h("input", { type: "number", min: "0", step: "1", value: String((_c2 = balanceCfg.minBalanceCny) != null ? _c2 : 10), style: "width:110px" });
+    const minUsd = h("input", { type: "number", min: "0", step: "1", value: String((_d2 = balanceCfg.minBalanceUsd) != null ? _d2 : 3), style: "width:110px" });
+    const minQuota = h("input", { type: "number", min: "1", max: "100", value: String((_e2 = balanceCfg.minQuotaPercent) != null ? _e2 : 15), style: "width:110px" });
     const saveBalanceConfig = async (event) => {
       const button = event.currentTarget;
       button.disabled = true;
@@ -8405,7 +8903,7 @@ const views = {
             "工作区内自动执行；工作区外、跨设备、手机和配置变更默认需要你批准。"
           )
         ),
-        h("button", { class: "sm primary", onclick: () => navigate("approvals") }, `审批收件箱${((_e2 = permissions == null ? void 0 : permissions.approvals) == null ? void 0 : _e2.count) ? ` · ${permissions.approvals.count}` : ""}`)
+        h("button", { class: "sm primary", onclick: () => navigate("approvals") }, `审批收件箱${((_f2 = permissions == null ? void 0 : permissions.approvals) == null ? void 0 : _f2.count) ? ` · ${permissions.approvals.count}` : ""}`)
       ),
       h(
         "div",
@@ -8415,9 +8913,9 @@ const views = {
         capabilityRow("跨设备操作", "需要批准", "warn"),
         capabilityRow("手机操作", "需要批准", "warn"),
         capabilityRow("配置变更", "需要批准", "warn"),
-        capabilityRow("完全权限", ((_f2 = permissions == null ? void 0 : permissions.summary) == null ? void 0 : _f2.fullAccess) ? "已开启" : "关闭", ((_g2 = permissions == null ? void 0 : permissions.summary) == null ? void 0 : _g2.fullAccess) ? "danger" : "ok")
+        capabilityRow("完全权限", ((_g2 = permissions == null ? void 0 : permissions.summary) == null ? void 0 : _g2.fullAccess) ? "已开启" : "关闭", ((_h = permissions == null ? void 0 : permissions.summary) == null ? void 0 : _h.fullAccess) ? "danger" : "ok")
       ),
-      ((_h = permissions == null ? void 0 : permissions.devices) == null ? void 0 : _h.length) ? h(
+      ((_i = permissions == null ? void 0 : permissions.devices) == null ? void 0 : _i.length) ? h(
         "div",
         { style: "display:grid;gap:6px" },
         h("div", { class: "muted small" }, "设备能力"),
@@ -8882,7 +9380,13 @@ const views = {
             h("div", { class: "field" }, h("span", {}, "唤醒词（多个用逗号分隔）"), voiceWake),
             h("div", { class: "field" }, h("span", {}, "识别语言"), voiceLang.el)
           ),
-          h("div", { class: "field" }, h("span", {}, "按住说话快捷键"), voiceHotkey),
+          h(
+            "div",
+            { class: "field" },
+            h("span", {}, "唤醒即时回应（留空关闭）"),
+            voiceWakeReply
+          ),
+          h("div", { class: "muted small" }, "只喊唤醒词并停一下，就用本机音色播报这句短应答提示可以说话了；一口气继续说命令时不会插嘴打断你。留空关闭。"),
           h(
             "div",
             { class: "grid", style: "grid-template-columns:1fr 1fr" },
@@ -8920,16 +9424,15 @@ const views = {
                     body: {
                       enabled: voiceEnabled.checked,
                       wakeWord: voiceWake.value,
+                      wakeReply: voiceWakeReply.value,
                       culture: voiceLang.value,
                       autoSpeak: voiceSpeak.checked,
-                      hotkey: voiceHotkey.value,
                       ttsProvider: voiceProvider.value,
                       edgeVoice: voiceEdge.value,
                       continuous: voiceContinuous.checked,
                       bargeIn: voiceBarge.checked
                     }
                   });
-                  state.voice.hotkey = voiceHotkey.value.trim() || "Ctrl+Shift+Space";
                   applyVoiceState(result);
                   toast(result.running ? "语音已开启，正在监听" : "语音设置已保存");
                 } catch (err) {
@@ -8937,6 +9440,66 @@ const views = {
                 }
               }
             }, "保存语音设置")
+          ),
+          h(
+            "div",
+            { class: "card", style: "display:grid;gap:10px;background:var(--surface-2)" },
+            h("div", { style: "font-weight:650" }, "文字相似度（实验，非声纹）"),
+            h("div", { class: "muted small" }, "只比较两段文字的词面相似度，不能识别说话人，也不会过滤唤醒或命令；仅用于手动校验。真正的说话人验证需要声学模型，任何情况下都不是安全边界。"),
+            h("div", { class: "muted small" }, (voiceStatus == null ? void 0 : voiceStatus.voiceprintEnrolled) ? `已录入 ${voiceStatus.voiceprintSamples || 1} 次 · 阈值 ${voiceStatus.voiceprintThreshold || 0.6}` : "还没有录入声纹"),
+            h(
+              "div",
+              { class: "row", style: "gap:8px;flex-wrap:wrap" },
+              h("input", { id: "voiceprint-sample", placeholder: "读一句固定的话，例如：请用自然语速读这句话，我帮你记住我的声音。", style: "flex:1;min-width:220px" }),
+              h("button", {
+                class: "ghost sm",
+                onclick: async (event) => {
+                  const input = document.getElementById("voiceprint-sample");
+                  const text = String((input == null ? void 0 : input.value) || "").trim();
+                  if (text.length < 6) return toast("至少说一句完整的话（6 个字以上）", true);
+                  event.currentTarget.disabled = true;
+                  try {
+                    const result = await api("/api/voice/voiceprint/enroll", { method: "POST", body: { text } });
+                    toast(`声纹已录入（第 ${result.samples} 次）`);
+                    render({ silent: true });
+                  } catch (err) {
+                    toast(err.message, true);
+                    event.currentTarget.disabled = false;
+                  }
+                }
+              }, "录入声纹"),
+              h("button", {
+                class: "ghost sm",
+                onclick: async (event) => {
+                  event.currentTarget.disabled = true;
+                  try {
+                    await api("/api/voice/voiceprint/disable", { method: "POST", body: {} });
+                    toast("声纹已关闭");
+                    render({ silent: true });
+                  } catch (err) {
+                    toast(err.message, true);
+                    event.currentTarget.disabled = false;
+                  }
+                }
+              }, "关闭声纹"),
+              h("button", {
+                class: "ghost sm",
+                onclick: async (event) => {
+                  const input = document.getElementById("voiceprint-sample");
+                  const text = String((input == null ? void 0 : input.value) || "").trim();
+                  if (!text) return toast("先输入一句话再校验", true);
+                  event.currentTarget.disabled = true;
+                  try {
+                    const result = await api("/api/voice/voiceprint/verify", { method: "POST", body: { text } });
+                    toast(result.checked ? `相似度 ${result.similarity}（阈值 ${result.threshold}）：${result.passed ? "通过" : "不通过"}` : `未开启/未录入（${result.reason}）`, !result.passed);
+                  } catch (err) {
+                    toast(err.message, true);
+                  } finally {
+                    event.currentTarget.disabled = false;
+                  }
+                }
+              }, "校验相似度")
+            )
           )
         )
       ]),
@@ -9034,7 +9597,7 @@ const views = {
           "div",
           { class: "card about-card" },
           h("div", { class: "about-row" }, h("span", {}, "产品"), h("strong", {}, "NutBot（坚果助手）")),
-          h("div", { class: "about-row" }, h("span", {}, "版本"), h("strong", {}, ((_i = state.bootstrap) == null ? void 0 : _i.version) || "0.0.1")),
+          h("div", { class: "about-row" }, h("span", {}, "版本"), h("strong", {}, ((_j = state.bootstrap) == null ? void 0 : _j.version) || "0.0.1")),
           h("div", { class: "about-row" }, h("span", {}, "你的助理"), h("strong", {}, harness.harness.profile.name || "坚果")),
           h("div", { class: "about-note" }, "开源项目，源码与问题反馈都在 GitHub。"),
           h(
@@ -10591,11 +11154,19 @@ function openCustomProvider() {
 function openJoinPassword() {
   var _a2, _b2;
   const enabled = Boolean((_b2 = (_a2 = state.bootstrap) == null ? void 0 : _a2.harness) == null ? void 0 : _b2.joinEnabled);
-  const input = h("input", { type: "password", placeholder: enabled ? "新密码" : "密码", autocomplete: "new-password" });
+  const input = h("input", { type: "password", placeholder: enabled ? "新密码（至少 12 位）" : "密码（至少 12 位）", autocomplete: "new-password" });
+  const generate = () => {
+    const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789";
+    const bytes = new Uint8Array(20);
+    crypto.getRandomValues(bytes);
+    input.value = [...bytes].map((byte) => alphabet[byte % alphabet.length]).join("");
+    input.type = "text";
+  };
   const submit = async () => {
     var _a3;
     const password = input.value;
     if (!password) return toast("密码不能为空", true);
+    if (password.length < 12) return toast("加入密码至少 12 位", true);
     try {
       await api("/api/security/join-password", { method: "POST", body: { password, reset: enabled } });
       if ((_a3 = state.bootstrap) == null ? void 0 : _a3.harness) state.bootstrap.harness.joinEnabled = true;
@@ -10622,16 +11193,56 @@ function openJoinPassword() {
         enabled ? "改完后，新设备要用新密码加入；已加入的设备不受影响。" : "设置后，同一网络的新设备会发现这台电脑，输入密码就能加入。"
       ),
       h("div", { class: "field" }, h("span", {}, "密码"), input),
-      h("div", { class: "hint-box" }, "密码不会明文保存。")
+      h("div", { class: "hint-box" }, "密码不会明文保存；至少 12 位，建议点「生成」用随机长密码。")
     ),
     h(
       "div",
       { class: "modal-foot" },
+      h("button", { class: "ghost", onclick: generate }, "生成"),
       h("button", { class: "ghost", onclick: closeModal }, "取消"),
       h("button", { class: "primary", onclick: submit }, enabled ? "保存新密码" : "设置密码")
     )
   ));
   setTimeout(() => input.focus(), 30);
+}
+function openRoleForm(device) {
+  var _a2;
+  const current = ((_a2 = (state.deviceRoles.roles || []).find((item) => item.id === device.id)) == null ? void 0 : _a2.role) || "full";
+  const options = (state.deviceRoles.options || []).length ? state.deviceRoles.options : [
+    { role: "full", label: "完全权限" },
+    { role: "member", label: "普通成员" },
+    { role: "read", label: "只读" }
+  ];
+  const select = h("select", {}, ...options.map((item) => h("option", { value: item.role, selected: item.role === current }, item.label)));
+  const submit = async () => {
+    var _a3;
+    try {
+      await api("/api/device-roles", { method: "POST", body: { deviceId: device.id, role: select.value } });
+      closeModal();
+      toast(`「${device.name}」权限已设为 ${((_a3 = options.find((item) => item.role === select.value)) == null ? void 0 : _a3.label) || select.value}`);
+      await refreshDevices();
+      render({ silent: true });
+    } catch (err) {
+      toast(err.message, true);
+    }
+  };
+  openModal(h(
+    "div",
+    { class: "modal-shell" },
+    h("div", { class: "modal-head" }, h("h3", {}, `「${device.name}」的权限角色`)),
+    h(
+      "div",
+      { class: "modal-body" },
+      h("div", { class: "field" }, h("span", {}, "权限角色"), select),
+      h("div", { class: "hint-box" }, "完全权限：可以操作其它设备、修改共享配置和处理审批。普通成员：可以对话、查看和操作自己的工作区，但不能跨设备遥控或改共享配置。只读：只能对话和查看。")
+    ),
+    h(
+      "div",
+      { class: "modal-foot" },
+      h("button", { class: "ghost", onclick: closeModal }, "取消"),
+      h("button", { class: "primary", onclick: submit }, "保存")
+    )
+  ));
 }
 const PERSONA_PRESETS = {
   concise: {
@@ -11197,12 +11808,14 @@ $("#login-form").addEventListener("submit", async (event) => {
       body: JSON.stringify({ token })
     });
     const data = await response.json();
-    if (!response.ok) throw new Error(((_a2 = data == null ? void 0 : data.error) == null ? void 0 : _a2.message) || "令牌无效");
+    if (!response.ok) throw new Error(((_a2 = data == null ? void 0 : data.error) == null ? void 0 : _a2.message) || "密码不正确");
     storeToken(token);
     showApp();
+    const targetRoute = location.hash.slice(1) || (state.mode === "console" ? "console" : "assistant");
+    navigate(targetRoute, { push: false });
     await refreshAll();
     connectEvents();
-    navigate(location.hash.slice(1) || (state.mode === "console" ? "console" : "assistant"));
+    if (state.route === targetRoute) render({ silent: false });
   } catch (err) {
     error.textContent = err.message;
   }
@@ -11316,8 +11929,8 @@ function modeStep() {
     { class: "wizard-body" },
     h(
       "div",
-      { class: "row", style: "gap:12px;margin-bottom:4px" },
-      h("span", { style: "font-size:34px" }, "🥜"),
+      { class: "row", style: "gap:12px;margin-bottom:4px;align-items:center" },
+      h("img", { class: "wizard-logo", src: "/icon.png?v=2", alt: "", width: "44", height: "44" }),
       h(
         "div",
         {},
@@ -11328,11 +11941,10 @@ function modeStep() {
     h(
       "div",
       { class: "wizard-choice wizard-choice-three" },
-      choice("◉", "仅本机使用", "数据只在这台电脑，不需要配置其他设备。", "local"),
-      choice("✦", "创建主机", "这台电脑保存数据，其他设备可以加入。", "create"),
-      choice("⇄", "加入另一台设备", "连接到已有的主机，共用同一份记忆。", "join")
-    ),
-    h("p", { class: "muted small" }, "只在本机用选第一个；以后想让电脑或手机一起用，再到「连接」页设置密码即可。")
+      choice("◉", "仅本机使用", "这台电脑独立保存全部数据，不连接其他设备；之后可在「连接」页打开联机。", "local"),
+      choice("✦", "创建主机", "这台电脑当主机保存共享数据，同一局域网的其他电脑、手机可以加入。", "create"),
+      choice("⇄", "加入另一台设备", "连到已有的主机或另一台单机设备，共用同一份人格、记忆和会话；需要对方地址和加入密码。", "join")
+    )
   );
 }
 function wizardBody(id) {
@@ -11422,7 +12034,7 @@ async function ensureProviders() {
   if (wizard.providers) return;
   if (wizard.loadingProviders) return wizard.loadingProviders;
   wizard.loadingProviders = (async () => {
-    const data = await apiPublic("/api/setup/catalog?limit=300");
+    const data = await apiPublic("/api/setup/catalog?limit=1000");
     wizard.providers = data.providers || [];
     if (!wizard.localLoaded) {
       wizard.localLoaded = true;
@@ -11464,16 +12076,44 @@ async function selectProvider(id) {
   renderWizard();
 }
 function modelStep() {
-  var _a2;
-  const search = h("input", { class: "wizard-provider-search", placeholder: "搜索供应商，例如 deepseek / openai / claude", value: wizard.providerQuery });
+  var _a2, _b2;
+  const search = h("input", { class: "wizard-provider-search", placeholder: "搜索供应商或模型，例如 deepseek / openai / gpt / claude", value: wizard.providerQuery });
+  const SEARCH_ALIASES = {
+    gpt: ["openai", "gpt"],
+    chatgpt: ["openai", "gpt"],
+    千问: ["qwen", "alibaba"],
+    通义: ["qwen", "alibaba"],
+    文心: ["ernie", "baidu"],
+    豆包: ["doubao", "volcengine"],
+    智谱: ["zhipu", "glm"],
+    月之暗面: ["moonshot", "kimi"],
+    混元: ["hunyuan", "tencent"]
+  };
+  const matchedProviders = () => {
+    const raw = wizard.providerQuery.trim().toLowerCase();
+    const terms = raw ? [raw, ...SEARCH_ALIASES[raw] || []] : [];
+    const has = (provider, term) => provider.id.toLowerCase().includes(term) || provider.name.toLowerCase().includes(term) || (provider.models || []).some((model) => String(model.id || "").toLowerCase().includes(term) || String(model.name || "").toLowerCase().includes(term));
+    const rank = (provider) => {
+      if (!raw) return 0;
+      const id = provider.id.toLowerCase();
+      if (id === raw) return 0;
+      if (terms.some((term) => id === term)) return 1;
+      if (terms.some((term) => id.startsWith(term) || provider.name.toLowerCase().startsWith(term))) return 2;
+      if (terms.some((term) => has(provider, term))) return 3;
+      return 9;
+    };
+    return wizard.providers.filter((provider) => !raw || terms.some((term) => has(provider, term))).map((provider, index) => ({ provider, index, rank: rank(provider) })).sort((a, b) => a.rank - b.rank || a.index - b.index).map((item) => item.provider);
+  };
   const list = h("div", { class: "wizard-providers" });
+  const resultHint = h("div", { class: "wizard-provider-hint muted small" }, "");
   const renderList = () => {
     if (!wizard.providers) {
       list.replaceChildren(h("div", { class: "muted small", style: "padding:8px" }, "加载供应商目录…"));
       return;
     }
-    const query = wizard.providerQuery.trim().toLowerCase();
-    const items = wizard.providers.filter((provider) => !query || provider.name.toLowerCase().includes(query) || provider.id.includes(query)).slice(0, 12);
+    const matched = matchedProviders();
+    const items = matched.slice(0, 12);
+    resultHint.textContent = wizard.providerQuery.trim() && matched.length ? `匹配 ${matched.length} 个供应商，显示前 ${items.length} 个` : "";
     list.replaceChildren(
       ...items.map(
         (provider) => {
@@ -11486,12 +12126,15 @@ function modelStep() {
                 selectProvider(provider.id).catch((err) => toast(err.message, true));
               }
             },
-            h("span", {}, provider.name),
+            h("span", { class: "wizard-provider-name" }, provider.name),
             h("span", { class: "meta" }, `${provider.modelCount} 个模型`)
           );
         }
       )
     );
+    if (!items.length) {
+      list.replaceChildren(h("div", { class: "muted small", style: "padding:8px" }, "没找到供应商；可以点下方「自定义地址」填写自己的接口。"));
+    }
   };
   search.addEventListener("input", () => {
     wizard.providerQuery = search.value;
@@ -11509,11 +12152,11 @@ function modelStep() {
         "div",
         { class: "row", style: "gap:8px;flex-wrap:wrap" },
         ...wizard.localProviders.map((local) => {
-          var _a3, _b2;
+          var _a3, _b3;
           return h("button", {
             class: "sm",
             onclick: () => {
-              var _a4, _b3;
+              var _a4, _b4;
               wizard.customMode = true;
               wizard.selectedProvider = null;
               wizard.data.model = {
@@ -11523,27 +12166,39 @@ function modelStep() {
                 baseURL: local.baseURL,
                 kind: "openai",
                 custom: true,
-                model: ((_b3 = (_a4 = local.models) == null ? void 0 : _a4[0]) == null ? void 0 : _b3.id) || "",
+                model: ((_b4 = (_a4 = local.models) == null ? void 0 : _a4[0]) == null ? void 0 : _b4.id) || "",
                 apiKey: "local"
               };
               renderWizard();
             }
-          }, `使用 ${local.name}${((_b2 = (_a3 = local.models) == null ? void 0 : _a3[0]) == null ? void 0 : _b2.id) ? ` · ${local.models[0].id}` : ""}`);
+          }, `使用 ${local.name}${((_b3 = (_a3 = local.models) == null ? void 0 : _a3[0]) == null ? void 0 : _b3.id) ? ` · ${local.models[0].id}` : ""}`);
         })
       )
     ));
   }
-  parts.push(h("div", { class: "field" }, h("span", {}, "供应商"), search, list));
-  if (wizard.selectedProvider && (wizard.selectedProvider.costHint || wizard.selectedProvider.keyUrl)) {
-    parts.push(h(
+  const selected = wizard.selectedProvider;
+  const detail = h(
+    "div",
+    { class: "wizard-provider-detail" },
+    selected ? h(
       "div",
-      { class: "hint-box" },
-      wizard.selectedProvider.recommended ? h("span", { class: "chip" }, "推荐") : null,
-      wizard.selectedProvider.costHint ? ` 成本档位：${wizard.selectedProvider.costHint}` : "",
-      wizard.selectedProvider.keyUrl ? h("div", { style: "margin-top:6px" }, h("a", { href: wizard.selectedProvider.keyUrl, target: "_blank", rel: "noreferrer" }, "去获取 API Key")) : null,
-      wizard.selectedProvider.pricingUrl ? h("a", { style: "margin-left:12px", href: wizard.selectedProvider.pricingUrl, target: "_blank", rel: "noreferrer" }, "查看价格") : null
-    ));
-  }
+      { class: "wizard-provider-detail-head" },
+      h("div", { class: "wizard-provider-detail-name" }, selected.name || selected.id),
+      selected.recommended ? h("span", { class: "chip mini" }, "推荐") : null,
+      selected.costHint ? h("span", { class: "chip mini" }, `成本 ${selected.costHint}`) : null
+    ) : h("div", { class: "wizard-provider-detail-head wizard-provider-detail-empty" }, "在左侧选一个供应商"),
+    selected ? h("div", { class: "muted small" }, `${((_b2 = selected.models) == null ? void 0 : _b2.length) || 0} 个模型 · ${selected.api || "使用默认接口"}`) : null,
+    selected && (selected.keyUrl || selected.pricingUrl) ? h(
+      "div",
+      { class: "wizard-provider-detail-links" },
+      selected.keyUrl ? h("a", { class: "link-btn", href: selected.keyUrl, target: "_blank", rel: "noreferrer" }, "获取 API Key ↗") : null,
+      selected.pricingUrl ? h("a", { class: "link-btn", href: selected.pricingUrl, target: "_blank", rel: "noreferrer" }, "查看价格 ↗") : null
+    ) : null
+  );
+  parts.push(
+    h("div", { class: "field" }, h("span", {}, "供应商"), search, resultHint, list),
+    detail
+  );
   if (wizard.customMode) {
     const name = h("input", { value: wizard.data.model.providerName || "", placeholder: "供应商名称，例如公司网关", oninput: (event) => {
       wizard.data.model.providerName = event.target.value;
@@ -11795,12 +12450,6 @@ window.addEventListener("hashchange", () => {
 });
 (_f = document.getElementById("mobile-menu")) == null ? void 0 : _f.addEventListener("click", openMobileSidebar);
 (_g = document.getElementById("sidebar-backdrop")) == null ? void 0 : _g.addEventListener("click", closeMobileSidebar);
-window.addEventListener("keydown", (event) => {
-  if (state.route !== "voice" || event.repeat) return;
-  if (!matchesHotkey(event, state.voice.hotkey)) return;
-  event.preventDefault();
-  void toggleVoiceDemo();
-});
 $("#nav").addEventListener("click", (event) => {
   const button = event.target.closest("button[data-route]");
   if (button) navigate(button.dataset.route);

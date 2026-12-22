@@ -187,10 +187,14 @@ export function defaultEventRule() {
 export function defaultVoice() {
   return {
     enabled: false,
-    wakeWord: '坚果',
+    wakeWord: '小坚果',
+    /**
+     * 命中唤醒词后立即播报的内置短应答，不经过大模型、不访问网络。
+     * 留空字符串表示关闭即时应答，仅进入聆听状态。
+     */
+    wakeReply: '在的',
     autoSpeak: true,
     culture: 'zh-CN',
-    hotkey: 'Ctrl+Shift+Space',
     /** sttCommand 的输出格式：json = 我们的协议；lines = 每行一句话 */
     sttFormat: 'json',
     /** 可选：外部识别命令（按行输出 JSON），跨平台接 sherpa-onnx / whisper.cpp */

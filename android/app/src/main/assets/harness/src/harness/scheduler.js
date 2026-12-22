@@ -10,7 +10,7 @@ import { badRequest, notFound } from '../core/errors.js';
 
 export class ScheduleRunner {
   /**
-   * @param {{ state: any, tasks: any, settings: any, logger?: any, audit?: any, events?: any, runProactive?: Function | null }} options
+   * @param {{ state: any, tasks: any, settings: any, logger?: any, audit?: any, events?: any, runProactive?: Function | null, runFlow?: Function | null }} options
    */
   constructor(options) {
     this.state = options.state;
@@ -20,6 +20,7 @@ export class ScheduleRunner {
     this.audit = options.audit;
     this.events = options.events;
     this.runProactive = options.runProactive || null;
+    this.runFlow = options.runFlow || null;
     this.timer = null;
   }
 
@@ -75,8 +76,9 @@ export class ScheduleRunner {
 
   create(input, actor = 'local') {
     const executor = String(input.executor || 'shell');
-    if (!['shell', 'agent', 'proactive'].includes(executor)) throw badRequest(`定时任务不支持执行器：${executor}`);
+    if (!['shell', 'agent', 'proactive', 'flow'].includes(executor)) throw badRequest(`定时任务不支持执行器：${executor}`);
     if (executor === 'shell' && !String(input.command || '').trim()) throw badRequest('shell 定时任务需要 command');
+    if (executor === 'flow' && !String(input.flowId || '').trim()) throw badRequest('flow 定时任务需要 flowId');
     const once = Boolean(input.once);
     const cron = String(input.cron || '').trim();
     let parsed = null;
@@ -106,6 +108,8 @@ export class ScheduleRunner {
       cwd: String(input.cwd || ''),
       timeoutSec: Number(input.timeoutSec) || 0,
       skill: String(input.skill || ''),
+      flowId: String(input.flowId || '').trim().slice(0, 48),
+      flowParams: input.flowParams && typeof input.flowParams === 'object' ? input.flowParams : {},
       enabled: input.enabled !== false,
       once,
       runAt: once ? new Date(String(input.runAt)).toISOString() : '',
@@ -137,11 +141,14 @@ export class ScheduleRunner {
       next.cron = String(patch.cron).trim();
       if (!next.once) next.nextRunAt = this.computeNext(next, new Date()).toISOString();
     }
-    for (const key of ['name', 'command', 'prompt', 'cwd', 'skill', 'deviceId']) {
+    for (const key of ['name', 'command', 'prompt', 'cwd', 'skill', 'deviceId', 'flowId']) {
       if (patch[key] !== undefined) next[key] = String(patch[key]);
     }
+    if (patch.flowParams !== undefined && patch.flowParams && typeof patch.flowParams === 'object') {
+      next.flowParams = patch.flowParams;
+    }
     if (patch.executor !== undefined) {
-      if (!['shell', 'agent', 'proactive'].includes(patch.executor)) throw badRequest(`不支持的执行器：${patch.executor}`);
+      if (!['shell', 'agent', 'proactive', 'flow'].includes(patch.executor)) throw badRequest(`不支持的执行器：${patch.executor}`);
       next.executor = patch.executor;
     }
     if (patch.briefKind !== undefined) {
@@ -197,6 +204,25 @@ export class ScheduleRunner {
   }
 
   trigger(schedule, actor = 'schedule') {
+    if (schedule.executor === 'flow') {
+      const next = { ...schedule };
+      next.lastRunAt = new Date().toISOString();
+      next.lastTaskId = null;
+      next.lastStatus = 'ran';
+      next.runs = (next.runs || 0) + 1;
+      if (next.once) next.enabled = false;
+      this.state.upsertSchedule(next);
+      this.emit();
+      try {
+        this.runFlow?.(schedule.flowId, schedule.flowParams || {}, {
+          actor: `schedule:${schedule.id}`,
+          source: 'schedule',
+        })?.catch?.((err) => this.logger?.warn?.('流程启动失败', { error: err.message }));
+      } catch (err) {
+        this.logger?.warn?.('流程启动失败', { error: err.message });
+      }
+      return { flow: true, flowId: schedule.flowId };
+    }
     if (schedule.executor === 'proactive') {
       const next = { ...schedule };
       next.lastRunAt = new Date().toISOString();

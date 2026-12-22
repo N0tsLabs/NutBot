@@ -2,65 +2,100 @@
 
 > 语音是助手的输入输出方式之一：唤醒词、按住说话、连续对话、随时插话、朗读。
 > 状态机与规则在 `src/harness/voice.js`，引擎适配在 `src/harness/voice/engines.js`，
-> 能力矩阵在 `GET /api/voice/status` 的 `capabilities` 里如实返回。
+> 监听热路径在 `src/voice/sherpa-listen.mjs`，流式/VAD/整句识别在独立线程 `src/voice/sherpa-asr-worker.mjs`，
+> 能力矩阵在 `GET /api/voice/status` 的 `capabilities` 里返回；`asrReady`/`lastWarning` 单独标明后台识别状态。
 
 ## 平台能力
 
 | 平台 | 唤醒 | 按住说话 | 朗读 | 说明 |
 |---|---|---|---|---|
-| Windows | System.Speech 常驻监听 | `listen.ps1` | System.Speech + Edge 神经语音 | 开箱可用；中文需系统语音包 |
+| Windows | 本地 sherpa-onnx：热词主线程 + 流式兜底 + 整句兜底 | `listen.ps1` / sherpa-onnx | 唤醒应答本机音色；普通回复 Edge 或系统语音 | 离线唤醒与识别，开箱可用；缺 sherpa 模型时退回 System.Speech |
 | macOS | ❌ | ❌ | `say` | 识别需配置 `voice.sttCommand` |
 | Linux | ❌ | ❌ | `spd-say` / `espeak` | 识别需配置 `voice.sttCommand` |
-| Android | ❌（只保留按住说话和朗读，不做后台监听） | 系统 SpeechRecognizer | 系统 TTS | 见 `docs/mobile.md` |
+| Android | ❌（只保留按住说话和朗读，不做后台监听） | 系统 SpeechRecognizer | 系统 TTS | 见源码 `android/.../VoiceIO.kt` |
 
 ## 配置项（`voice/config`，随 op log 同步）
 
 | 字段 | 说明 |
 |---|---|
-| `enabled` | 是否开启常驻监听（默认关闭） |
-| `wakeWord` | 唤醒词，多个用逗号分隔，默认「坚果」；支持常见近音纠正（如「小坚果」） |
+| `enabled` | 是否开启常驻监听（默认关闭）。打开中控台本身不会打开这个开关。 |
+| `wakeWord` | 唤醒词，多个用逗号分隔，默认「小坚果」；已知近音别名（如「小结果」「小仙果」）走快通道和整句兜底 |
+| `wakeReply` | 只喊唤醒词并停顿后的本机短应答，默认「在的」，最长 40 字；显式留空关闭。可在「设置 → 语音」或中控台语音设置里修改 |
 | `culture` | 识别语言，默认 `zh-CN` |
-| `hotkey` | 按住说话快捷键，默认 `Ctrl+Shift+Space` |
 | `inputDevice` | 固定麦克风；空 = 跟随系统默认 |
 | `sttCommand` / `ttsCommand` | 非 Windows 平台接外部识别/朗读命令（whisper.cpp、piper 等） |
-| `ttsProvider` | `edge`（默认，微软在线神经语音，需要联网）或 `system`（离线） |
-| `edgeVoice` / `edgeRate` | Edge 音色与语速 |
+| `ttsProvider` | `edge`（默认，普通回复用微软在线神经语音，需要联网）或 `system`（普通回复用离线系统语音）。**唤醒应答始终优先本机音色** |
+| `edgeVoice` / `edgeRate` | 普通回复的 Edge 音色与语速 |
 | `chatEnabled` / `directChat` | 是否把识别结果送进对话 / 中控台主动对话模式 |
-| `continuous` / `bargeIn` / `echoGuard` | 连续对话、随时插话、回声保护 |
-| `voiceprintEnabled` / `voiceprintPrint` / `voiceprintThreshold` | 文字声纹（见下） |
+| `continuous` / `bargeIn` / `echoGuard` | 连续对话；是否允许普通语音在回复期间插话（唤醒词和 PTT 始终可插话）；回声保护开关 |
+| `voiceprintEnabled` / `voiceprintPrint` / `voiceprintThreshold` | 实验性文字相似度，仅手动校验；**不参与唤醒或命令过滤**，不是声纹、不是安全边界 |
+
+## 说话即唤醒：连续说命令与停顿接话
+
+默认唤醒词是 **小坚果**。看到上述 `enabled=true`、`running=true` 且中控台有焦点时，听到唤醒词会立即进入聆听：
+
+1. **一口气说「小坚果，给我去看看浏览器…」**
+   - 热词线程命中后立刻打断上一轮朗读/模型回合，马上进入接话，不调用大模型。
+   - 系统先等一个很短的停顿窗口（默认 300 ms，`N0TS_WAKE_ACK_DELAY_MS` 可调，范围 0–2000 ms）。
+   - 用户继续说话，流式预览一旦从句首出现「唤醒词 + 后续内容」，就撤掉尚未出声的应答；若应答已经起播，也会立刻停掉，把扬声器让给用户。
+   - VAD 确认整句结束后，从最终文本里剥掉唤醒词/首段误写（只有声学 KWS 已确认的这一句才允许“小苹果”这类近形纠错），把后面的正文一次性送进本地主对话，模型回复再朗读。连续命令不会听到「在的」压在用户话上；唤醒词本身不会作为用户消息进入对话，也不会在「你」的转写区冒充正文。
+2. **只说「小坚果」，然后停下来等回应**
+   - 停顿窗口内没有后续语音：用**本机音色**播报可配置的 `wakeReply`（默认「在的」），不经过大模型，也不把应答文案发给在线 Edge 服务。
+   - 中控台加载/语音状态更新时提前调用本地 `POST /api/voice/tts { local:true, text, rate }`，Windows 由本机 SAPI 生成 WAV 并缓存；缓存未就绪时退回浏览器所在系统的 `speechSynthesis` 本机音色。网页正常播放完用 `speechId` 回执 `/api/voice/spoken`。
+   - 应答实际播完后仍保留 8 秒接话窗口；即使 `continuous=false`，也可以直接说下一句。下一段完整正文在停顿端点后作为**一条消息**发送，不会把开头唤醒词、单独误识别“小苹果”、问号/单字幻听塞进对话。真正的多轮连续对话由 `continuous` 控制。
+3. **唤醒词漏检时的兜底**
+   - 流式预览从句首稳定写出完整唤醒词，160 ms 防抖后发 `source=stream`。
+   - VAD + Paraformer 最终文本仍按配置里的精确唤醒词/已知别名判断；此时停顿已经发生，直接走本地应答（带命令则收下命令）。近形误写纠错不能单独触发唤醒。
+4. **环境提及隔离**
+   - KWS 可能被句中完整出现的“小坚果”触发。若流式预览本来就不是从唤醒词开头，而是“今天小坚果怎么样”这种句中提及：撤回应答；该 VAD 段最终整句即使被识别也不发送、不放进“你”的转写，直接作废回待机。
+   - 句首确实是唤醒词但正文为空/只有“小苹果”等长度相同的近形误写：只走本地应答，不把误写送进对话。正文包含真实内容（如“小苹果是谁唱的”）且 KWS 已确认唤醒时，才剥掉首段把后面的内容发送。
+   - `lastIgnoredWakeText` 仅用于诊断最近被丢弃的原因；它不是用户对话内容。
+
+### 停顿端点规范
+
+- 唤醒词后的应答判断用 **300 ms** 短停顿；只在确认用户没继续说话后播“在的”，一继续就撤掉/截断应答。
+- 正文提交以**用户停止说话后的连续静音**计：唤醒模式 **0.70 秒**（含短呼吸/自然语气停顿），PTT 因有明确松键动作保持 0.55 秒。达到端点后当前这一段只发送一次；约 0.7 秒以内的小停顿不拆句，1–2 秒的明显停顿视为两个回合。
+- 不额外叠 1–2 秒的等待：当前 VAD 0.45s+解码已在语音结束后约 0.65s 出最终文本；改为 0.70s 端点后预计约 0.9s 提交，换来自然短停顿不切碎、环境句不泄漏。若一句话中间经常思考停顿超过 1 秒，建议用 PTT 控制整段边界，或后续增加“继续输入”缓冲模式。
+
+### 怎样做到不再被识别/解码拖慢
+
+- **KWS 在自己的主线程。** sherpa KWS（3.3M / int8）只做关键词，`pinyin-pro` 把中文词即时编码成模型 token；近音别名只扩三个字以上的安全词，「小结」这种普通词不进常驻热词。
+- **重型识别在后台 worker。** 流式 zipformer、Silero VAD、Paraformer 整句模型在独立线程初始化并解码；它们加载慢或整句解码重，都不能卡住 KWS 接音频。PCM 只采集一次，主线程把同一份数据交给 worker，不重复占麦克风。
+- **预览按音频时间节流。** worker 刚加载完补喂开头几秒缓冲时，仍按每 120 ms 音频输出流式预览，不会因为处理得太快把完整唤醒词预览跳过。
+- **句尾确认兼顾完整分段。** 唤醒模式的 VAD 尾静音最终定为 0.70 秒，避免把自然停顿切碎或把环境句碎片送进对话；PTT 仍为 0.55 秒并支持松手冲刷。离线模型仍做最后整句校正。
+- **只重启真正需要重启的。** 改 `wakeWord`、`culture`、`inputDevice`、外部识别/朗读命令等才重建监听进程；改 `wakeReply`、音色/语速、自动朗读、会话策略只更新状态，热监听继续工作。
+- **PTT 松手先收尾不强杀。** 独立 PTT 监听进程通过 stdin `finish` 让 Worker 补一段静音冲刷正在说的片段并最终解码；共用唤醒监听的 PTT 保留 3 秒收尾窗口，尾句仍按 PTT 收下。只有超时或显式停止/错误才强杀。
+
+合成回放实测（同一台 Windows 机器、真实本地模型）见 [voice-wake-qa.md](voice-wake-qa.md)：单线程旧监听器 `ready` 约 5.6 秒；拆分后 KWS `ready` 约 2.1 秒。表里 0.45 秒静音端点是线程改造时的中间测量；最终 0.70 秒端点把最终文本提交时间相应增加约 0.25 秒，但 KWS 唤醒延迟不变。数字只代表合成样本和本机 CPU，不代表所有口音/噪声环境。
 
 ## 回声保护与插话
 
-- 用户开口时立即打断朗读（`interrupt()`）并中止当前模型回合，回答完不会立刻退出，可以接着聊。
-- `echoGuard`：朗读期间把与助手刚才朗读内容高度相似的识别结果当作回声丢弃，避免“把助手自己的声音当指令”。
+- 处理中的回声只参考**当前正在播放**的短句；实际播完回执后只保留约 0.6 秒尾音窗口，不再拿 45 秒前的回复做文本相似度拦截。完整相同最强，短于 4 个字只认完全相同，避免“打开浏览器”这类重复命令被旧回复吞掉。
+- 新唤醒或 PTT 会先打断旧朗读、清空队列并中止旧回合；PTT 是明确按键意图，直接绕过回声历史。`echoGuard=false` 仍可关闭文本保护。
+- 因为还缺硬件级 AEC，外放很大声且助手正在朗读时，可能把真实插话与自己的声音混淆；最稳是耳机/较低音量，或直接用唤醒词/PTT。
+- `bargeIn=true` 时连续对话窗口内普通语音可打断；`bargeIn=false` 时助手朗读普通回复期间必须用唤醒词或 PTT 插话。唤醒应答后的接话期不受此限制。
+- 自动朗读只跟随**语音服务发起的主会话回合** `runId`：后台任务、子 Agent、手机/其它会话以及打字触发的主会话回复都不会抢扬声器。回复按模型流式输出的句子依次进入 TTS 队列。
+- 语音发送与中控台文字输入走同一个 `core.chat.send()`、同一个主会话、同一份默认模型/备用模型配置与上下文/记忆/工具审批；中控台没有独立模型配置。每次语音回合执行时才解析当前默认模型，所以在「模型」页配置完成后无需重启语音；历史里配置前留下的 `chat_no_model` 错误气泡不会自行消失，但新语音消息会使用当前模型。
+- 语音入口统一在**中控台**。后台 KWS 可以常驻等唤醒词，但**待机界面完全静止**，不跟环境声音波动，也不显示环境语音预览/识别文本；只有命中唤醒词的 `voice.heard(wake/wakeOnly)`、明确点小球/按住说话，以及随后进入的应答、思考、朗读、接话窗口，才显示实时频谱、EQ、转写并开始动画。有限接话窗口过期后自动回到待机静止画面。状态里的 `engaged` 表示处于真实交互窗口，`engagedUntil` 是有限窗口结束时间；后台 `running/phase=listening` 常驻等唤醒词不算 `engaged`。主窗口不再提供独立语音识别调试页，只在「设置 → 语音」保留唤醒词、应答、音色、试听等配置和普通回复朗读；中控台未登录时不能接收语音事件或播放应答。
 
-## 声纹（文字版，最小可用）
+## 声纹（实验文字相似度，非门禁）
 
-> 真实的**声学**声纹（说话人验证）需要录音、声学模型和声纹 embedding，当前运行时没有这类模型。
-> 这里实现的是「**文字声纹**」：对识别出来的文字做字符 trigram 指纹，统计口头词与句式习惯，
-> 用余弦相似度判断是不是同一个人/同类说话方式。
+> 真实的**声学**声纹需要录音、声学模型和声纹 embedding，当前运行时没有这类模型。
+> 现有实现只是对识别文本做字符 trigram 余弦相似度：同一句/相近措辞得分高，不同内容接近 0。它不能区分说话人（不同人照读同一句同样得高分），也不能可靠减少误唤醒。
 
-- 接口：`GET /api/voice/voiceprint`、`POST /api/voice/voiceprint/enroll`（录入一句话）、
-  `POST /api/voice/voiceprint/verify`（校验一句）、`POST /api/voice/voiceprint/disable`。
-- 开启后（`voiceprintEnabled`），`voice.handleText` 会先算相似度；低于 `voiceprintThreshold`（默认 0.6）
-  的句子被忽略，并抛出 `voice.voiceprint` 事件，用于减少误唤醒。
-- **它不是安全边界**：不用于批准敏感操作；真正的身份验证仍然依赖审批与设备密钥。
-- 设置页 → 语音 →「声纹（文字版）」可以录入、关闭、校验相似度。
+接口仍保留供实验：`GET /api/voice/voiceprint`、`POST /api/voice/voiceprint/enroll`（录入）、`POST /api/voice/voiceprint/verify`（手动校验）、`POST /api/voice/voiceprint/disable`。**开启或录入后不会过滤任何真实语音命令或 PTT**；旧的“相似度低于阈值就忽略句子”门禁已移除。需要说话人验证时应引入真正的声学模型，且不能作为审批/密钥的替代品。
 
 ## 接口
 
 | 接口 | 用途 |
 |---|---|
-| `GET /api/voice/status` | 当前状态与能力矩阵 |
-| `PUT /api/voice/config` | 保存配置（开启/关闭会重启引擎） |
+| `GET /api/voice/status` | 当前状态、`asrReady`、`lastWarning`、`engaged`/`engagedUntil`、`wakeAckDelayMs`、`wakeAckLocal` 与能力矩阵 |
+| `PUT /api/voice/config` | 保存配置；仅影响引擎的配置变化才重启监听 |
 | `GET /api/voice/devices` | 录音设备列表 |
-| `POST /api/voice/arm` / `/api/voice/ptt` | 按住说话 |
-| `POST /api/voice/interrupt` | 打断朗读 |
-| `POST /api/voice/tts` | Edge 神经语音合成（返回 MP3） |
+| `POST /api/voice/arm` / `/api/voice/ptt` | 按住说话；常驻监听关闭也能独立启动并朗读本轮回复 |
+| `POST /api/voice/interrupt` | 打断朗读并清空队列 |
+| `POST /api/voice/tts` | 默认 Edge 合成 MP3；`local:true` 强制本机 Windows SAPI 合成 WAV（唤醒应答预热/回退用） |
+| `POST /api/voice/spoken` | 浏览器实际播完回执，带 `speechId`，旧音频迟到不会结束新回复 |
 | `GET /api/voice/engines` / `POST /api/voice/test` | 本机识别器检测与试跑 |
 
-## 相关文档
-
-- [assistant.md](assistant.md) §5 语音链路与取舍
-- [security.md](security.md) §6 语音与麦克风
-- [mobile.md](mobile.md) Android 端语音
+相关文档：[security.md](security.md) 的语音与隐私说明；实测见 [voice-wake-qa.md](voice-wake-qa.md)。

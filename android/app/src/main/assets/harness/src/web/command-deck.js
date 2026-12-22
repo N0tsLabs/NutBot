@@ -92,6 +92,9 @@
     consoleState: null,
     voice: null,
     voiceMode: 'idle',
+    voiceEngaged: false,
+    voiceEngagedUntil: 0,
+    voiceIdleTimer: null,
     lastUserText: '',
     lastAiText: '',
     stream: '',
@@ -162,7 +165,7 @@
     hideBoot(0);
     showDeckLogin('');
     setTimeout(function () {
-      toast('这页要连本机内核，请先填访问令牌');
+      toast('请先输入密码');
     }, 300);
   }
 
@@ -174,12 +177,12 @@
       var err = $('#deckLoginError');
       var value = String(input?.value || '').trim();
       if (!value) return;
-      if (err) err.textContent = '正在核对令牌…';
+      if (err) err.textContent = '正在核对密码…';
       api('/api/login', { method: 'POST', body: { token: value } }).then(function () {
         try { localStorage.setItem('n0ts.token', value); } catch { /* ignore */ }
         location.reload();
       }).catch(function (e) {
-        if (err) err.textContent = e?.message || '令牌无效';
+        if (err) err.textContent = e?.message || '密码不正确';
       });
     });
   }
@@ -476,21 +479,93 @@
     clearTimeout(state.idleTimer);
     state.typing = false;
     els.speech.classList.remove('typing', 'active');
+    endVoiceEngagementVisuals();
+    state.feedLive = '';
+    state.feedStreaming = '';
+    setUserLine('', false);
     setPhase('idle');
+    renderFeed();
+  }
+
+  /* 后台 KWS 常驻监听，但前端只在「唤醒/PTT 已触发」的交互窗口里消费电平和转写。 */
+  function clearVoiceIdleTimer() {
+    if (state.voiceIdleTimer) clearTimeout(state.voiceIdleTimer);
+    state.voiceIdleTimer = null;
+  }
+
+  function resetVoiceMeter() {
+    state.micLevel = 0;
+    state.micPeak = 0;
+    state.micSpectrum = [];
+    state.lastMicAt = 0;
+  }
+
+  function voiceEngagedNow() {
+    if (!state.voiceEngaged) return false;
+    if (state.voiceEngagedUntil && Date.now() >= state.voiceEngagedUntil && state.phase === 'listening') return false;
+    return true;
+  }
+
+  function endVoiceEngagementVisuals() {
+    clearVoiceIdleTimer();
+    state.voiceEngaged = false;
+    state.voiceEngagedUntil = 0;
+    resetVoiceMeter();
+    if (state.phase === 'listening') {
+      state.feedLive = '';
+      state.feedStreaming = '';
+      setUserLine('', false);
+      setPhase('idle');
+      renderFeed();
+    }
+  }
+
+  function scheduleVoiceIdle(until) {
+    clearVoiceIdleTimer();
+    if (!(until > Date.now())) return;
+    var token = until;
+    state.voiceIdleTimer = setTimeout(function () {
+      state.voiceIdleTimer = null;
+      if (state.voiceEngagedUntil !== token) return;
+      endVoiceEngagementVisuals();
+    }, Math.max(0, until - Date.now()) + 30);
+  }
+
+  function wakeVoiceVisuals(until) {
+    clearVoiceIdleTimer();
+    state.voiceEngaged = true;
+    state.voiceEngagedUntil = until && until > Date.now() ? until : 0;
+    if (state.voiceEngagedUntil) scheduleVoiceIdle(state.voiceEngagedUntil);
   }
 
   function applyVoiceState(voice) {
     if (!voice || typeof voice !== 'object') return;
     state.voice = voice;
     var capabilities = voice.capabilities || {};
-    var phase = voice.phase || (voice.running ? 'listening' : 'idle');
-    if (phase === 'error') phase = 'idle';
-    if (voice.ptt) phase = 'listening';
-    if (phase === 'loading') {
+    var rawPhase = voice.phase || (voice.running ? 'listening' : 'idle');
+    if (rawPhase === 'error') rawPhase = 'idle';
+    if (voice.ptt) rawPhase = 'listening';
+    var engaged = Boolean(voice.engaged || voice.ptt || rawPhase === 'loading' || rawPhase === 'thinking' || rawPhase === 'speaking');
+    var until = engaged ? Date.parse(voice.engagedUntil || '') : NaN;
+    state.voiceEngaged = engaged;
+    state.voiceEngagedUntil = engaged && Number.isFinite(until) && until > Date.now() ? until : 0;
+    clearVoiceIdleTimer();
+    if (state.voiceEngagedUntil) scheduleVoiceIdle(state.voiceEngagedUntil);
+    if (!engaged) {
+      resetVoiceMeter();
+      if (state.phase === 'listening') {
+        state.feedLive = '';
+        state.feedStreaming = '';
+        setUserLine('', false);
+      }
+    }
+    // 后台引擎就绪时 phase 仍是 listening；待机界面不显示「正在聆听/LIVE」。
+    var phase = engaged || rawPhase !== 'listening' ? rawPhase : 'idle';
+    if (rawPhase === 'loading') {
       showBoot('正在加载本地语音模型…', '首次启动约 15–20 秒，请稍等');
-    } else if (phase === 'listening') {
+    } else if (rawPhase === 'listening') {
       hideBoot(600);
-    } else if (phase === 'thinking' || phase === 'speaking') {
+    } else if (rawPhase === 'thinking' || rawPhase === 'speaking') {
       hideBoot(0);
     } else if (!voice.enabled) {
       hideBoot(1800);
@@ -516,7 +591,7 @@
       if (voice.ptt || (state.phase !== 'thinking' && state.phase !== 'speaking' && state.phase !== 'loading')) {
         setPhase('listening');
       }
-    } else if (state.phase !== 'thinking' && state.phase !== 'speaking' && state.phase !== 'loading') {
+    } else if (state.phase !== 'thinking' && state.phase !== 'speaking' && (state.phase !== 'loading' || !engaged)) {
       setPhase('idle');
     }
     if (!voice.enabled && state.phase !== 'thinking' && state.phase !== 'speaking') {
@@ -533,13 +608,14 @@
     var tts = voice.ttsProvider === 'system' ? '系统朗读' : ('Edge · ' + (voice.edgeVoice || '晓晓').replace(/^zh-CN-/, '').replace(/Neural$/, ''));
     setText('#voiceStt', stt);
     setText('#voiceTts', tts);
-    setText('#voiceWake', '“' + (voice.wakeWord || '坚果') + '”');
-    setText('#voiceLatency', voice.ptt ? 'PTT' : (voice.phase === 'listening' ? 'LIVE' : '—'));
+    setText('#voiceWake', '“' + (voice.wakeWord || '小坚果') + '”');
+    setText('#voiceLatency', voice.ptt ? 'PTT' : (engaged && rawPhase === 'listening' ? 'LIVE' : '—'));
     setText('#orbCaptionText', 'STT ' + (capabilities.ptt ? 'READY' : 'OFF') + ' · TTS ' + (voice.ttsProvider === 'system' ? 'SYSTEM' : 'EDGE') + ' · WAKE ' + (voice.wakeWord || '—'));
     var dot = $('#voiceDot');
+    // 设置页小圆点只表示引擎就绪，是静态状态；它没有循环动画。
     if (dot) dot.classList.toggle('on', Boolean(capabilities.ptt || voice.running));
     var label = $('#voiceStateLabel');
-    if (label) label.textContent = voice.ptt ? 'PTT' : (voice.phase || 'IDLE').toUpperCase();
+    if (label) label.textContent = voice.ptt ? 'PTT' : (phase || 'idle').toUpperCase();
     if (!capabilities.ptt && !capabilities.wake) {
       els.mic.title = voice.reason || '当前设备没有可用的语音识别';
       els.sub.textContent = '当前语音不可用，可直接输入文字';
@@ -556,6 +632,9 @@
       renderFeed();
     }
     syncVoiceSettings();
+    var warmReply = String(voice.wakeReply ?? '在的').trim();
+    // 唤醒应答只用本机合成并提前缓存在内存；不把应答文案送到在线 Edge 服务。
+    if (warmReply && voice.enabled !== false && TOKEN) warmConsoleSpeech(warmReply, voice, { local: true });
   }
 
   function syncVoiceSettings() {
@@ -564,6 +643,8 @@
     if (toggle && document.activeElement !== toggle) toggle.checked = Boolean(voice?.enabled);
     var input = $('#voiceWakeInput');
     if (input && document.activeElement !== input) input.value = voice?.wakeWord || assistantLabel();
+    var replyInput = $('#voiceWakeReplyInput');
+    if (replyInput && document.activeElement !== replyInput) replyInput.value = voice?.wakeReply ?? '在的';
     var chatToggle = $('#toggleVoiceChat');
     if (chatToggle && document.activeElement !== chatToggle) chatToggle.checked = Boolean(voice?.chatEnabled);
     var deviceSelect = $('#voiceDeviceSelect');
@@ -577,7 +658,9 @@
       } else if (voice.running) {
         var heard = voice.lastHeard ? ' · 最近识别：' + voice.lastHeard : '';
         var mic = voice.inputDevice ? ' · 麦克风：' + voice.inputDevice : '';
-        hint.textContent = '已开启，正在监听唤醒词「' + (voice.wakeWord || '—') + '」' + mic + heard;
+        var warm = voice.asrReady === false ? ' · 整句识别后台加载中' : '';
+        var warning = voice.lastWarning ? ' · ' + voice.lastWarning : '';
+        hint.textContent = '已开启，正在监听唤醒词「' + (voice.wakeWord || '—') + '」' + mic + warm + warning + heard;
       } else {
         hint.textContent = '已开启但未监听：' + (voice.lastError || voice.reason || '请检查麦克风权限');
       }
@@ -648,6 +731,8 @@
       return;
     }
     if (state.phase === 'speaking') await stopConversation();
+    wakeVoiceVisuals(0);
+    resetVoiceMeter();
     state.feedLive = '正在听，请说…';
     renderFeed();
     setUserLine('正在聆听…', true);
@@ -655,6 +740,7 @@
     try {
       applyVoiceState(await api('/api/voice/arm', { method: 'POST' }));
     } catch (err) {
+      endVoiceEngagementVisuals();
       state.feedLive = '';
       renderFeed();
       setPhase('idle');
@@ -669,6 +755,7 @@
     try {
       applyVoiceState(await api('/api/voice/ptt', { method: 'POST', body: { action: 'stop' } }));
     } catch {
+      endVoiceEngagementVisuals();
       setPhase('idle');
     }
   }
@@ -680,6 +767,9 @@
   var ttsPlaying = false;
   var ttsGeneration = 0;
   var ttsServerBroken = false;
+  var TTS_CACHE_LIMIT = 24;
+  var ttsBlobCache = new Map();
+  var ttsPrefetching = new Map();
 
   function unlockAudio() {
     if (audioUnlocked) return;
@@ -708,7 +798,11 @@
       utterance.lang = 'zh-CN';
       utterance.rate = 1;
       var voices = window.speechSynthesis.getVoices ? window.speechSynthesis.getVoices() : [];
-      var voice = voices.find(function (item) { return /^zh([-_]CN)?/i.test(item.lang || ''); });
+      // 优先使用操作系统自带语音；不要为了即时应答挑一个需要联网的浏览器远端音色。
+      var isZh = function (item) { return /^zh([-_]CN)?/i.test(item.lang || ''); };
+      var voice = voices.find(function (item) { return item.localService && isZh(item); })
+        || voices.find(function (item) { return item.localService; })
+        || voices.find(isZh);
       if (voice) utterance.voice = voice;
       var finished = false;
       var finish = function () {
@@ -739,24 +833,86 @@
     consoleTtsAudio = null;
   }
 
-  function finishTtsItem(generation) {
+  function ttsCacheKey(text, voiceName, rate, local) {
+    return (local ? 'local' : String(voiceName || 'zh-CN-XiaoxiaoNeural'))
+      + '|' + Number(rate ?? 8) + '|' + String(text || '');
+  }
+
+  /** 音频按「本地/在线 + 音色 + 语速 + 文本」缓存；唤醒短应答只用本地 WAV 并提前预热。 */
+  function fetchTtsBlob(text, voiceName, rate, local) {
+    var key = ttsCacheKey(text, voiceName, rate, local);
+    if (ttsBlobCache.has(key)) {
+      var hit = ttsBlobCache.get(key);
+      ttsBlobCache.delete(key);
+      ttsBlobCache.set(key, hit);
+      return Promise.resolve(hit);
+    }
+    if (ttsPrefetching.has(key)) return ttsPrefetching.get(key);
+    var controller = new AbortController();
+    var watchdog = setTimeout(function () { controller.abort(); }, 20000);
+    var task = fetch('/api/voice/tts', {
+      method: 'POST',
+      headers: {
+        authorization: 'Bearer ' + TOKEN,
+        'content-type': 'application/json',
+      },
+      signal: controller.signal,
+      body: JSON.stringify(local
+        ? { text: text, local: true, rate: rate }
+        : { text: text, voice: voiceName, rate: rate }),
+    }).then(async function (response) {
+      if (!response.ok) {
+        if (!local && response.status === 502) ttsServerBroken = true;
+        throw new Error('语音合成失败（HTTP ' + response.status + '）');
+      }
+      var blob = await response.blob();
+      if (!blob || !blob.size) throw new Error('语音合成没有返回音频');
+      ttsBlobCache.set(key, blob);
+      while (ttsBlobCache.size > TTS_CACHE_LIMIT) ttsBlobCache.delete(ttsBlobCache.keys().next().value);
+      return blob;
+    }).finally(function () {
+      clearTimeout(watchdog);
+      ttsPrefetching.delete(key);
+    });
+    ttsPrefetching.set(key, task);
+    return task;
+  }
+
+  function warmConsoleSpeech(text, voice, options) {
+    var local = options?.local === true;
+    if (!TOKEN || !text) return false;
+    if (!local && (ttsServerBroken || voice?.ttsProvider === 'system')) return false;
+    var voiceName = local ? 'local' : (voice?.edgeVoice || 'zh-CN-XiaoxiaoNeural');
+    var rate = voice?.edgeRate ?? 8;
+    var key = ttsCacheKey(text, voiceName, rate, local);
+    if (!ttsBlobCache.has(key) && !ttsPrefetching.has(key)) {
+      fetchTtsBlob(text, voiceName, rate, local).catch(function () {});
+    }
+    return true;
+  }
+
+  function finishTtsItem(generation, item) {
     if (generation !== ttsGeneration) return;
     ttsPlaying = false;
-    if (!ttsQueue.length && state.phase === 'speaking') {
-      setPhase(state.voice?.running ? 'listening' : 'idle');
+    if (!ttsQueue.length) {
+      if (state.phase === 'speaking') setPhase(state.voice?.running ? 'listening' : 'idle');
+      // 真正播完才回执；带 speechId，旧的 onended 不会误结束后面的新回复。
+      if (item && item.speechId && TOKEN) {
+        api('/api/voice/spoken', { method: 'POST', body: { speechId: item.speechId } }).catch(function () {});
+      }
     }
     pumpTts();
   }
 
-  function useSystemVoice(value, test, generation) {
-    var used = speakSystem(value, test, function () { finishTtsItem(generation); });
+  function useSystemVoice(value, test, generation, item, quiet) {
+    var used = speakSystem(value, test, function () { finishTtsItem(generation, item); });
     if (!used) {
-      finishTtsItem(generation);
+      finishTtsItem(generation, item);
       toast('语音播放失败，请检查系统音频输出');
       return;
     }
     if (test) toast('已使用系统语音试听');
-    else if (!systemVoiceNotified) {
+    else if (!quiet && !systemVoiceNotified) {
       systemVoiceNotified = true;
       toast('Edge TTS 不可用，已切换系统语音');
     }
@@ -765,52 +921,61 @@
   async function playTtsItem(item, generation) {
     var value = item.text;
     if (!TOKEN) {
-      useSystemVoice(value, item.test, generation);
+      useSystemVoice(value, item.test, generation, item);
       if (item.test) toast('浏览器预览：已使用系统语音试听');
       return;
     }
-    if (ttsServerBroken) {
-      useSystemVoice(value, item.test, generation);
+    var wantLocal = item.local === true;
+    if (!wantLocal && (ttsServerBroken || state.voice?.ttsProvider === 'system')) {
+      useSystemVoice(value, item.test, generation, item);
       return;
     }
-    var controller = new AbortController();
-    var watchdog = setTimeout(function () { controller.abort(); }, 20000);
-    try {
-      var response = await fetch('/api/voice/tts', {
-        method: 'POST',
-        headers: {
-          authorization: 'Bearer ' + TOKEN,
-          'content-type': 'application/json',
-        },
-        signal: controller.signal,
-        body: JSON.stringify({
-          text: value,
-          voice: state.voice?.edgeVoice || 'zh-CN-XiaoxiaoNeural',
-          rate: state.voice?.edgeRate ?? 8,
-        }),
-      });
-      if (!response.ok) {
-        if (response.status === 502) ttsServerBroken = true;
-        throw new Error('语音合成失败（HTTP ' + response.status + '）');
+    var voiceName = wantLocal ? 'local' : (state.voice?.edgeVoice || 'zh-CN-XiaoxiaoNeural');
+    var rate = state.voice?.edgeRate ?? 8;
+    var key = ttsCacheKey(value, voiceName, rate, wantLocal);
+    var blob = ttsBlobCache.get(key) || null;
+    if (!blob && wantLocal) {
+      // 本地应答还没生成好：先用浏览器所在系统的本机语音立刻出声，同时后台预热本地 WAV。
+      warmConsoleSpeech(value, state.voice, { local: true });
+      useSystemVoice(value, item.test, generation, item, true);
+      return;
+    }
+    if (!blob) {
+      try {
+        blob = await fetchTtsBlob(value, voiceName, rate, false);
+      } catch (err) {
+        if (generation !== ttsGeneration) return;
+        useSystemVoice(value, item.test, generation, item);
+        return;
       }
-      var blob = await response.blob();
+    }
+    if (generation !== ttsGeneration) return;
+    var fallbackUsed = false;
+    var fallback = function () {
+      if (fallbackUsed) return;
+      fallbackUsed = true;
+      useSystemVoice(value, item.test, generation, item, wantLocal);
+    };
+    try {
       var url = URL.createObjectURL(blob);
-      consoleTtsAudio = new Audio(url);
-      consoleTtsAudio.onplaying = function () { if (item.test) toast('正在播放试听语音…'); };
-      consoleTtsAudio.onended = function () {
+      var audio = new Audio(url);
+      consoleTtsAudio = audio;
+      audio.onplaying = function () { if (item.test) toast('正在播放试听语音…'); };
+      audio.onended = function () {
+        if (consoleTtsAudio !== audio) return;
         cleanupTtsAudio();
-        finishTtsItem(generation);
+        finishTtsItem(generation, item);
       };
-      consoleTtsAudio.onerror = function () {
+      audio.onerror = function () {
+        if (consoleTtsAudio !== audio) return;
         cleanupTtsAudio();
-        useSystemVoice(value, item.test, generation);
+        fallback();
       };
-      await consoleTtsAudio.play();
+      await audio.play();
     } catch (err) {
+      if (generation !== ttsGeneration) return;
       cleanupTtsAudio();
-      useSystemVoice(value, item.test, generation);
-    } finally {
-      clearTimeout(watchdog);
+      fallback();
     }
   }
 
@@ -825,9 +990,16 @@
   function playConsoleSpeech(text, options) {
     var value = String(text || '').trim();
     if (!value) return;
-    var test = Boolean(options && options.test);
+    options = options || {};
+    var test = Boolean(options.test);
     if (test) stopConsoleSpeech();
-    ttsQueue.push({ text: value, test: test });
+    ttsQueue.push({
+      text: value,
+      test: test,
+      ack: options.ack === true,
+      local: options.local === true || options.ack === true,
+      speechId: options.speechId || '',
+    });
     pumpTts();
   }
 
@@ -2056,6 +2228,7 @@
       return;
     }
     if (payload.type === 'voice.speak') {
+      if (!voiceEngagedNow()) wakeVoiceVisuals(0);
       clearInterval(typeTimer);
       state.typing = false;
       els.speech.classList.remove('typing');
@@ -2065,17 +2238,21 @@
       state.feedNote = '';
       state.feedNoteSince = 0;
       renderFeed();
-      void playConsoleSpeech(payload.text || '');
+      void playConsoleSpeech(payload.text || '', {
+        ack: payload.ack === true,
+        local: payload.local === true || payload.ack === true,
+        speechId: payload.speechId || '',
+      });
       setPhase('speaking');
       return;
     }
     if (payload.type === 'voice.stop') {
       stopConsoleSpeech();
-      if (state.phase === 'speaking') setPhase('idle');
+      if (state.phase === 'speaking') setPhase(voiceEngagedNow() ? 'listening' : 'idle');
       return;
     }
     if (payload.type === 'voice.partial') {
-      if (payload.text) {
+      if (payload.text && voiceEngagedNow()) {
         setUserLine(payload.text, true);
         state.feedLive = payload.text;
         renderFeed();
@@ -2083,34 +2260,30 @@
       return;
     }
     if (payload.type === 'voice.heard') {
+      // wake/wakeOnly 是服务端确认的明确触发；普通环境转写只有已唤醒/PTT 时才显示。
+      if (payload.wakeOnly === true) {
+        // 唤醒词只是触发器，不是用户对助理说的一句话；界面不把它写进「你」的气泡。
+        if (!voiceEngagedNow()) wakeVoiceVisuals(Date.now() + 8500);
+        return;
+      }
+      if (payload.wake === true && !voiceEngagedNow()) wakeVoiceVisuals(Date.now() + 8500);
+      else if (!voiceEngagedNow()) return;
       if (payload.text) {
         setUserLine(payload.text, true);
         state.feedLive = payload.text;
         renderFeed();
-        // 说完立刻给出「正在思考」反馈；run.start 到了会接管，超时则退回监听。
-        if (state.voice?.chatEnabled && state.voice?.consoleActive) {
-          state.feedNote = 'AI 正在思考…';
-          state.feedNoteSince = Date.now();
-          setPhase('thinking');
-          renderFeed();
-          clearTimeout(state.voiceThinkTimer);
-          state.voiceThinkTimer = setTimeout(function () {
-            if (state.phase === 'thinking' && !state.stream) {
-              state.feedNote = '';
-              state.feedNoteSince = 0;
-              renderFeed();
-              setPhase(state.voice?.running ? 'listening' : 'idle');
-            }
-          }, 6000);
-        }
+        // 是否真的进入思考由服务端决定：只有被收下并送进对话的句子才会推 voice.state(thinking)/run.start。
+        // 旧逻辑在这里一律切「正在思考」，会话窗口关闭时的背景声也会假装在思考，误导用户。
       }
       return;
     }
     if (payload.type === 'voice.level') {
+      if (!voiceEngagedNow()) return;
       updateVoiceLevel(payload);
       return;
     }
     if (payload.type === 'voice.spectrum') {
+      if (!voiceEngagedNow()) return;
       updateVoiceSpectrum(payload.bins);
       return;
     }
@@ -3098,13 +3271,14 @@
 
   $('#applyVoice').addEventListener('click', async function () {
     var enabled = Boolean($('#toggleVoiceEnabled')?.checked);
-    var wakeWord = String($('#voiceWakeInput')?.value || '').trim() || '坚果';
+    var wakeWord = String($('#voiceWakeInput')?.value || '').trim() || '小坚果';
+    var wakeReply = String($('#voiceWakeReplyInput')?.value ?? '').trim();
     var chatEnabled = Boolean($('#toggleVoiceChat')?.checked);
     var inputDevice = String($('#voiceDeviceSelect')?.value || '');
     try {
       var result = await api('/api/voice/config', {
         method: 'PUT',
-        body: { enabled: enabled, wakeWord: wakeWord, chatEnabled: chatEnabled, directChat: false, continuous: false, inputDevice: inputDevice },
+        body: { enabled: enabled, wakeWord: wakeWord, wakeReply: wakeReply, chatEnabled: chatEnabled, directChat: false, continuous: false, inputDevice: inputDevice },
       });
       applyVoiceState(result);
       if (result.enabled && !result.running) {
@@ -3192,7 +3366,7 @@
       void loadIdentity();
     } else {
       setText('#footerLink', '● 未连接');
-      setText('#footerStatus', '需要访问令牌');
+      setText('#footerStatus', '需要密码');
     }
     void refreshConsoleUI();
     void loadBrowser();
@@ -3742,7 +3916,10 @@
 
   function drawOrb(now) {
     if (!cw || !ch) return;
-    var t = now / 1000;
+    // 待机时定格在一个静态画面：不呼吸、不旋转、不跟环境声音波动。
+    // 只有唤醒命中/PTT/朗读/思考等真实交互阶段才使用推进的时间轴。
+    var renderNow = state.phase === 'idle' ? 0 : now;
+    var t = renderNow / 1000;
     var mic = clamp(state.micLevel || 0, 0, 1);
     var speak = clamp(state.speakPulse || 0, 0, 1);
     var target = state.phase === 'listening' ? Math.min(1, 0.35 + mic * 1.7)
@@ -3754,7 +3931,7 @@
 
     orbR = Math.min(cw, ch) * 0.24;
     if (orbWrapEl && orbWrapEl.dataset.orb !== currentOrbStyle) orbWrapEl.dataset.orb = currentOrbStyle;
-    renderOrbOn(ctx2d, cw, ch, currentOrbStyle, now, state.phase, state.amp);
+    renderOrbOn(ctx2d, cw, ch, currentOrbStyle, renderNow, state.phase, state.amp);
 
     // 24 段实时语音 EQ 动效
     if (eqBars.length) {
@@ -3781,7 +3958,7 @@
         var mctx = mini.getContext('2d');
         if (!mctx) return;
         mctx.setTransform(2, 0, 0, 2, 0, 0);
-        renderOrbOn(mctx, 84, 84, btn.dataset.orbId, now, state.phase, Math.max(0.32, state.amp));
+        renderOrbOn(mctx, 84, 84, btn.dataset.orbId, renderNow, state.phase, Math.max(0.32, state.amp));
       });
     }
   }

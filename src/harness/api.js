@@ -2541,10 +2541,24 @@ function voiceDevices({ core }) {
 
 function updateVoiceConfig({ core, body }) {
   assertInitialized(core);
+  const before = core.state.voice();
   core.state.updateVoice(body || {});
   core.kick();
-  if (core.state.voice().enabled) core.voice.restart();
-  else core.voice.stop();
+  const after = core.state.voice();
+  if (!after.enabled) {
+    core.voice.stop();
+  } else {
+    // 只有真正影响识别器的配置才重建进程/模型。改应答词、音色、语速、自动朗读、
+    // 会话策略等只更新状态，正在热的 KWS 不能因此冷启动几秒、期间叫不醒。
+    const engineFields = ['wakeWord', 'culture', 'inputDevice', 'sttCommand', 'ttsCommand', 'sttFormat', 'voiceName'];
+    const engineChanged = engineFields.some((key) => before[key] !== after[key]);
+    if (engineChanged || !before.enabled) {
+      core.voice.restart();
+    } else if (body?.consoleOnly !== undefined) {
+      core.voice.setConsolePresence({ open: core.voice.consoleOpen, focused: core.voice.consoleActive });
+      if (!after.consoleOnly && !core.voice.listening) core.voice.start();
+    }
+  }
   return { ok: true, ...core.voice.status() };
 }
 
@@ -2677,7 +2691,10 @@ function voiceprintVerifyApi({ core, body }) {
   return { ok: true, ...voiceprintCheck(text, config) };
 }
 
-/** 用 Edge 神经语音合成一段 MP3，直接返回音频给网页播放。 */
+/**
+ * 合成一段语音给网页播放。
+ * 默认用 Edge 神经语音；body.local=true 时强制用本机 Windows SAPI 生成 WAV，供唤醒应答离线预热/播放。
+ */
 async function voiceTts({ core, body, res }) {
   assertInitialized(core);
   const config = core.state.voice();
@@ -2687,6 +2704,27 @@ async function voiceTts({ core, body, res }) {
     ? String(body.voice)
     : (config.edgeVoice || 'zh-CN-XiaoxiaoNeural');
   const rate = Math.max(-50, Math.min(50, Number(body?.rate ?? config.edgeRate) || 0));
+  if (body?.local === true) {
+    const localKey = `local|${rate}|${text}`;
+    let local = voiceTtsCache.get(localKey);
+    if (!local) {
+      if (process.platform !== 'win32') {
+        throw new N0tsError('当前系统没有服务端本地语音合成，将使用浏览器本机语音', { code: 'local_tts_unavailable', status: 501 });
+      }
+      const wav = await systemTtsWav(text, rate).catch(() => null);
+      if (!wav) throw new N0tsError('本机语音合成失败', { code: 'local_tts_failed', status: 503 });
+      local = { buffer: wav, type: 'audio/wav' };
+      voiceTtsCache.set(localKey, local);
+      if (voiceTtsCache.size > 40) voiceTtsCache.delete(voiceTtsCache.keys().next().value);
+    }
+    res.writeHead(200, {
+      'content-type': 'audio/wav',
+      'content-length': local.buffer.length,
+      'cache-control': 'private, max-age=3600',
+    });
+    res.end(local.buffer);
+    return HANDLED;
+  }
   const key = `${voice}|${rate}|${text}`;
   let cached = voiceTtsCache.get(key);
   let buffer = cached?.buffer || null;
@@ -2759,10 +2797,11 @@ async function voiceTts({ core, body, res }) {
 }
 
 /** 网页播完一段语音后告诉服务端，恢复“继续听”。 */
-function voiceSpoken({ core }) {
+function voiceSpoken({ core, body }) {
   assertInitialized(core);
-  core.voice?.doneSpeaking?.();
-  return { ok: true, ...(core.voice?.status?.() || {}) };
+  // speechId 让旧音频迟到的 onended 不会误结束新的一条朗读；不传时保持旧客户端兼容。
+  const accepted = core.voice?.doneSpeaking?.(body?.speechId) !== false;
+  return { ok: true, accepted, ...(core.voice?.status?.() || {}) };
 }
 
 /* ------------------------------- 模型 ------------------------------- */

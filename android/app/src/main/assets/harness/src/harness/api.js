@@ -34,6 +34,9 @@ import { TEAM_PRESETS, TEAM_TOOL_CATALOG } from './team.js';
 import { workerDefinition, workerLabel } from './workers/registry.js';
 import { collectBalances } from './balance.js';
 import { isOfflineError } from './outbox.js';
+import { clientIpFrom, setTrustedProxies, trustedProxiesFrom, trustedProxyListNow } from './request-ip.js';
+import { DEVICE_ROLES, listRoles, normalizeRole, roleLabel, setRole } from './device-roles.js';
+import { voiceprintCheck, voiceprintVector } from './voice/voiceprint.js';
 const HANDLED = Symbol('handled');
 const execFileAsync = promisify(execFile);
 const WEB_DIR = (() => {
@@ -61,6 +64,8 @@ const MIME = {
  * @param {import('./core.js').HarnessCore} core
  */
 export function createApi(core) {
+  // 反向代理后的真实客户端 IP：只有显式信任的来源才读 X-Forwarded-For。
+  setTrustedProxies(trustedProxiesFrom(core.settings));
   // 登录/配对限流：单进程内存版，够单节点部署用。
   core.rateLimit = {
     login: new RateLimiter({ max: 30, windowMs: 60_000, lockMs: 300_000 }),
@@ -85,12 +90,15 @@ export function createApi(core) {
     ['GET', '/api/harness', 'admin', getHarness],
     ['PUT', '/api/harness', 'admin', updateHarness],
     ['POST', '/api/security/rotate', 'admin', rotateHarnessKey],
+    ['POST', '/api/security/rotate-device-key', 'admin', rotateDeviceKeyHandler],
     ['POST', '/api/security/join-password', 'admin', setJoinPasswordHandler],
 
     ['GET', '/api/config', 'admin', getConfig],
     ['PUT', '/api/config', 'admin', updateConfig],
 
     ['GET', '/api/devices', 'admin', listDevices],
+    ['GET', '/api/device-roles', 'admin', listDeviceRolesApi],
+    ['POST', '/api/device-roles', 'admin', setDeviceRoleApi],
     ['GET', '/api/fs/dirs', 'admin', listDirs],
     ['GET', '/api/discovery', 'admin', listNearby],
     ['PATCH', '/api/devices/:id', 'admin', updateDevice],
@@ -113,6 +121,10 @@ export function createApi(core) {
     ['DELETE', '/api/sync/conflicts', 'admin', clearSyncConflicts],
     ['GET', '/api/memory/tidy', 'admin', memoryTidyReport],
     ['POST', '/api/memory/tidy', 'admin', runMemoryTidy],
+    ['GET', '/api/memory/today', 'admin', memoryToday],
+    ['POST', '/api/memory/undo', 'admin', memoryUndo],
+    ['POST', '/api/memory/restore', 'admin', memoryRestore],
+    ['GET', '/api/memory/episodes', 'admin', memoryEpisodes],
 
     ['GET', '/api/skills', 'admin', listSkills],
     ['PUT', '/api/skills', 'admin', putSkill],
@@ -173,6 +185,16 @@ export function createApi(core) {
     ['POST', '/api/sessions', 'admin', createSessionApi],
     ['POST', '/api/sessions/update', 'admin', updateSessionApi],
     ['POST', '/api/sessions/bulk', 'admin', bulkSessionsApi],
+    ['GET', '/api/flows', 'admin', listFlowsApi],
+    ['POST', '/api/flows', 'admin', saveFlowApi],
+    ['DELETE', '/api/flows/:id', 'admin', deleteFlowApi],
+    ['GET', '/api/flow-runs', 'admin', listFlowRunsApi],
+    ['POST', '/api/flow-runs', 'admin', startFlowRunApi],
+    ['GET', '/api/flow-runs/:id', 'admin', getFlowRunApi],
+    ['POST', '/api/flow-runs/:id/step', 'admin', flowRunActionApi],
+    ['POST', '/api/flow-runs/:id/complete', 'admin', flowRunCompleteApi],
+    ['POST', '/api/flow-runs/:id/retry', 'admin', flowRunRetryApi],
+    ['POST', '/api/flow-runs/:id/cancel', 'admin', flowRunCancelApi],
     ['POST', '/api/chat/messages', 'admin', chatSend],
     ['GET', '/api/chat/outbox', 'admin', chatOutbox],
     ['DELETE', '/api/chat/outbox/:id', 'admin', deleteOutboxItem],
@@ -208,6 +230,10 @@ export function createApi(core) {
     ['POST', '/api/voice/test', 'admin', voiceTest],
     ['POST', '/api/voice/tts', 'admin', voiceTts],
     ['POST', '/api/voice/spoken', 'admin', voiceSpoken],
+    ['GET', '/api/voice/voiceprint', 'admin', voiceprintStatusApi],
+    ['POST', '/api/voice/voiceprint/enroll', 'admin', voiceprintEnrollApi],
+    ['POST', '/api/voice/voiceprint/disable', 'admin', voiceprintDisableApi],
+    ['POST', '/api/voice/voiceprint/verify', 'admin', voiceprintVerifyApi],
     ['GET', '/api/browse/status', 'admin', browseStatus],
     ['POST', '/api/browse/connect', 'admin', browseConnect],
     ['POST', '/api/browse/repair', 'admin', browseRepair],
@@ -274,7 +300,7 @@ export function createApi(core) {
         if (auth === 'admin') {
           assertInitialized(core);
           if (!core.settings.uiToken || !safeEqual(token, core.settings.uiToken)) {
-            throw unauthorized('本机访问令牌无效');
+            throw unauthorized('密码不正确');
           }
         }
         if (auth === 'init' && core.initialized) {
@@ -375,6 +401,7 @@ function bootstrap({ core, req, url }) {
       ok: true,
       initialized: false,
       version: VERSION,
+      mode: core.mode,
       endpoint: core.endpoint(),
       nearby: core.discovery?.peers() || [],
     };
@@ -397,7 +424,7 @@ function login({ core, body, req }) {
   const token = String(body?.token || '');
   if (!core.initialized || !safeEqual(token, core.settings.uiToken)) {
     core.rateLimit?.loginFail?.fail(ip);
-    throw unauthorized('访问令牌无效');
+    throw unauthorized('密码不正确');
   }
   core.rateLimit?.loginFail?.clear(ip);
   return { ok: true, version: VERSION };
@@ -466,15 +493,40 @@ async function setupCatalog({ core, url }) {
     };
   }
   const query = String(url.searchParams.get('q') || '').trim().toLowerCase();
-  const limit = Math.min(300, Number(url.searchParams.get('limit')) || (query ? 40 : 24));
+  // 目录有 300+ 供应商：列表接口不能截断（之前 limit 300 会把 openai/anthropic 截掉，搜 gpt 搜不到）。
+  const limit = Math.min(1000, Number(url.searchParams.get('limit')) || (query ? 60 : 200));
   const merged = mergeProviders(catalog, { providers: {} });
+  const aliases = {
+    gpt: ['openai', 'gpt'],
+    chatgpt: ['openai', 'gpt'],
+    千问: ['qwen', 'alibaba'],
+    通义: ['qwen', 'alibaba'],
+    文心: ['ernie', 'baidu'],
+    豆包: ['doubao', 'volcengine'],
+    智谱: ['zhipu', 'glm'],
+    月之暗面: ['moonshot', 'kimi'],
+    混元: ['hunyuan', 'tencent'],
+  };
+  const terms = query ? [query, ...(aliases[query] || [])] : [];
+  const hits = (provider, term) =>
+    provider.id.toLowerCase().includes(term)
+    || provider.name.toLowerCase().includes(term)
+    || (provider.models || []).some((model) => String(model.id || '').toLowerCase().includes(term) || String(model.name || '').toLowerCase().includes(term));
   const providers = query
     ? merged.filter(
-        (provider) =>
-          provider.id.toLowerCase().includes(query) ||
-          provider.name.toLowerCase().includes(query) ||
-          (provider.models || []).some((model) => model.id.toLowerCase().includes(query)),
-      )
+        (provider) => terms.some((term) => hits(provider, term)),
+      ).map((provider) => {
+        // 搜索时把「官方供应商 / 推荐供应商」排前面：搜 gpt 先看到 OpenAI，而不是一堆中转站。
+        const id = provider.id.toLowerCase();
+        const name = provider.name.toLowerCase();
+        let rank = 3;
+        if (id === query) rank = 0;
+        else if (terms.some((term) => id === term)) rank = 1;
+        else if (terms.some((term) => id.startsWith(term) || name.startsWith(term))) rank = 2;
+        else if (provider.recommended) rank = 2.5;
+        if (POPULAR_PROVIDERS.includes(provider.id)) rank = Math.min(rank, 2);
+        return { provider, rank };
+      }).sort((a, b) => a.rank - b.rank).map((item) => item.provider)
     : [
         ...POPULAR_PROVIDERS.map((id) => merged.find((provider) => provider.id === id)).filter(Boolean),
         ...merged.filter((provider) => !POPULAR_PROVIDERS.includes(provider.id)),
@@ -482,6 +534,10 @@ async function setupCatalog({ core, url }) {
   return {
     ok: true,
     total: providers.length,
+    // 推荐 / 成本档位 / Key 链接来自内置静态表（PROVIDER_META），不是实时数据；模型列表来自目录。
+    metaSource: 'bundled-static',
+    catalogUpdatedAt: catalog.updatedAt || '',
+    catalogSource: catalog.source || '',
     providers: providers.slice(0, limit).map((provider) => ({
       id: provider.id,
       name: provider.name,
@@ -583,6 +639,12 @@ function getHarness({ core }) {
 async function rotateHarnessKey({ core, body }) {
   assertInitialized(core);
   const result = await core.rotateKey({ skipPush: Boolean(body?.skipPush) });
+  return { ok: true, ...result };
+}
+
+async function rotateDeviceKeyHandler({ core }) {
+  assertInitialized(core);
+  const result = await core.rotateDeviceKeyAction();
   return { ok: true, ...result };
 }
 
@@ -784,6 +846,21 @@ async function listDevices({ core }) {
     self: device.id === core.deviceId,
   }));
   return { ok: true, devices };
+}
+
+/* ------------------------------- 设备权限角色 ------------------------------- */
+
+function listDeviceRolesApi({ core }) {
+  assertInitialized(core);
+  return { ok: true, roles: listRoles(core), options: DEVICE_ROLES.map((role) => ({ role, label: roleLabel(role) })) };
+}
+
+function setDeviceRoleApi({ core, body }) {
+  assertInitialized(core);
+  const deviceId = String(body?.deviceId || body?.id || '').trim();
+  if (!deviceId) throw badRequest('缺少 deviceId');
+  const role = setRole(core, deviceId, normalizeRole(body?.role), 'local');
+  return { ok: true, deviceId, role, roleLabel: roleLabel(role) };
 }
 
 function listNearby({ core }) {
@@ -1122,6 +1199,43 @@ function runMemoryTidy({ core }) {
   return { ok: true, report };
 }
 
+/** 今天记住了什么（只看当前有效的事实，按记忆日期过滤）。 */
+function memoryToday({ core, url }) {
+  assertInitialized(core);
+  const day = String(url?.searchParams?.get?.('day') || '') || core.memory.localDay?.() || '';
+  return {
+    ok: true,
+    day,
+    items: core.memory.todayRemembered?.(day) || [],
+  };
+}
+
+function memoryUndo({ core, body }) {
+  assertInitialized(core);
+  const result = core.memory.undoRemembered?.(String(body?.day || ''));
+  core.audit.append({ actor: 'local', action: 'memory.undo', target: `day:${result?.day || ''}`, detail: { undone: result?.undone || 0 } });
+  core.kick();
+  return { ok: true, ...result, message: `已撤销 ${result?.undone || 0} 条` };
+}
+
+function memoryRestore({ core, body }) {
+  assertInitialized(core);
+  const result = core.memory.restoreUndo?.(String(body?.day || ''));
+  core.audit.append({ actor: 'local', action: 'memory.restore', target: `day:${result?.day || ''}`, detail: { restored: result?.restored || 0 } });
+  core.kick();
+  return { ok: true, ...result, message: `已恢复 ${result?.restored || 0} 条` };
+}
+
+function memoryEpisodes({ core, url }) {
+  assertInitialized(core);
+  const limit = Math.min(100, Math.max(1, Number(url?.searchParams?.get?.('limit')) || 20));
+  // 事件摘要也按天过滤（可选）。
+  const day = String(url?.searchParams?.get?.('day') || '');
+  let episodes = core.memory.episodes?.(limit) || [];
+  if (day) episodes = episodes.filter((item) => item.day === day);
+  return { ok: true, episodes };
+}
+
 /** 诊断：一句话说清「现在是什么状态、哪里坏了」。 */
 async function diagnose({ core }) {
   assertInitialized(core);
@@ -1148,6 +1262,18 @@ async function diagnose({ core }) {
     },
     { name: '设备', ok: true, detail: `${online}/${devices.length} 在线（本机 ${core.settings.device.name}）` },
     { name: '日志文件', ok: Boolean(logFile), detail: logFile || '未启用（N0TS_LOG_FILE=0）' },
+    ...(() => {
+      try {
+        const audit = core.audit?.verifyChain?.();
+        return [{
+          name: '审计链完整',
+          ok: audit ? audit.ok : true,
+          detail: audit ? (audit.ok ? `${audit.checked} 条记录` : `第 ${audit.brokenAt + 1} 条：${audit.reason}`) : '未启用',
+        }];
+      } catch (err) {
+        return [{ name: '审计链完整', ok: false, detail: err.message }];
+      }
+    })(),
   ];
   return {
     ok: checks.every((item) => item.ok),
@@ -1317,6 +1443,9 @@ function listSchedules({ core }) {
 
 function createSchedule({ core, body }) {
   assertInitialized(core);
+  if (body?.executor === 'flow' && !core.flows?.resolveFlow(body?.flowId)) {
+    throw badRequest(`流程不存在：${body?.flowId || ''}`);
+  }
   const schedule = core.scheduler.create(body || {}, 'local');
   core.kick();
   return { ok: true, schedule: { ...schedule, human: core.scheduler.list().find((item) => item.id === schedule.id)?.human } };
@@ -1409,7 +1538,11 @@ function chatMessages({ core, url }) {
   const before = url.searchParams.get('before') || '';
   const sid = url.searchParams.get('sid') || 'main';
   if (sid !== 'main' && !core.sessions.get(sid)) throw notFound('会话不存在');
-  return { ok: true, sessionId: sid, ...core.sessions.chat(sid).messages(limit, { before }) };
+  const data = core.sessions.chat(sid).messages(limit, { before });
+  const todos = url.searchParams.get('todos') === '1'
+    ? (core.state.get(`chat/todo/${sid}`, []) || [])
+    : undefined;
+  return { ok: true, sessionId: sid, ...data, ...(todos ? { todos } : {}) };
 }
 
 /** 清空界面上的对话；记忆、审计和 op log 都保留。 */
@@ -1903,6 +2036,97 @@ async function createSessionApi({ core, body }) {
   return { ok: true, session };
 }
 
+/* ------------------------------- 流程 ------------------------------- */
+
+function requireFlows(core) {
+  if (!core.flows) throw new N0tsError('流程服务还没准备好', { code: 'flows_missing', status: 500 });
+  return core.flows;
+}
+
+function listFlowsApi({ core }) {
+  assertInitialized(core);
+  const flows = requireFlows(core);
+  return { ok: true, flows: flows.listFlows() };
+}
+
+function saveFlowApi({ core, body }) {
+  assertInitialized(core);
+  const flows = requireFlows(core);
+  const flow = flows.saveFlow(body || {}, 'local');
+  return { ok: true, flow };
+}
+
+function deleteFlowApi({ core, params }) {
+  assertInitialized(core);
+  const flows = requireFlows(core);
+  flows.removeFlow(params.id, 'local');
+  return { ok: true };
+}
+
+function flowRunView(run) {
+  return { ...run, percent: Math.max(0, Math.min(100, Number(run.percent) || 0)) };
+}
+
+function listFlowRunsApi({ core, url }) {
+  assertInitialized(core);
+  const flows = requireFlows(core);
+  const active = url.searchParams.get('active');
+  const runs = flows.listRuns({
+    limit: url.searchParams.get('limit'),
+    active: active === '1' || active === 'true',
+    flowId: url.searchParams.get('flowId') || '',
+  });
+  return { ok: true, runs: runs.map(flowRunView) };
+}
+
+async function startFlowRunApi({ core, body }) {
+  assertInitialized(core);
+  const flows = requireFlows(core);
+  const run = await flows.start({
+    flowId: body?.flowId || body?.id || '',
+    params: body?.params || {},
+    sessionId: body?.sessionId || 'main',
+    actor: 'local',
+    source: 'api',
+  });
+  return { ok: true, run: flowRunView(run) };
+}
+
+function getFlowRunApi({ core, params }) {
+  assertInitialized(core);
+  const flows = requireFlows(core);
+  return { ok: true, run: flowRunView(flows.getRun(params.id)) };
+}
+
+async function flowRunActionApi({ core, params, body }) {
+  assertInitialized(core);
+  const flows = requireFlows(core);
+  const action = String(body?.action || 'advance');
+  if (action === 'advance') return { ok: true, run: flowRunView(await flows.advance(params.id)) };
+  if (action === 'complete') return { ok: true, run: flowRunView(await flows.completeStep(params.id, body?.stepId || '', 'local')) };
+  if (action === 'retry') return { ok: true, run: flowRunView(await flows.retryStep(params.id, body?.stepId || '', 'local')) };
+  if (action === 'cancel') return { ok: true, run: flowRunView(flows.cancelRun(params.id, 'local')) };
+  throw badRequest(`不支持的流程操作：${action}`);
+}
+
+async function flowRunCompleteApi({ core, params, body }) {
+  assertInitialized(core);
+  const flows = requireFlows(core);
+  return { ok: true, run: flowRunView(await flows.completeStep(params.id, body?.stepId || '', 'local')) };
+}
+
+async function flowRunRetryApi({ core, params, body }) {
+  assertInitialized(core);
+  const flows = requireFlows(core);
+  return { ok: true, run: flowRunView(await flows.retryStep(params.id, body?.stepId || '', 'local')) };
+}
+
+function flowRunCancelApi({ core, params }) {
+  assertInitialized(core);
+  const flows = requireFlows(core);
+  return { ok: true, run: flowRunView(flows.cancelRun(params.id, 'local')) };
+}
+
 async function updateSessionApi({ core, body }) {
   assertInitialized(core);
   const sid = String(body?.sid || '');
@@ -2317,10 +2541,24 @@ function voiceDevices({ core }) {
 
 function updateVoiceConfig({ core, body }) {
   assertInitialized(core);
+  const before = core.state.voice();
   core.state.updateVoice(body || {});
   core.kick();
-  if (core.state.voice().enabled) core.voice.restart();
-  else core.voice.stop();
+  const after = core.state.voice();
+  if (!after.enabled) {
+    core.voice.stop();
+  } else {
+    // 只有真正影响识别器的配置才重建进程/模型。改应答词、音色、语速、自动朗读、
+    // 会话策略等只更新状态，正在热的 KWS 不能因此冷启动几秒、期间叫不醒。
+    const engineFields = ['wakeWord', 'culture', 'inputDevice', 'sttCommand', 'ttsCommand', 'sttFormat', 'voiceName'];
+    const engineChanged = engineFields.some((key) => before[key] !== after[key]);
+    if (engineChanged || !before.enabled) {
+      core.voice.restart();
+    } else if (body?.consoleOnly !== undefined) {
+      core.voice.setConsolePresence({ open: core.voice.consoleOpen, focused: core.voice.consoleActive });
+      if (!after.consoleOnly && !core.voice.listening) core.voice.start();
+    }
+  }
   return { ok: true, ...core.voice.status() };
 }
 
@@ -2391,7 +2629,72 @@ async function systemTtsWav(text, rate) {
   return buffer.length ? buffer : null;
 }
 
-/** 用 Edge 神经语音合成一段 MP3，直接返回音频给网页播放。 */
+/* ------------------------------- 声纹（最小版本） ------------------------------- */
+
+const VOICEPRINT_SAMPLE_TEXT = '请用自然语速读这句话，我帮你记住我的声音。';
+
+function voiceprintStatus(core) {
+  const config = core.state.voice();
+  return {
+    ok: true,
+    enabled: config.voiceprintEnabled === true,
+    enrolled: Boolean(config.voiceprintPrint),
+    samples: Number(config.voiceprintSamples) || 0,
+    updatedAt: config.voiceprintUpdatedAt || '',
+    sampleText: VOICEPRINT_SAMPLE_TEXT,
+    threshold: Number(config.voiceprintThreshold) || 0.6,
+  };
+}
+
+function voiceprintStatusApi({ core }) {
+  assertInitialized(core);
+  return voiceprintStatus(core);
+}
+
+/**
+ * 录入声纹：用户的文字转成「字符 trigram 指纹」。同一说话人读同一句话会得到高相似度；
+ * 这种「文字声纹」只能作为降低误触发的辅助信号，不是安全边界。
+ */
+function voiceprintEnrollApi({ core, body }) {
+  assertInitialized(core);
+  const text = String(body?.text || '').trim();
+  if (text.length < 6) throw badRequest('至少说一句完整的话（6 个字以上）');
+  const config = core.state.voice();
+  const next = core.state.updateVoice({
+    voiceprintEnabled: true,
+    voiceprintPrint: JSON.stringify(voiceprintVector(text)),
+    voiceprintSamples: (Number(config.voiceprintSamples) || 0) + 1,
+    voiceprintUpdatedAt: new Date().toISOString(),
+  });
+  core.kick();
+  return { ...voiceprintStatus(core), state: next };
+}
+
+function voiceprintDisableApi({ core }) {
+  assertInitialized(core);
+  core.state.updateVoice({
+    voiceprintEnabled: false,
+    voiceprintPrint: '',
+    voiceprintSamples: 0,
+    voiceprintUpdatedAt: new Date().toISOString(),
+  });
+  core.kick();
+  return voiceprintStatus(core);
+}
+
+/** 校验一句话和已录入声纹的相似度。 */
+function voiceprintVerifyApi({ core, body }) {
+  assertInitialized(core);
+  const text = String(body?.text || '').trim();
+  if (!text) throw badRequest('缺少要校验的文字');
+  const config = core.state.voice();
+  return { ok: true, ...voiceprintCheck(text, config) };
+}
+
+/**
+ * 合成一段语音给网页播放。
+ * 默认用 Edge 神经语音；body.local=true 时强制用本机 Windows SAPI 生成 WAV，供唤醒应答离线预热/播放。
+ */
 async function voiceTts({ core, body, res }) {
   assertInitialized(core);
   const config = core.state.voice();
@@ -2401,6 +2704,27 @@ async function voiceTts({ core, body, res }) {
     ? String(body.voice)
     : (config.edgeVoice || 'zh-CN-XiaoxiaoNeural');
   const rate = Math.max(-50, Math.min(50, Number(body?.rate ?? config.edgeRate) || 0));
+  if (body?.local === true) {
+    const localKey = `local|${rate}|${text}`;
+    let local = voiceTtsCache.get(localKey);
+    if (!local) {
+      if (process.platform !== 'win32') {
+        throw new N0tsError('当前系统没有服务端本地语音合成，将使用浏览器本机语音', { code: 'local_tts_unavailable', status: 501 });
+      }
+      const wav = await systemTtsWav(text, rate).catch(() => null);
+      if (!wav) throw new N0tsError('本机语音合成失败', { code: 'local_tts_failed', status: 503 });
+      local = { buffer: wav, type: 'audio/wav' };
+      voiceTtsCache.set(localKey, local);
+      if (voiceTtsCache.size > 40) voiceTtsCache.delete(voiceTtsCache.keys().next().value);
+    }
+    res.writeHead(200, {
+      'content-type': 'audio/wav',
+      'content-length': local.buffer.length,
+      'cache-control': 'private, max-age=3600',
+    });
+    res.end(local.buffer);
+    return HANDLED;
+  }
   const key = `${voice}|${rate}|${text}`;
   let cached = voiceTtsCache.get(key);
   let buffer = cached?.buffer || null;
@@ -2473,10 +2797,11 @@ async function voiceTts({ core, body, res }) {
 }
 
 /** 网页播完一段语音后告诉服务端，恢复“继续听”。 */
-function voiceSpoken({ core }) {
+function voiceSpoken({ core, body }) {
   assertInitialized(core);
-  core.voice?.doneSpeaking?.();
-  return { ok: true, ...(core.voice?.status?.() || {}) };
+  // speechId 让旧音频迟到的 onended 不会误结束新的一条朗读；不传时保持旧客户端兼容。
+  const accepted = core.voice?.doneSpeaking?.(body?.speechId) !== false;
+  return { ok: true, accepted, ...(core.voice?.status?.() || {}) };
 }
 
 /* ------------------------------- 模型 ------------------------------- */
@@ -3629,6 +3954,7 @@ function events({ core, req, res }) {
     ['chat.event', forward('chat.event')],
     ['state.updated', forward('state.updated')],
     ['schedule.updated', forward('schedule.updated')],
+    ['flow.event', forward('flow.event')],
   ];
   for (const [event, handler] of subscriptions) core.events.on(event, handler);
 
@@ -3761,7 +4087,8 @@ function parseJson(raw) {
 /* ------------------------------- 工具 ------------------------------- */
 
 function requestIp(req) {
-  return String(req?.socket?.remoteAddress || 'unknown').replace(/^::ffff:/, '');
+  // 默认只用 socket 地址；只有来源在受信代理列表里才读 X-Forwarded-For。
+  return clientIpFrom(req, trustedProxyListNow());
 }
 
 function rateLimited(retryAfterMs) {

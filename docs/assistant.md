@@ -200,7 +200,9 @@ thread/main/msg/<hlc>   { role, kind, text, deviceId, runId, at, refs }
 
 ---
 
-## 5. 语音（后续阶段）
+## 5. 语音（早期设计稿）
+
+> **当前实现以 [voice.md](voice.md) 为准。** 本节保留最初的方案与取舍供参考；其中 Windows 已落地的是本地 sherpa-onnx KWS/流式/整句模型、热路径独立线程与本机唤醒应答，普通回复默认 Edge 在线合成。声学声纹仍未实现，文字相似度实验不参与语音门禁。
 
 ### 5.1 链路
 

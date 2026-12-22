@@ -107,13 +107,43 @@ export const PROVIDER_META = {
   opencode: { rank: 17, cost: '订阅', keyUrl: 'https://opencode.ai/auth', pricingUrl: 'https://opencode.ai/docs/zen/' },
 };
 
+/**
+ * 推荐 / 成本档位 / 获取 Key 的链接：内置表只是给常见供应商的「入口链接」。
+ * 是否推荐与成本档位优先从目录的模型价格（costIn / costOut，跟随目录更新）推导，
+ * 内置表只在目录推不出来时兜底。keyUrl/pricingUrl 是官方页面链接，不会实时变化。
+ */
+export const PROVIDER_META_SOURCE = 'catalog-cost';
+
+/** 从目录里的模型价格推导成本档位（美元 / 百万 token，取 input+output 的中位）。 */
+function catalogCostHint(provider) {
+  const prices = (provider?.models || [])
+    .map((model) => {
+      const input = Number(model.costIn);
+      const output = Number(model.costOut);
+      if (!Number.isFinite(input) || !Number.isFinite(output)) return null;
+      return (input + output) / 2;
+    })
+    .filter((value) => value !== null && value >= 0)
+    .sort((a, b) => a - b);
+  if (!prices.length) return '';
+  const mid = prices[Math.floor(prices.length / 2)];
+  if (mid <= 1) return '低';
+  if (mid <= 5) return '中';
+  if (mid <= 20) return '中高';
+  return '高';
+}
+
 export function providerMeta(provider) {
   const meta = PROVIDER_META[provider?.id] || null;
+  const catalogCost = catalogCostHint(provider);
+  // 目录里有价格就以目录为准（更接近实时）；没有才用内置表的兜底值。
+  const costHint = catalogCost || meta?.cost || '';
+  const recommended = Boolean(meta) || Boolean(catalogCost);
   if (!meta) {
     return {
-      recommended: false,
+      recommended,
       recommendedRank: 100,
-      costHint: '',
+      costHint,
       keyUrl: provider?.doc || '',
       pricingUrl: provider?.doc || '',
     };
@@ -121,7 +151,7 @@ export function providerMeta(provider) {
   return {
     recommended: true,
     recommendedRank: meta.rank,
-    costHint: meta.cost,
+    costHint,
     keyUrl: meta.keyUrl,
     pricingUrl: meta.pricingUrl,
   };

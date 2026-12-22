@@ -301,15 +301,15 @@ button.chip:hover{border-color:var(--line);color:var(--text);background:var(--su
 .voice-line{display:flex;align-items:center;gap:9px;color:var(--faint);font-size:11px;letter-spacing:.02em;z-index:3}
 .voice-line .vdot{
   width:6px;height:6px;border-radius:50%;background:var(--accent);flex:none;
-  box-shadow:0 0 0 4px var(--accent-soft);animation:pulse 2.3s infinite;
+  box-shadow:0 0 0 4px var(--accent-soft);
   transition:.3s;
 }
 .voice-line b{color:var(--text);font-weight:600;font-size:12px;letter-spacing:.03em}
 .voice-line .sep{opacity:.35}
 #phaseSub{color:var(--faint);font-size:10.5px;transition:opacity .2s}
-.orb-stage[data-phase="listening"] .vdot{animation-duration:.9s;box-shadow:0 0 0 6px color-mix(in srgb,var(--accent) 18%,transparent)}
-.orb-stage[data-phase="thinking"] .vdot{animation-duration:1.4s}
-.orb-stage[data-phase="speaking"] .vdot{animation-duration:.7s;background:var(--accent-bright)}
+.orb-stage[data-phase="listening"] .vdot{animation:pulse .9s infinite;box-shadow:0 0 0 6px color-mix(in srgb,var(--accent) 18%,transparent)}
+.orb-stage[data-phase="thinking"] .vdot{animation:pulse 1.4s infinite}
+.orb-stage[data-phase="speaking"] .vdot{animation:pulse .7s infinite;background:var(--accent-bright)}
 .orb-wrap{
   --orb-size:clamp(216px,31vh,324px);
   position:relative;width:var(--orb-size);height:var(--orb-size);
@@ -2165,9 +2165,16 @@ html[data-layout="minimal"] .live-report h4{font-size:calc(var(--u)*1.16)}
       <label class="setting">
         <span class="setting-text">
           <b>唤醒词</b>
-          <small>多个别名用逗号分隔，例如「小豆,坚果」。修改后会重启监听。</small>
+          <small>多个别名用逗号分隔，例如「小豆,坚果」。修改唤醒词/麦克风会重启监听；只改应答或音色不会。</small>
         </span>
         <input class="voice-wake-input" id="voiceWakeInput" maxlength="60" placeholder="小豆,坚果" autocomplete="off">
+      </label>
+      <label class="setting">
+        <span class="setting-text">
+          <b>唤醒即时回应</b>
+          <small>只喊唤醒词并停一下，就用本机音色播报这句应答；继续说命令时不插嘴。留空关闭。</small>
+        </span>
+        <input class="voice-wake-input" id="voiceWakeReplyInput" maxlength="40" placeholder="在的" autocomplete="off">
       </label>
       <label class="setting">
         <span class="setting-text">
@@ -2200,7 +2207,7 @@ html[data-layout="minimal"] .live-report h4{font-size:calc(var(--u)*1.16)}
       <div class="setting">
         <span class="setting-text">
           <b>试听语音</b>
-          <small>客户端内播放合成的语音；浏览器预览会用系统语音试听。</small>
+          <small>唤醒应答使用本机合成；普通回复可用在线 Edge 或系统语音。这里可试听当前音色。</small>
         </span>
         <button class="btn sm ghost" id="testVoice" type="button">播放测试音</button>
       </div>
@@ -2228,6 +2235,6 @@ html[data-layout="minimal"] .live-report h4{font-size:calc(var(--u)*1.16)}
 
 <div class="toast" id="toast" role="status"></div>
 
-<script src="command-deck.js?v=48"></script>
+<script src="command-deck.js?v=52"></script>
 </body>
 </html>

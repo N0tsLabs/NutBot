@@ -41,6 +41,12 @@ const SHERPA_OFFLINE_FILES = [
   join('paraformer-zh-small', 'tokens.txt'),
   join('silero-vad', 'silero_vad.onnx'),
 ];
+const SHERPA_KWS_FILES = [
+  join('kws-zipformer-wenetspeech-3.3M', 'encoder-epoch-99-avg-1-chunk-16-left-64.int8.onnx'),
+  join('kws-zipformer-wenetspeech-3.3M', 'decoder-epoch-99-avg-1-chunk-16-left-64.int8.onnx'),
+  join('kws-zipformer-wenetspeech-3.3M', 'joiner-epoch-99-avg-1-chunk-16-left-64.int8.onnx'),
+  join('kws-zipformer-wenetspeech-3.3M', 'tokens.txt'),
+];
 
 /** 本机是否具备 sherpa-onnx 离线识别所需的全部文件（模型 + 原生模块 + ffmpeg）。 */
 function sherpaReady(platform, probe) {
@@ -146,7 +152,7 @@ class WindowsEngine {
     this.platform = 'win32';
     this.config = options.config || {};
     this.paths = options.paths || {};
-    this.capabilities = { wake: true, ptt: true, speak: true, interrupt: true, offline: true };
+    this.capabilities = { wake: true, ptt: true, speak: true, interrupt: true, offline: true, fastWake: false };
     this.reason = '';
     this.wakeChild = null;
     this.pttChild = null;
@@ -158,7 +164,7 @@ class WindowsEngine {
     this.wakeChild = attach(
       spawn(
         'powershell.exe',
-        ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', LISTEN_SCRIPT, this.config.culture || 'zh-CN', this.config.wakeWord || '坚果'],
+        ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', LISTEN_SCRIPT, this.config.culture || 'zh-CN', this.config.wakeWord || '小坚果'],
         { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] },
       ),
       {
@@ -186,7 +192,7 @@ class WindowsEngine {
     this.pttChild = attach(
       spawn(
         'powershell.exe',
-        ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', LISTEN_SCRIPT, this.config.culture || 'zh-CN', this.config.wakeWord || '坚果', 'ptt'],
+        ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', LISTEN_SCRIPT, this.config.culture || 'zh-CN', this.config.wakeWord || '小坚果', 'ptt'],
         { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] },
       ),
       {
@@ -260,15 +266,21 @@ class SherpaWindowsEngine extends WindowsEngine {
     super(options);
     this.name = 'windows-sherpa';
     this.logger = options.logger || null;
+    this.capabilities = {
+      ...this.capabilities,
+      // 独立的小模型关键词检测；缺模型时仍可走整句识别兜底，不算彻底不可用。
+      fastWake: SHERPA_KWS_FILES.every((file) => existsSync(join(SHERPA_MODELS_DIR, file))),
+    };
   }
 
   spawnListener(mode, onEvent) {
     const child = spawn(
       process.execPath,
-      [SHERPA_LISTENER, this.config.culture || 'zh-CN', this.config.wakeWord || '坚果', mode],
+      [SHERPA_LISTENER, this.config.culture || 'zh-CN', this.config.wakeWord || '小坚果', mode],
       {
         windowsHide: true,
-        stdio: ['ignore', 'pipe', 'pipe'],
+        // stdin 用于 PTT 松手时请求优雅收尾（finish），不能直接用 taskkill 丢掉最后半句。
+        stdio: ['pipe', 'pipe', 'pipe'],
         env: {
           ...process.env,
           ELECTRON_RUN_AS_NODE: '1',
@@ -323,6 +335,18 @@ class SherpaWindowsEngine extends WindowsEngine {
   startPtt(onEvent) {
     if (this.pttChild) return;
     this.pttChild = this.spawnListener('ptt', onEvent);
+  }
+
+  /** 请求监听器把未完成的语音片段冲刷并做最终识别；成功送达返回 true。 */
+  drainPtt() {
+    const child = this.pttChild;
+    if (!child?.stdin || child.stdin.destroyed || !child.stdin.writable) return false;
+    try {
+      child.stdin.write('finish\n');
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   stopPtt() {

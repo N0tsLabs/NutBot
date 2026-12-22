@@ -408,9 +408,12 @@ export class HarnessState {
     if (patch.chatEnabled !== undefined) next.chatEnabled = Boolean(patch.chatEnabled);
     if (patch.directChat !== undefined) next.directChat = Boolean(patch.directChat);
     if (patch.consoleOnly !== undefined) next.consoleOnly = Boolean(patch.consoleOnly);
-    if (patch.wakeWord !== undefined) next.wakeWord = String(patch.wakeWord).slice(0, 20) || '坚果';
+    if (patch.wakeWord !== undefined) next.wakeWord = String(patch.wakeWord).slice(0, 20) || '小坚果';
+    if (patch.wakeReply !== undefined) {
+      // 这是要立刻说出口的固定短句：压掉换行/多余空白，最长 40 字；显式留空 = 关闭。
+      next.wakeReply = String(patch.wakeReply ?? '').replace(/\s+/g, ' ').trim().slice(0, 40);
+    }
     if (patch.culture !== undefined) next.culture = String(patch.culture).slice(0, 20);
-    if (patch.hotkey !== undefined) next.hotkey = String(patch.hotkey).slice(0, 40) || 'Ctrl+Shift+Space';
     // 固定麦克风；空字符串表示跟随 Windows 默认录音设备。
     if (patch.inputDevice !== undefined) next.inputDevice = String(patch.inputDevice || '').trim().slice(0, 300);
     // 跨平台语音命令：识别（唤醒/听写）与朗读，空字符串表示不用外部命令。

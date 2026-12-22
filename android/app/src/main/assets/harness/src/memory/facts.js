@@ -60,6 +60,11 @@ export function normalizeFact(value) {
       keywords: Array.isArray(value.keywords)
         ? value.keywords.map((word) => String(word || '').trim()).filter((word) => word.length >= 1 && word.length <= 20).slice(0, 8)
         : [],
+      // 来源消息：runId 或 messageId，UI 可点回原话。
+      sourceMessageId: String(value.sourceMessageId || value.source || '').slice(0, 120),
+      // 记录这次写入所属的日期（本地日期 YYYY-MM-DD），用于「今天记住了什么」。
+      rememberedOn: String(value.rememberedOn || '').slice(0, 10),
+      archivedReason: String(value.archivedReason || '').slice(0, 40),
     };
   }
   return {
@@ -72,6 +77,9 @@ export function normalizeFact(value) {
     pinned: false,
     slot: '',
     keywords: [],
+    sourceMessageId: '',
+    rememberedOn: '',
+    archivedReason: '',
   };
 }
 

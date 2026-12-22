@@ -1,41 +1,43 @@
 /**
- * 本地语音识别（sherpa-onnx + ffmpeg）。
+ * 中控台本地语音监听（Windows）。
  *
- * 结构：
- *   流式 zipformer      -> 边说边出字（partial），只用于显示；
- *   Silero VAD          -> 自动切出一句完整的话；
- *   Paraformer（离线）  -> 对切出来的整句做高精度识别，作为最终结果。
+ * 热路径和重活分成两个执行线程：
+ *   本线程          ffmpeg 采集 → sherpa KWS（3.3M int8，仅唤醒词）→ 立刻输出 wake。
+ *   asr worker     流式 zipformer 预览 → Silero VAD → Paraformer 整句识别。
  *
- * 为什么这样做：
- *   之前只用 14M 流式 zipformer，中文真人语音经常把“小坚果”识别成别的；
- *   VAD + Paraformer 的离线整句识别在中文 CPU 场景下准确率高很多，
- *   而且完全本地、免费，不需要显卡。
+ * 这样 KWS 初始化不再等 80MB 的离线模型，整句解码也不会卡住下一次唤醒。
+ * PCM 只采集一次；轻量频谱在 ASR worker 里用预计算表计算，不占用关键词线程。
  *
- * 协议与 listen.ps1 一致，按行输出 JSON：
- *   {"type":"ready"}
+ * 协议（按行 JSON）：
+ *   {"type":"ready"}                               KWS 已就绪、开始采集
+ *   {"type":"asr-ready"}                           流式/VAD/离线识别后台就绪
+ *   {"type":"wake","source":"kws|stream","text":…}
  *   {"type":"partial","text":"打开浏"}
- *   {"type":"text","grammar":"dictation","text":"打开浏览器","confidence":1}
- *   {"type":"error","message":"..."}
+ *   {"type":"text","grammar":"dictation|ptt","text":"打开浏览器","confidence":1}
+ *   {"type":"warning","component":"kws|asr","message":"…"}
+ *   {"type":"error","message":"…"}
  *
  * 参数：<culture> <wakeWord> <wake|ptt>
  * 环境变量：
- *   N0TS_SHERPA_STREAM_MODEL   流式模型目录
- *   N0TS_SHERPA_OFFLINE_MODEL  离线 Paraformer 模型目录
- *   N0TS_SHERPA_VAD_MODEL      Silero VAD 模型路径
- *   N0TS_FFMPEG                ffmpeg 路径
- *   N0TS_INPUT_DEVICE          dshow 设备名
+ *   N0TS_SHERPA_STREAM_MODEL / N0TS_SHERPA_OFFLINE_MODEL / N0TS_SHERPA_VAD_MODEL / N0TS_SHERPA_KWS_MODEL
+ *   N0TS_FFMPEG / N0TS_INPUT_DEVICE
+ *   N0TS_STT_WAV + N0TS_STT_REALTIME=1          合成音频按真实时间回放，用于延迟回归
+ *   N0TS_WAKE_STREAM_DELAY_MS / N0TS_KWS_*      唤醒确认与 KWS 参数
  */
 import { spawn, spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
-import { existsSync, mkdirSync } from 'node:fs';
+import { existsSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { Worker } from 'node:worker_threads';
+import { buildKwsKeywordLines, fastWakeWordList } from './kws-keywords.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const require = createRequire(import.meta.url);
 
 const culture = process.argv[2] || 'zh-CN';
-const wakeWord = process.argv[3] || '坚果';
+const wakeWord = process.argv[3] || '小坚果';
 const mode = process.argv[4] === 'ptt' ? 'ptt' : 'wake';
 const sampleRate = 16000;
 const modelsRoot = join(__dirname, '..', '..', 'assets', 'voice', 'models');
@@ -51,28 +53,39 @@ const STREAM_FILES = [
   'tokens.txt',
 ];
 const OFFLINE_FILES = ['model.int8.onnx', 'tokens.txt'];
+const KWS_DIR = process.env.N0TS_SHERPA_KWS_MODEL || join(modelsRoot, 'kws-zipformer-wenetspeech-3.3M');
+const KWS_FILES = [
+  'encoder-epoch-99-avg-1-chunk-16-left-64.int8.onnx',
+  'decoder-epoch-99-avg-1-chunk-16-left-64.int8.onnx',
+  'joiner-epoch-99-avg-1-chunk-16-left-64.int8.onnx',
+  'tokens.txt',
+];
 
 let closing = false;
+let exitCodeWanted = 0;
+let exitTimer = null;
 let audio = null;
-let sherpaModule = null;
-let streamRecognizer = null;
-let streamSession = null;
-let offlineRecognizer = null;
-let vad = null;
-let vadBuffer = new Float32Array(0);
-let lastPartial = '';
-let lastPartialAt = 0;
-let levelAt = 0;
-let spectrumAt = 0;
-const SPECTRUM_BINS = 32;
-
-// VAD 的起点经常落在第一个字之后（“小坚果”只从“坚果”开始）。
-// 保留最近 35 秒音频，给每个 VAD 片段往前补 0.45 秒前摇。
-const HISTORY_SECONDS = 35;
-const historyChunks = [];
-let totalSamples = 0;
+let asrWorker = null;
+let asrReady = false;
+let keywordSpotter = null;
+let keywordStream = null;
+let keywordFile = '';
+let keywordCooldownUntil = 0;
+let keywordWarning = '';
+let replayTimer = null;
+let finishRequested = false;
+let fedSamples = 0;
+// 热词模型偶尔漏掉很短的连读；流式预览如果已稳定从句首写出完整唤醒词，也作为低延迟兜底。
+let streamWakeWords = [];
+let streamWakeTimer = null;
+let streamWakePending = '';
+let streamWakeHandled = false;
+let lastStreamWakeAt = 0;
+let lastPartialAudioMs = 0;
+const STREAM_WAKE_DELAY_MS = clampNumber(process.env.N0TS_WAKE_STREAM_DELAY_MS, 40, 500, 160);
 
 function write(payload) {
+  if (closing && payload?.type !== 'error') return;
   try {
     process.stdout.write(`${JSON.stringify(payload)}\n`);
   } catch {
@@ -81,20 +94,61 @@ function write(payload) {
 }
 
 function fail(message, code = 1) {
-  write({ type: 'error', message: String(message || '语音识别器不可用').slice(0, 500) });
+  // 退出时的 error 也要尽量写出去，让上层知道监听器为什么停了。
+  try {
+    process.stdout.write(`${JSON.stringify({ type: 'error', message: String(message || '语音识别器不可用').slice(0, 500) })}\n`);
+  } catch {
+    /* ignore */
+  }
   shutdown(code);
 }
 
 function shutdown(code = 0) {
   if (closing) return;
   closing = true;
+  exitCodeWanted = code;
+  if (replayTimer) clearInterval(replayTimer);
+  replayTimer = null;
+  if (streamWakeTimer) clearTimeout(streamWakeTimer);
+  streamWakeTimer = null;
   try {
     audio?.kill();
   } catch {
     /* ignore */
   }
-  const timer = setTimeout(() => process.exit(code), 120);
-  timer.unref?.();
+  const worker = asrWorker;
+  asrWorker = null;
+  try {
+    worker?.postMessage({ type: 'stop' });
+  } catch {
+    /* worker 可能已退出 */
+  }
+  if (keywordFile) {
+    try { unlinkSync(keywordFile); } catch { /* ignore */ }
+    keywordFile = '';
+  }
+  if (!worker) {
+    const timer = setTimeout(() => process.exit(exitCodeWanted), 80);
+    timer.unref?.();
+    return;
+  }
+  // 原生 sherpa 解码正在进行时不能硬 terminate（会触发原生线程崩溃）；等它自然退出。
+  // 3 秒仍未退出才兜底强停，正常收尾通常在几十到几百毫秒内完成。
+  worker.once('exit', () => {
+    if (exitTimer) clearTimeout(exitTimer);
+    exitTimer = setTimeout(() => process.exit(exitCodeWanted), 20);
+  });
+  exitTimer = setTimeout(() => {
+    try { worker.terminate(); } catch { /* ignore */ }
+    process.exit(exitCodeWanted);
+  }, 3000);
+  exitTimer.ref?.();
+}
+
+function clampNumber(raw, min, max, fallback) {
+  const value = Number(raw);
+  if (!Number.isFinite(value)) return fallback;
+  return Math.min(max, Math.max(min, value));
 }
 
 function hasModel() {
@@ -158,10 +212,7 @@ function defaultCaptureAlt() {
 
 /**
  * 选择录音设备。
- *
- * 关键：ToDesk / GameViewer 这类虚拟声卡经常会抢成 Windows 默认录音设备，
- * 它要么是静音，要么是远程声音，会导致“说话半天没反应”。
- * 所以默认设备是虚拟声卡时，自动挑一个真实麦克风（优先 Realtek / Microphone）。
+ * 默认跟随 Windows 当前默认录音设备；N0TS_AVOID_VIRTUAL_MIC=1 时才自动避开虚拟声卡。
  */
 function resolveWindowsDevice() {
   const override = String(process.env.N0TS_INPUT_DEVICE || '').trim();
@@ -177,8 +228,6 @@ function resolveWindowsDevice() {
     : null;
 
   const isVirtual = (device) => Boolean(device) && VIRTUAL_DEVICE_RE.test(device.name);
-  // 默认跟随 Windows 当前默认录音设备（包括 ToDesk 这类远程麦克风）。
-  // 只有显式设置 N0TS_AVOID_VIRTUAL_MIC=1 时才自动避开虚拟声卡。
   const avoidVirtual = process.env.N0TS_AVOID_VIRTUAL_MIC === '1';
   if (defaultDevice && (!avoidVirtual || !isVirtual(defaultDevice))) {
     activeDeviceLabel = defaultDevice.name;
@@ -205,250 +254,254 @@ function resolveWindowsDevice() {
   return '';
 }
 
-function createStreamRecognizer(sherpa) {
-  return new sherpa.OnlineRecognizer({
-    featConfig: { sampleRate, featureDim: 80 },
-    modelConfig: {
-      transducer: {
-        encoder: join(streamDir, 'encoder-epoch-99-avg-1.int8.onnx'),
-        decoder: join(streamDir, 'decoder-epoch-99-avg-1.int8.onnx'),
-        joiner: join(streamDir, 'joiner-epoch-99-avg-1.int8.onnx'),
+/**
+ * KWS 热词模型常驻主线程。只用轻量 3.3M 模型；模型缺失、词无法编码或运行时失败
+ * 都退回流式 + 整句识别，不影响监听器继续工作。
+ */
+function createKeywordSpotter(sherpa) {
+  if (process.env.N0TS_KWS_ENABLED === '0') return null;
+  if (!KWS_FILES.every((file) => existsSync(join(KWS_DIR, file)))) {
+    keywordWarning = '缺少本地唤醒词模型，使用流式/整句兜底';
+    return null;
+  }
+  try {
+    const tokensPath = join(KWS_DIR, 'tokens.txt');
+    const built = buildKwsKeywordLines(fastWakeWordList(wakeWord), readFileSync(tokensPath, 'utf8'));
+    if (!built.words.length) {
+      keywordWarning = '当前唤醒词无法用拼音热词编码，使用流式/整句兜底';
+      return null;
+    }
+    keywordFile = join(tmpdir(), `n0ts-kws-${process.pid}-${Date.now()}.txt`);
+    writeFileSync(keywordFile, built.content, 'utf8');
+    const config = {
+      featConfig: { sampleRate, featureDim: 80 },
+      modelConfig: {
+        transducer: {
+          encoder: join(KWS_DIR, KWS_FILES[0]),
+          decoder: join(KWS_DIR, KWS_FILES[1]),
+          joiner: join(KWS_DIR, KWS_FILES[2]),
+        },
+        tokens: tokensPath,
+        numThreads: clampNumber(process.env.N0TS_KWS_THREADS, 1, 4, 1),
+        provider: 'cpu',
+        debug: 0,
       },
-      tokens: join(streamDir, 'tokens.txt'),
-      numThreads: 1,
-      provider: 'cpu',
-      debug: 0,
-    },
-    decodingMethod: 'greedy_search',
-    enableEndpoint: 1,
-    rule1MinTrailingSilence: 0.6,
-    rule2MinTrailingSilence: 0.9,
-    rule3MinUtteranceLength: 20,
+      keywordsFile: keywordFile,
+      maxActivePaths: clampNumber(process.env.N0TS_KWS_MAX_PATHS, 1, 16, 4),
+      numTrailingBlanks: clampNumber(process.env.N0TS_KWS_TRAILING_BLANKS, 0, 8, 2),
+      keywordsScore: clampNumber(process.env.N0TS_KWS_SCORE, 0.1, 10, 3.0),
+      keywordsThreshold: clampNumber(process.env.N0TS_KWS_THRESHOLD, 0.01, 1, 0.1),
+    };
+    return new sherpa.KeywordSpotter(config);
+  } catch (err) {
+    keywordWarning = `本地唤醒词模型不可用：${err?.message || err}`;
+    return null;
+  }
+}
+
+function startAsrWorker() {
+  const debugEnabled = process.env.N0TS_VOICE_DEBUG === '1';
+  const debugDir = debugEnabled
+    ? (process.env.N0TS_VOICE_DEBUG_DIR || join(process.env.N0TS_HOME || __dirname, 'voice-debug'))
+    : '';
+  const worker = new Worker(new URL('./sherpa-asr-worker.mjs', import.meta.url), {
+    workerData: { mode, streamDir, offlineDir, vadModel, voiceDebugDir: debugDir },
+    stdout: true,
+    stderr: true,
+  });
+  asrWorker = worker;
+  // 子线程的 stdout/stderr 被单独接管，不能漏进主线程的 JSON 协议输出。
+  worker.stdout?.on('data', (chunk) => { try { process.stderr.write(String(chunk)); } catch { /* ignore */ } });
+  worker.stderr?.on('data', (chunk) => { try { process.stderr.write(String(chunk)); } catch { /* ignore */ } });
+  worker.on('message', (message) => onWorkerMessage(worker, message));
+  worker.on('error', (err) => {
+    if (closing || asrWorker !== worker) return;
+    write({ type: 'warning', component: 'asr', message: `整句识别后台线程失败：${err?.message || err}` });
+  });
+  worker.on('exit', (code) => {
+    if (closing || asrWorker !== worker) return;
+    asrWorker = null;
+    if (!asrReady) write({ type: 'warning', component: 'asr', message: `整句识别后台线程提前退出（code ${code}）` });
   });
 }
 
-function createOfflineRecognizer(sherpa) {
-  return new sherpa.OfflineRecognizer({
-    featConfig: { sampleRate, featureDim: 80 },
-    modelConfig: {
-      paraformer: { model: join(offlineDir, 'model.int8.onnx') },
-      tokens: join(offlineDir, 'tokens.txt'),
-      numThreads: 2,
-      provider: 'cpu',
-      debug: 0,
-    },
+function onWorkerMessage(worker, message) {
+  if (closing || !message || typeof message !== 'object' || worker !== asrWorker) return;
+  if (message.type === 'asr-ready') {
+    asrReady = true;
+    write({ type: 'asr-ready', at: new Date().toISOString() });
+    return;
+  }
+  if (message.type === 'asr-error') {
+    // 后台线程已决定关闭端口退出；主线程不再向它 transfer 音频，避免 pendingAudio 无界增长。
+    if (asrWorker === worker) asrWorker = null;
+    asrReady = false;
+    write({ type: 'warning', component: 'asr', message: message.message });
+    return;
+  }
+  if (message.type === 'warning') {
+    write(message);
+    return;
+  }
+  if (message.type === 'partial') {
+    lastPartialAudioMs = Number(message.audioMs) || lastPartialAudioMs;
+    write(message);
+    if (mode === 'wake') considerStreamWake(message.text);
+    return;
+  }
+  if (message.type === 'asr-endpoint') {
+    if (mode !== 'wake') return;
+    // 预览已经确认这句结束：待确认的唤醒词直接确认，不再空等计时器。
+    if (streamWakeTimer && streamWakePending) {
+      clearTimeout(streamWakeTimer);
+      streamWakeTimer = null;
+      const confirmed = streamWakePending;
+      streamWakePending = '';
+      announceStreamWake(confirmed);
+    }
+    cancelStreamWakeCandidate();
+    streamWakeHandled = false;
+    return;
+  }
+  if (message.type === 'text') {
+    // 最终整句是同一句预览的确认：如果兜底候选还在防抖，必须先发 wake 再发最终文本。
+    if (mode === 'wake' && streamWakePending) {
+      if (streamWakeTimer) clearTimeout(streamWakeTimer);
+      streamWakeTimer = null;
+      const confirmed = streamWakePending;
+      streamWakePending = '';
+      announceStreamWake(confirmed);
+    }
+    write(message);
+    return;
+  }
+  if (message.type === 'ptt-complete') {
+    shutdown(0);
+    return;
+  }
+  if (message.type === 'drained') {
+    // 短促的「小坚果」在回放末尾可能还没等到防抖计时器；音频已经完整结束，直接确认候选。
+    if (mode === 'wake' && streamWakePending) {
+      if (streamWakeTimer) clearTimeout(streamWakeTimer);
+      streamWakeTimer = null;
+      const confirmed = streamWakePending;
+      streamWakePending = '';
+      announceStreamWake(confirmed);
+    }
+    shutdown(0);
+    return;
+  }
+  if (message.type === 'level' || message.type === 'spectrum') write(message);
+}
+
+/* ------------------------- 流式预览兜底与 KWS 热词 ------------------------- */
+
+/** 流式预览是否已经从第一个字起完整地写出了唤醒词。 */
+function streamWakeMatch(partial) {
+  const compact = String(partial || '').replace(/<\|[^|]*\|>/g, '').replace(/\s+/g, ' ').trim()
+    .replace(/^[\s，。！？、,.!?~～…：:；;]+/, '');
+  if (!compact) return '';
+  return streamWakeWords.find((word) => compact.startsWith(word)) || '';
+}
+
+function cancelStreamWakeCandidate() {
+  if (streamWakeTimer) clearTimeout(streamWakeTimer);
+  streamWakeTimer = null;
+  streamWakePending = '';
+}
+
+function announceStreamWake(word) {
+  if (closing || !word || streamWakeHandled) return;
+  const now = Date.now();
+  streamWakeHandled = true;
+  lastStreamWakeAt = now;
+  keywordCooldownUntil = now + 500;
+  write({
+    type: 'wake',
+    text: word,
+    source: 'stream',
+    at: new Date(now).toISOString(),
+    audioMs: lastPartialAudioMs || Math.round((fedSamples / sampleRate) * 1000),
   });
 }
 
-function createVad(sherpa) {
-  return new sherpa.Vad({
-    sileroVad: {
-      model: vadModel,
-      threshold: 0.6,
-      // 稍微提高起止门槛，过滤空调、键盘、电视等短噪声。
-      minSilenceDuration: mode === 'ptt' ? 0.55 : 0.65,
-      minSpeechDuration: 0.3,
-      windowSize: 512,
-      maxSpeechDuration: 30,
-    },
-    sampleRate,
-    numThreads: 1,
-    provider: 'cpu',
-    debug: 0,
-  }, 60);
-}
-
-function cleanText(text) {
-  return String(text || '')
-    .replace(/<\|[^|]*\|>/g, '')
-    .replace(/\s+/g, ' ')
-    .trim();
-}
-
-function decodeOffline(samples) {
-  const session = offlineRecognizer.createStream();
-  session.acceptWaveform({ samples, sampleRate });
-  offlineRecognizer.decode(session);
-  return cleanText(offlineRecognizer.getResult(session).text);
-}
-
-function pushHistory(samples) {
-  historyChunks.push({ start: totalSamples, samples });
-  totalSamples += samples.length;
-  const cutoff = totalSamples - HISTORY_SECONDS * sampleRate;
-  while (historyChunks.length && historyChunks[0].start + historyChunks[0].samples.length < cutoff) {
-    historyChunks.shift();
+/** 预览一旦从句首完整写出唤醒词，等一小段防抖窗口不改口就发 source=stream。 */
+function considerStreamWake(partial) {
+  if (mode !== 'wake' || streamWakeHandled) return;
+  const word = streamWakeMatch(partial);
+  if (!word) {
+    cancelStreamWakeCandidate();
+    return;
   }
+  if (streamWakePending) return;
+  streamWakePending = word;
+  streamWakeTimer = setTimeout(() => {
+    streamWakeTimer = null;
+    const confirmed = streamWakePending;
+    streamWakePending = '';
+    announceStreamWake(confirmed);
+  }, STREAM_WAKE_DELAY_MS);
+  streamWakeTimer.unref?.();
 }
 
-function extractRange(start, end) {
-  const from = Math.max(0, start);
-  const to = Math.max(from, end);
-  const parts = [];
-  for (const chunk of historyChunks) {
-    const chunkEnd = chunk.start + chunk.samples.length;
-    if (chunkEnd <= from) continue;
-    if (chunk.start >= to) break;
-    const a = Math.max(from, chunk.start) - chunk.start;
-    const b = Math.min(to, chunkEnd) - chunk.start;
-    parts.push(chunk.samples.subarray(a, b));
-  }
-  const length = parts.reduce((sum, part) => sum + part.length, 0);
-  const out = new Float32Array(length);
-  let offset = 0;
-  for (const part of parts) {
-    out.set(part, offset);
-    offset += part.length;
-  }
-  return out;
-}
-
-function concatFloat(a, b) {
-  const out = new Float32Array(a.length + b.length);
-  out.set(a);
-  out.set(b, a.length);
-  return out;
-}
-
-function drainVad() {
-  while (vad && !vad.isEmpty()) {
-    // Electron/utilityProcess 下默认的 external buffer 会报
-    // “External buffers are not allowed”，必须显式复制一份。
-    const segment = vad.front(false);
-    vad.pop();
-    if (!segment?.samples?.length) continue;
-    const segmentStart = Number(segment.start) || 0;
-    const preroll = Math.round(0.45 * sampleRate);
-    const pre = extractRange(Math.max(0, segmentStart - preroll), segmentStart);
-    const audio = pre.length ? concatFloat(pre, segment.samples) : segment.samples;
-    // 排查“到底听成了什么”时，把每个 VAD 片段落盘；默认关闭。
-    if (process.env.N0TS_VOICE_DEBUG === '1') {
-      try {
-        const dir = process.env.N0TS_VOICE_DEBUG_DIR
-          || join(process.env.N0TS_HOME || __dirname, 'voice-debug');
-        mkdirSync(dir, { recursive: true });
-        sherpaModule?.writeWave?.(join(dir, `seg-${Date.now()}.wav`), {
-          samples: audio,
-          sampleRate,
+function feedKeywords(samples) {
+  if (!keywordSpotter || !keywordStream) return;
+  if (Date.now() < keywordCooldownUntil) return;
+  try {
+    keywordStream.acceptWaveform({ samples, sampleRate });
+    while (keywordSpotter.isReady(keywordStream)) {
+      keywordSpotter.decode(keywordStream);
+      const result = keywordSpotter.getResult(keywordStream);
+      const keyword = String(result?.keyword || '').trim();
+      if (!keyword) continue;
+      const now = Date.now();
+      const announcedByStream = streamWakeHandled;
+      keywordSpotter.reset(keywordStream);
+      // 流式兜底已经先应答、或本句应答已经发出：不再重复广播第二次唤醒。
+      cancelStreamWakeCandidate();
+      streamWakeHandled = true;
+      keywordCooldownUntil = now + 500;
+      if (!announcedByStream && now - lastStreamWakeAt >= 1200) {
+        write({
+          type: 'wake',
+          text: keyword,
+          source: 'kws',
+          at: new Date(now).toISOString(),
+          audioMs: Math.round(((fedSamples + samples.length) / sampleRate) * 1000),
         });
-      } catch {
-        /* 调试落盘失败不影响识别 */
       }
+      break;
     }
-    let text = '';
-    try {
-      text = decodeOffline(audio);
-    } catch (err) {
-      write({ type: 'error', message: `离线识别失败：${err?.message || err}` });
-      continue;
-    }
-    if (!text) continue;
-    write({
-      type: 'text',
-      grammar: mode === 'ptt' ? 'ptt' : 'dictation',
-      text,
-      confidence: 1,
-    });
-    if (mode === 'ptt') {
-      shutdown(0);
-      return;
-    }
+  } catch (err) {
+    // 关键词模型失败不能拖垮整句识别；退回流式/整句唤醒兜底。
+    keywordWarning = `唤醒词检测已停用：${err?.message || err}`;
+    keywordSpotter = null;
+    keywordStream = null;
+    try { write({ type: 'warning', component: 'kws', message: keywordWarning }); } catch { /* ignore */ }
   }
 }
 
-function feedVad(samples) {
-  if (!vad) return;
-  pushHistory(samples);
-  const merged = new Float32Array(vadBuffer.length + samples.length);
-  merged.set(vadBuffer);
-  merged.set(samples, vadBuffer.length);
-  vadBuffer = merged;
-
-  const window = 512;
-  let offset = 0;
-  while (vadBuffer.length - offset >= window) {
-    vad.acceptWaveform(vadBuffer.subarray(offset, offset + window));
-    offset += window;
-    drainVad();
-    if (closing) return;
-  }
-  vadBuffer = vadBuffer.slice(offset);
-}
-
-function emitLevel(samples) {
-  const now = Date.now();
-  if (now - levelAt < 200) return;
-  levelAt = now;
-  let sum = 0;
-  let peak = 0;
-  let dc = 0;
-  for (let i = 0; i < samples.length; i += 1) {
-    const value = samples[i];
-    sum += value * value;
-    const absolute = Math.abs(value);
-    if (absolute > peak) peak = absolute;
-    dc += value;
-  }
-  const count = Math.max(1, samples.length);
-  write({ type: 'level', rms: Math.sqrt(sum / count), peak, dc: dc / count });
-}
-
-function emitSpectrum(samples) {
-  const now = Date.now();
-  if (now - spectrumAt < 100) return;
-  spectrumAt = now;
-  const size = Math.min(512, samples.length);
-  if (size < 64) return;
-  const frame = samples.subarray(samples.length - size);
-  const bins = new Array(SPECTRUM_BINS);
-  for (let k = 1; k <= SPECTRUM_BINS; k += 1) {
-    let re = 0;
-    let im = 0;
-    for (let n = 0; n < size; n += 1) {
-      const window = 0.5 - 0.5 * Math.cos((2 * Math.PI * n) / (size - 1));
-      const angle = (2 * Math.PI * k * n) / size;
-      const value = frame[n] * window;
-      re += value * Math.cos(angle);
-      im -= value * Math.sin(angle);
-    }
-    const magnitude = Math.sqrt(re * re + im * im) / (size / 2);
-    const db = 20 * Math.log10(Math.max(1e-6, magnitude));
-    bins[k - 1] = Math.max(0, Math.min(1, (db + 60) / 60));
-  }
-  write({ type: 'spectrum', bins });
-}
-
+/** 主线程只做两件轻活：KWS 关键词解码，然后把同一份 PCM 交给 ASR 后台线程。 */
 function feed(samples) {
   if (closing) return;
-  emitLevel(samples);
-  emitSpectrum(samples);
-
-  // 流式模型只负责“边说边显示”，最终结果交给 VAD + Paraformer。
-  if (streamRecognizer && streamSession) {
-    try {
-      streamSession.acceptWaveform({ samples, sampleRate });
-      while (streamRecognizer.isReady(streamSession)) streamRecognizer.decode(streamSession);
-      const partial = String(streamRecognizer.getResult(streamSession).text || '').trim();
-      if (partial && partial !== lastPartial && Date.now() - lastPartialAt >= 120) {
-        lastPartial = partial;
-        lastPartialAt = Date.now();
-        write({ type: 'partial', text: partial });
-      }
-      if (streamRecognizer.isEndpoint(streamSession)) {
-        streamRecognizer.reset(streamSession);
-        lastPartial = '';
-      }
-    } catch {
-      /* 流式只是显示用，失败不影响离线识别 */
-    }
+  feedKeywords(samples);
+  fedSamples += samples.length;
+  if (!asrWorker) return;
+  try {
+    // Transfer 避免每秒多复制几十 KB；feedKeywords 已同步吃完这份数据。
+    asrWorker.postMessage({ type: 'audio', samples }, [samples.buffer]);
+  } catch {
+    /* worker 退出由 error/exit 事件报告；不影响已经命中的 KWS。 */
   }
-
-  feedVad(samples);
 }
+
+/* ------------------------------- 音频采集 ------------------------------- */
 
 function startAudio() {
   // 测试/回归用：N0TS_STT_WAV 指定一个 WAV，就把它当麦克风回放一遍。
   const replayWav = process.env.N0TS_STT_WAV || '';
+  // 延迟基准必须按真实时间喂给识别器；ffmpeg 的 -re 对短 WAV 会有预读突发，改在 Node 侧定速。
+  const replayPaced = Boolean(replayWav && process.env.N0TS_STT_REALTIME === '1');
   const device = replayWav ? 'file' : resolveWindowsDevice();
   if (!device) {
     fail('没有找到可用的麦克风，请在 Windows 声音设置里选择默认输入设备');
@@ -469,25 +522,23 @@ function startAudio() {
         '-',
       ]
       : [
-      '-hide_banner',
-      '-loglevel', 'error',
-      '-nostdin',
-      '-f', 'dshow',
-      '-i', `audio=${device}`,
-      // 小房间/远场麦克风经常偏小声；高通去掉低频轰隆，动态归一化把语音拉到稳定音量。
-      // 只做无延迟的高通 + 固定衰减；不要用 dynaudnorm，它的滑动窗口会有好几秒延迟。
-      // 你的麦克风峰值接近 0 dB，留 6 dB 余量避免削波。
-      '-af', 'highpass=f=80,volume=-6dB',
-      '-ac', '1',
-      '-ar', String(sampleRate),
-      '-f', 's16le',
-      '-',
-    ],
+        '-hide_banner',
+        '-loglevel', 'error',
+        '-nostdin',
+        '-f', 'dshow',
+        '-i', `audio=${device}`,
+        // 高通去低频轰鸣，固定衰减留余量；不做带多秒窗口的 dynaudnorm。
+        '-af', 'highpass=f=80,volume=-6dB',
+        '-ac', '1',
+        '-ar', String(sampleRate),
+        '-f', 's16le',
+        '-',
+      ],
     { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] },
   );
 
   let pending = Buffer.alloc(0);
-  audio.stdout?.on('data', (chunk) => {
+  function consumePcm(chunk) {
     if (closing) return;
     pending = pending.length ? Buffer.concat([pending, chunk]) : chunk;
     const usable = pending.length - (pending.length % 2);
@@ -498,6 +549,58 @@ function startAudio() {
     }
     pending = pending.subarray(usable);
     feed(samples);
+  }
+
+  let replayQueue = Buffer.alloc(0);
+  let replayFedBytes = 0;
+  let replayStartedAt = 0;
+  let replaySourceEnded = false;
+  let replayFinished = false;
+
+function finishReplay() {
+  if (replayFinished || closing) return;
+  replayFinished = true;
+  if (replayTimer) clearInterval(replayTimer);
+  replayTimer = null;
+  requestFinish();
+}
+
+/** 回放读完或 PTT 松手：让 worker 补静音收尾最后半句，排空后才能退出。 */
+function requestFinish() {
+  if (closing || finishRequested) return;
+  finishRequested = true;
+  // 音频虽然读完了，后台线程可能还在解码最后一段；先让它排空，收到 drained 再正常退出。
+  if (asrWorker) asrWorker.postMessage({ type: 'finish' });
+  else shutdown(0);
+}
+
+  function pumpReplay() {
+    if (closing || replayFinished) return;
+    const elapsed = Math.max(0, performance.now() - replayStartedAt);
+    // 16 kHz / mono / s16le = 32000 字节每秒。
+    const allowed = Math.floor((elapsed * 32_000) / 1000);
+    const take = Math.min(replayQueue.length, Math.max(0, allowed - replayFedBytes));
+    if (take > 0) {
+      const chunk = replayQueue.subarray(0, take);
+      replayQueue = replayQueue.subarray(take);
+      replayFedBytes += take;
+      consumePcm(chunk);
+    }
+    if (replaySourceEnded && replayQueue.length === 0 && pending.length < 2) finishReplay();
+  }
+
+  audio.stdout?.on('data', (chunk) => {
+    if (closing) return;
+    if (!replayPaced) {
+      consumePcm(chunk);
+      return;
+    }
+    replayQueue = replayQueue.length ? Buffer.concat([replayQueue, chunk]) : Buffer.from(chunk);
+    if (!replayTimer) {
+      replayStartedAt = performance.now();
+      replayTimer = setInterval(pumpReplay, 10);
+      pumpReplay();
+    }
   });
 
   let stderrTail = '';
@@ -513,6 +616,11 @@ function startAudio() {
 
   audio.on('close', (code) => {
     if (closing) return;
+    if (replayPaced) {
+      replaySourceEnded = true;
+      if (!replayTimer) finishReplay();
+      return;
+    }
     const detail = stderrTail.trim().split(/\r?\n/).filter(Boolean).slice(-1)[0] || '';
     fail(`麦克风采集已停止${code ? `（code ${code}）` : ''}${detail ? `：${detail}` : ''}`);
   });
@@ -530,18 +638,43 @@ function main() {
     return;
   }
   try {
-    sherpaModule = require('sherpa-onnx-node');
-    streamRecognizer = createStreamRecognizer(sherpaModule);
-    streamSession = streamRecognizer.createStream();
-    offlineRecognizer = createOfflineRecognizer(sherpaModule);
-    vad = createVad(sherpaModule);
+    // 先让后台线程开始加载重模型，主线程只加载 KWS 并尽快进入监听。
+    startAsrWorker();
+    const sherpa = require('sherpa-onnx-node');
+    if (mode === 'wake') {
+      streamWakeWords = fastWakeWordList(wakeWord).sort((left, right) => right.length - left.length);
+      keywordSpotter = createKeywordSpotter(sherpa);
+      if (keywordSpotter) keywordStream = keywordSpotter.createStream();
+    }
   } catch (err) {
-    fail(`加载语音模型失败：${err?.message || err}`);
+    fail(`加载唤醒词模型失败：${err?.message || err}`);
     return;
+  }
+
+  if (mode === 'wake' && keywordWarning) {
+    write({ type: 'warning', component: 'kws', message: keywordWarning });
+    process.stderr.write(`${keywordWarning}\n`);
   }
 
   process.on('SIGINT', () => shutdown(0));
   process.on('SIGTERM', () => shutdown(0));
+  // PTT 松手不再强杀进程：父进程通过 stdin 发 finish，让后台线程把最后半句冲刷出来。
+  try {
+    process.stdin.setEncoding('utf8');
+    let commands = '';
+    process.stdin.on('data', (chunk) => {
+      commands += chunk;
+      let cut;
+      while ((cut = commands.indexOf('\n')) >= 0) {
+        const command = commands.slice(0, cut).trim();
+        commands = commands.slice(cut + 1);
+        if (command === 'finish') requestFinish();
+      }
+    });
+    process.stdin.on('error', () => { /* 父进程退出由 close/exit 处理 */ });
+  } catch {
+    /* 非管道启动时忽略 */
+  }
   startAudio();
 }
 

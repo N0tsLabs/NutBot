@@ -27,15 +27,30 @@ import {
 import { N0tsError, badRequest, unauthorized } from '../core/errors.js';
 import { assertAndroidTransport } from '../core/transport.js';
 
-const SCRYPT = { N: 16384, r: 8, p: 1 };
+// 2026 加固：把 scrypt 成本从 N=16384 提升到 N=32768，并显式给出 maxmem（Node 默认 32MB 不够），
+// 增加离线暴力破解（拿到 salt 后本地猜密码）的成本。旧密码仍用旧参数派生的 joinKey 校验，
+// 改了密码 / 重新设置时自动升级到新参数。
+const SCRYPT_LEGACY = { N: 16384, r: 8, p: 1 };
+const SCRYPT = { N: 32768, r: 8, p: 1, maxmem: 128 * 1024 * 1024 };
+const MIN_PASSWORD_LENGTH = 12;
 const JOIN_INFO = 'n0ts-join-v1';
 const CHALLENGE_TTL_MS = 2 * 60 * 1000;
 /** 局域网免密码匹配时，ECDH 的上下文（两端写死，用来派生加密 Harness 凭据的密钥）。 */
 const LAN_KEY_CONTEXT = Buffer.from('n0ts-lan-open-v1');
 
-export function deriveJoinKey(password, salt) {
+export function deriveJoinKey(password, salt, params = SCRYPT) {
   if (!password) throw badRequest('密码不能为空');
-  return scryptSync(String(password).normalize('NFKC'), Buffer.from(salt, 'base64'), 32, SCRYPT);
+  return scryptSync(String(password).normalize('NFKC'), Buffer.from(salt, 'base64'), 32, params);
+}
+
+/** 加入密码的最小长度（不再只校验非空）：太短的密码等于把 Harness 交出去。 */
+export function assertJoinPasswordStrength(password) {
+  const text = String(password || '').normalize('NFKC');
+  if (!text) throw badRequest('密码不能为空');
+  if (text.length < MIN_PASSWORD_LENGTH) {
+    throw badRequest(`加入密码至少 ${MIN_PASSWORD_LENGTH} 位；建议使用随机生成的长密码（可用 ` + '`n0ts password`' + ` 生成）`, 'join_password_too_short');
+  }
+  return text;
 }
 
 export function joinProof(joinKey, serverId, nonce, deviceId) {
@@ -336,6 +351,7 @@ function normalizeClientDevice(input) {
 }
 
 export function generateServerCredentials(password) {
+  assertJoinPasswordStrength(password);
   const salt = randomBytes(16);
   const joinKey = deriveJoinKey(password, salt.toString('base64'));
   return { joinSalt: salt.toString('base64'), joinKey: joinKey.toString('base64') };

@@ -33,7 +33,7 @@ import {
 import { defaultWorkerConfig, normalizeWorkerConfig } from './workers/registry.js';
 import { badRequest, notFound } from '../core/errors.js';
 
-const RESERVED = ['harness/', 'config/', 'device/', 'skill/', 'schedule/', 'mcp/', 'team/', 'event/'];
+const RESERVED = ['harness/', 'config/', 'device/', 'skill/', 'schedule/', 'mcp/', 'team/', 'event/', 'flow/', 'flow-run/', 'pid/'];
 
 function normalizeRoundtableModels(value) {
   return (Array.isArray(value) ? value : [])
@@ -408,9 +408,12 @@ export class HarnessState {
     if (patch.chatEnabled !== undefined) next.chatEnabled = Boolean(patch.chatEnabled);
     if (patch.directChat !== undefined) next.directChat = Boolean(patch.directChat);
     if (patch.consoleOnly !== undefined) next.consoleOnly = Boolean(patch.consoleOnly);
-    if (patch.wakeWord !== undefined) next.wakeWord = String(patch.wakeWord).slice(0, 20) || '坚果';
+    if (patch.wakeWord !== undefined) next.wakeWord = String(patch.wakeWord).slice(0, 20) || '小坚果';
+    if (patch.wakeReply !== undefined) {
+      // 这是要立刻说出口的固定短句：压掉换行/多余空白，最长 40 字；显式留空 = 关闭。
+      next.wakeReply = String(patch.wakeReply ?? '').replace(/\s+/g, ' ').trim().slice(0, 40);
+    }
     if (patch.culture !== undefined) next.culture = String(patch.culture).slice(0, 20);
-    if (patch.hotkey !== undefined) next.hotkey = String(patch.hotkey).slice(0, 40) || 'Ctrl+Shift+Space';
     // 固定麦克风；空字符串表示跟随 Windows 默认录音设备。
     if (patch.inputDevice !== undefined) next.inputDevice = String(patch.inputDevice || '').trim().slice(0, 300);
     // 跨平台语音命令：识别（唤醒/听写）与朗读，空字符串表示不用外部命令。
@@ -424,6 +427,15 @@ export class HarnessState {
     if (patch.bargeIn !== undefined) next.bargeIn = Boolean(patch.bargeIn);
     if (patch.echoGuard !== undefined) next.echoGuard = Boolean(patch.echoGuard);
     if (patch.sttFormat !== undefined) next.sttFormat = patch.sttFormat === 'lines' ? 'lines' : 'json';
+    // 声纹（文字版，最小实现）：只作为减少误唤醒的辅助信号，不是安全边界。
+    if (patch.voiceprintEnabled !== undefined) next.voiceprintEnabled = Boolean(patch.voiceprintEnabled);
+    if (patch.voiceprintPrint !== undefined) next.voiceprintPrint = String(patch.voiceprintPrint || '').slice(0, 20000);
+    if (patch.voiceprintSamples !== undefined) next.voiceprintSamples = Math.max(0, Number(patch.voiceprintSamples) || 0);
+    if (patch.voiceprintThreshold !== undefined) {
+      const threshold = Number(patch.voiceprintThreshold);
+      if (Number.isFinite(threshold)) next.voiceprintThreshold = Math.min(0.99, Math.max(0.1, threshold));
+    }
+    if (patch.voiceprintUpdatedAt !== undefined) next.voiceprintUpdatedAt = String(patch.voiceprintUpdatedAt || '');
     next.updatedAt = new Date().toISOString();
     this.set('voice/config', next);
     return next;
@@ -924,7 +936,7 @@ function normalizeClock(value, fallback) {
 
 function normalizeEventRule(value = {}) {
   const event = EVENT_TYPES.includes(String(value.event)) ? String(value.event) : 'task.failed';
-  const action = ['notify', 'task', 'skill'].includes(String(value.action)) ? String(value.action) : 'notify';
+  const action = ['notify', 'task', 'skill', 'flow'].includes(String(value.action)) ? String(value.action) : 'notify';
   const executor = ['agent', 'shell'].includes(String(value.executor)) ? String(value.executor) : 'agent';
   return {
     id: String(value.id || '').slice(0, 60),
@@ -936,6 +948,8 @@ function normalizeEventRule(value = {}) {
     executor,
     command: String(value.command || '').slice(0, 4000),
     skill: String(value.skill || '').slice(0, 64),
+    flowId: String(value.flowId || '').slice(0, 48),
+    flowParams: value.flowParams && typeof value.flowParams === 'object' ? value.flowParams : {},
     deviceId: String(value.deviceId || '').slice(0, 64),
     cooldownMin: Math.max(0, Math.min(24 * 60, Number(value.cooldownMin) || 0)),
     updatedAt: value.updatedAt || new Date().toISOString(),

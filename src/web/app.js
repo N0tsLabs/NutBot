@@ -57,7 +57,6 @@ const SCHEDULE_STATUS = {
 };
 const ROUTES = [
   ['assistant', '对话'],
-  ['voice', '语音'],
   ['approvals', '审批'],
   ['console', '办公室'],
   ['automation', '自动化'],
@@ -69,7 +68,6 @@ const ROUTES = [
 
 const PAGE_META = {
   assistant: ['对话', '和它说一句话，它自己决定做什么'],
-  voice: ['语音', '只显示它听到的内容，不会自动发给 AI'],
   approvals: ['审批', '需要你决定的动作，手机和电脑共用同一个收件箱'],
   console: ['办公室', '所有会话的实时状态'],
   connect: ['连接', '设备与渠道：把手机、电脑和 IM 接进来'],
@@ -420,14 +418,14 @@ const state = {
     todos: [],
   },
   voice: {
-    ptt: false,
-    hotkey: 'Ctrl+Shift+Space',
     status: null,
     phase: 'idle',
     audio: null,
     queue: [],
     playing: false,
     objectUrl: '',
+    speechId: '',
+    lastQueuedSpeechId: '',
     muted: false,
   },
   update: { status: 'idle' },
@@ -1151,7 +1149,6 @@ async function boot() {
   });
   api('/api/voice/status')
     .then((voice) => {
-      if (voice?.hotkey) state.voice.hotkey = voice.hotkey;
       applyVoiceState(voice);
     })
     .catch(() => {});
@@ -1629,20 +1626,15 @@ function connectEvents() {
     if (payload.type === 'message' && payload.message?.roundtable?.memo?.needsUser) {
       notifyRoundtableDecision(payload.message);
     }
-    if (payload.type === 'voice.partial') {
-      updateVoiceDemoPartial(payload.text || '');
-      return;
-    }
-    if (payload.type === 'voice.heard') {
-      pushVoiceDemoFinal(payload.text || '', payload.at);
-      return;
-    }
     if (payload.type === 'voice.state') {
       applyVoiceState(payload.voice || {});
       return;
     }
     if (payload.type === 'voice.speak') {
-      queueVoiceSpeech(payload.text || '');
+      queueVoiceSpeech(payload.text || '', {
+        local: payload.local === true || payload.ack === true,
+        speechId: payload.speechId || '',
+      });
       return;
     }
     if (payload.type === 'voice.stop') {
@@ -2043,7 +2035,6 @@ async function render(options = {}) {
       if (route !== 'login') state.pageCache.set(route, { node, at: Date.now() });
       container.replaceChildren(node);
     }
-    updateVoiceOrb();
     if (options.silent) container.scrollTop = scroll;
     if (activeId) {
       const element = document.getElementById(activeId);
@@ -5717,172 +5708,21 @@ async function addChatImage(file) {
   }
 }
 
-function matchesHotkey(event, accelerator) {
-  const parts = String(accelerator || '').split('+').map((part) => part.trim().toLowerCase()).filter(Boolean);
-  if (!parts.length) return false;
-  const key = parts.pop();
-  const needCtrl = parts.includes('ctrl') || parts.includes('control');
-  const needAlt = parts.includes('alt');
-  const needShift = parts.includes('shift');
-  const needMeta = parts.includes('meta') || parts.includes('cmd') || parts.includes('command');
-  const eventKey = event.key === ' ' ? 'space' : String(event.key || '').toLowerCase();
-  return eventKey === key
-    && event.ctrlKey === needCtrl
-    && event.altKey === needAlt
-    && event.shiftKey === needShift
-    && event.metaKey === needMeta;
-}
-
-function updatePttButton() {
-  const button = $('#chat-mic');
-  if (!button) return;
-  const active = Boolean(state.voice.status?.enabled) || (state.voice.phase && state.voice.phase !== 'idle');
-  button.textContent = state.voice.ptt ? '🎤 正在听…' : (active ? '🎤 说话' : '🎤 按住说话');
-  button.classList.toggle('recording', state.voice.ptt || state.voice.phase === 'listening');
-}
-
-const VOICE_PHASE_LABEL = {
-  idle: '语音待命',
-  listening: '我在听',
-  thinking: '正在想',
-  speaking: '正在说',
-  error: '语音出错',
-  wake: '我在',
-};
-
 function applyVoiceState(voice = {}) {
   if (!voice || typeof voice !== 'object') return;
   state.voice.status = voice;
-  if (voice.hotkey) state.voice.hotkey = voice.hotkey;
   state.voice.phase = voice.phase || (voice.running ? 'listening' : 'idle');
   if (state.voice.phase !== 'speaking') stopVoiceAudio({ quiet: true, server: false });
-  updateVoiceOrb();
-  syncVoiceDemo(voice);
 }
 
-function updateVoiceOrb() {
-  const orb = $('#voice-orb');
-  if (!orb) return;
-  const status = state.voice.status || {};
-  const phase = state.voice.phase || 'idle';
-  const visible = Boolean(status.enabled) || phase !== 'idle';
-  orb.classList.toggle('hidden', !visible);
-  orb.dataset.phase = phase;
-  orb.setAttribute('aria-label', VOICE_PHASE_LABEL[phase] || '语音');
-  const label = orb.querySelector('.voice-orb-label');
-  if (label) label.textContent = VOICE_PHASE_LABEL[phase] || '语音';
-  const hint = orb.querySelector('.voice-orb-hint');
-  if (hint) {
-    hint.textContent = phase === 'speaking' ? '点一下停止' : phase === 'listening' ? '直接说话，不用再喊唤醒词' : '';
-  }
-  const button = $('#chat-mic');
-  if (button) {
-    const active = Boolean(status.enabled) || phase !== 'idle';
-    button.textContent = state.voice.ptt ? '🎤 正在听…' : (active ? '🎤 说话' : '🎤 按住说话');
-    button.classList.toggle('recording', state.voice.ptt || phase === 'listening');
-  }
-}
-
-/* ---------------------------- 独立语音测试页 ---------------------------- */
-
-const voiceDemo = { finals: [], partial: '' };
-let voiceDemoAutoTried = false;
-
-function voiceDemoSeed(history = []) {
-  if (voiceDemo.finals.length) return;
-  for (const entry of history) {
-    const text = String(entry?.text || '').trim();
-    if (!text) continue;
-    voiceDemo.finals.push({
-      text,
-      at: entry.at || new Date().toISOString(),
-      ms: Date.parse(entry.at) || Date.now(),
-    });
-  }
-  if (voiceDemo.finals.length > 80) voiceDemo.finals = voiceDemo.finals.slice(-80);
-}
-
-function updateVoiceDemoPartial(text) {
-  voiceDemo.partial = String(text || '').trim();
-  const el = document.getElementById('voice-demo-partial');
-  if (!el) return;
-  el.textContent = voiceDemo.partial || '等待你说话…';
-  el.classList.toggle('live', Boolean(voiceDemo.partial));
-}
-
-function pushVoiceDemoFinal(text, at) {
-  const value = String(text || '').trim();
-  if (!value) return;
-  const now = Date.now();
-  const last = voiceDemo.finals[voiceDemo.finals.length - 1];
-  if (last && last.text === value && now - last.ms < 1200) return;
-  voiceDemo.finals.push({ text: value, at: at || new Date(now).toISOString(), ms: now });
-  if (voiceDemo.finals.length > 80) voiceDemo.finals.shift();
-  updateVoiceDemoPartial('');
-  renderVoiceDemoFinals();
-}
-
-function renderVoiceDemoFinals() {
-  const box = document.getElementById('voice-demo-finals');
-  if (!box) return;
-  const items = voiceDemo.finals.slice().reverse();
-  if (!items.length) {
-    box.replaceChildren(h('div', { class: 'voice-demo-empty muted small' },
-      '还没有识别记录。点「开始识别」后直接说话即可。'));
-    return;
-  }
-  box.replaceChildren(...items.map((item) => h('div', { class: 'voice-demo-item' },
-    h('span', { class: 'voice-demo-time muted small' }, fmtTime(item.at)),
-    h('span', { class: 'voice-demo-text' }, item.text),
-  )));
-}
-
-function syncVoiceDemo(voice = state.voice.status) {
-  const status = voice || {};
-  const running = Boolean(status.running);
-  const enabled = Boolean(status.enabled);
-  const toggle = document.getElementById('voice-demo-toggle');
-  if (toggle) {
-    toggle.textContent = running ? '暂停识别' : (enabled ? '继续识别' : '开始识别');
-    toggle.classList.toggle('primary', !running);
-  }
-  const dot = document.getElementById('voice-demo-dot');
-  if (dot) dot.classList.toggle('on', running);
-  const meta = document.getElementById('voice-demo-meta');
-  if (meta) {
-    const bits = [running ? '正在监听' : (enabled ? '已暂停' : '未开启')];
-    if (status.engine) bits.push('引擎 ' + status.engine);
-    if (status.inputDevice) bits.push('麦克风 ' + status.inputDevice);
-    if (status.wakeWord) bits.push('唤醒词「' + status.wakeWord + '」');
-    bits.push(status.chatEnabled ? '会送入对话' : '仅识别，不送入对话');
-    if (status.lastError) bits.push(status.lastError);
-    meta.textContent = bits.join(' · ');
-  }
-}
-
-async function toggleVoiceDemo() {
-  const status = state.voice.status || {};
-  const next = !status.running;
-  const button = document.getElementById('voice-demo-toggle');
-  if (button) button.disabled = true;
-  try {
-    const result = await api('/api/voice/config', { method: 'PUT', body: { enabled: next } });
-    applyVoiceState(result);
-    syncVoiceDemo(result);
-    toast(result.running ? '语音识别已开启，直接说话即可' : '语音识别已暂停');
-  } catch (err) {
-    toast(err.message, true);
-  } finally {
-    if (button) button.disabled = false;
-  }
-}
-
-function queueVoiceSpeech(text) {
+function queueVoiceSpeech(text, options = {}) {
   const value = String(text || '').trim();
   if (!value || state.voice.muted) return;
   // 中控台打开时由中控台自己播放，主窗口不重复出声。
   if (state.voice.status?.consoleOpen) return;
-  state.voice.queue.push(value);
+  const queuedId = String(options.speechId || '');
+  state.voice.queue.push({ text: value, local: options.local === true, speechId: queuedId });
+  if (queuedId) state.voice.lastQueuedSpeechId = queuedId;
   if (!state.voice.playing) void playNextVoice();
 }
 
@@ -5890,13 +5730,15 @@ async function playNextVoice() {
   if (state.voice.playing) return;
   if (!state.voice.queue.length) return;
   const generation = state.voice.generation || 0;
-  const text = state.voice.queue.shift();
+  const item = state.voice.queue.shift();
+  const text = typeof item === 'string' ? item : String(item?.text || '');
+  const localOnly = typeof item === 'object' && item?.local === true;
   state.voice.playing = true;
   state.voice.phase = 'speaking';
-  updateVoiceOrb();
+  state.voice.speechId = typeof item === 'object' && item?.speechId ? String(item.speechId) : '';
   try {
     let played = false;
-    if (state.voice.status?.ttsProvider !== 'system') {
+    if (!localOnly && state.voice.status?.ttsProvider !== 'system') {
       const response = await fetch('/api/voice/tts', {
         method: 'POST',
         headers: {
@@ -5924,6 +5766,7 @@ async function playNextVoice() {
         else finishVoicePlayback();
       };
       audio.onerror = () => {
+        if (generation !== (state.voice.generation || 0)) return;
         cleanupVoiceAudio();
         state.voice.playing = false;
         finishVoicePlayback();
@@ -5946,6 +5789,9 @@ async function playNextVoice() {
       else finishVoicePlayback();
     }
   } catch (err) {
+    // 用户停止/新语音打断会使 generation 递增；speechSynthesis.cancel() 触发的 onerror
+    // 不能被当成播放失败再重播一次旧文本。
+    if (generation !== (state.voice.generation || 0)) return;
     state.voice.playing = false;
     if (typeof speechSynthesis !== 'undefined') {
       try {
@@ -5962,6 +5808,7 @@ async function playNextVoice() {
         return;
       } catch { /* fall through */ }
     }
+    if (generation !== (state.voice.generation || 0)) return;
     if (state.voice.queue.length) void playNextVoice();
     else finishVoicePlayback();
   }
@@ -5976,14 +5823,18 @@ function cleanupVoiceAudio() {
     try { URL.revokeObjectURL(state.voice.objectUrl); } catch { /* ignore */ }
     state.voice.objectUrl = '';
   }
+  // 主窗口的本地应答可能走 speechSynthesis；它不受 Audio.pause()/generation 控制，必须显式取消。
+  try { window.speechSynthesis?.cancel?.(); } catch { /* ignore */ }
 }
 
 function finishVoicePlayback() {
   cleanupVoiceAudio();
   state.voice.playing = false;
   state.voice.phase = state.voice.status?.enabled ? 'listening' : 'idle';
-  updateVoiceOrb();
-  api('/api/voice/spoken', { method: 'POST' }).catch(() => {});
+  const speechId = state.voice.speechId;
+  state.voice.speechId = '';
+  state.voice.lastQueuedSpeechId = '';
+  api('/api/voice/spoken', { method: 'POST', body: speechId ? { speechId } : {} }).catch(() => {});
 }
 
 function stopVoiceAudio(options = {}) {
@@ -5991,26 +5842,13 @@ function stopVoiceAudio(options = {}) {
   cleanupVoiceAudio();
   state.voice.playing = false;
   state.voice.queue = [];
+  // 服务端 activeSpeechId 已推进到最后一个入队项；停止时应回执最后那一项，才能结束服务端朗读态。
+  const speechId = state.voice.lastQueuedSpeechId || state.voice.speechId;
+  state.voice.speechId = '';
+  state.voice.lastQueuedSpeechId = '';
   if (!options.quiet) toast('已停止朗读');
   if (!options.server) return;
-  api('/api/voice/spoken', { method: 'POST' }).catch(() => {});
-}
-
-async function toggleVoiceMode() {
-  if (state.voice.phase === 'speaking' || state.voice.playing) {
-    stopVoiceAudio({ server: true });
-    return;
-  }
-  const status = state.voice.status || {};
-  const next = !status.enabled;
-  try {
-    const result = await api('/api/voice/config', { method: 'PUT', body: { enabled: next } });
-    applyVoiceState(result);
-    if (next && !result.running) toast(result.reason || '语音没有启动成功，请检查麦克风', true);
-    else toast(next ? '语音已开启，喊唤醒词或直接说话' : '语音已关闭');
-  } catch (err) {
-    toast(err.message, true);
-  }
+  api('/api/voice/spoken', { method: 'POST', body: speechId ? { speechId } : {} }).catch(() => {});
 }
 
 async function previewVoice(voice) {
@@ -6031,16 +5869,13 @@ async function previewVoice(voice) {
     const audio = new Audio(url);
     state.voice.audio = audio;
     state.voice.phase = 'speaking';
-    updateVoiceOrb();
     audio.onended = () => {
       cleanupVoiceAudio();
       state.voice.phase = state.voice.status?.enabled ? 'listening' : 'idle';
-      updateVoiceOrb();
     };
     await audio.play();
   } catch (err) {
     state.voice.phase = state.voice.status?.enabled ? 'listening' : 'idle';
-    updateVoiceOrb();
     if (typeof speechSynthesis !== 'undefined') {
       try {
         const utterance = new SpeechSynthesisUtterance('你好，我是坚果。现在的声音你听得清楚吗？');
@@ -6052,51 +5887,6 @@ async function previewVoice(voice) {
     }
     toast(err.message || '试听失败', true);
   }
-}
-
-/** 语音状态变了就刷新一次「＋」菜单里的文案。 */
-
-function nativeVoiceBridge() {
-  return window.NutBotNative && typeof window.NutBotNative.startVoice === 'function'
-    ? window.NutBotNative
-    : null;
-}
-
-async function startPushToTalk() {
-  if (state.voice.ptt) return;
-  state.voice.ptt = true;
-  state.voice.phase = 'listening';
-  updatePttButton();
-  updateVoiceOrb();
-  const native = nativeVoiceBridge();
-  if (native) {
-    // 安卓端用系统语音识别，识别结果由 window.NutBotVoice 送回页面。
-    native.startVoice();
-    return;
-  }
-  try {
-    await api('/api/voice/ptt', { method: 'POST', body: { action: 'start' } });
-  } catch (err) {
-    state.voice.ptt = false;
-    updatePttButton();
-    toast(err.message, true);
-  }
-}
-
-function stopPushToTalk() {
-  if (!state.voice.ptt) return;
-  state.voice.ptt = false;
-  updatePttButton();
-  updateVoiceOrb();
-  const native = nativeVoiceBridge();
-  if (native) {
-    native.stopVoice();
-    return;
-  }
-  // 给识别器一点时间把最后一句收尾，再停止。
-  setTimeout(() => {
-    api('/api/voice/ptt', { method: 'POST', body: { action: 'stop' } }).catch(() => {});
-  }, 900);
 }
 
 /** 从卡片/待决策栏替用户发一句话，不用真的去点输入框。 */
@@ -6173,7 +5963,6 @@ async function sendChat() {
 
 // 安卓原生语音识别的结果从这里回到网页：只填进输入框，不再自动发送。
 window.NutBotVoice = (text) => {
-  state.voice.ptt = false;
   const value = String(text || '').trim();
   if (!value) return;
   const input = $('#chat-input');
@@ -7090,65 +6879,6 @@ const views = {
     // iframe 里的脚本可能在 load 前就发 ready；两条路都发一次。
     setTimeout(() => sendOfficeAuth(frame), 150);
     return frame;
-  },
-
-  async voice() {
-    let status = state.voice.status || null;
-    try {
-      status = await api('/api/voice/status');
-      applyVoiceState(status);
-    } catch {
-      /* 状态读取失败时保留上次状态，页面仍然可用 */
-    }
-    voiceDemoSeed(status?.heardHistory || []);
-    if (!voiceDemo.partial && status?.partial) voiceDemo.partial = status.partial;
-
-    const toggle = h('button', { id: 'voice-demo-toggle', class: 'primary', onclick: () => toggleVoiceDemo() }, '开始识别');
-    const clear = h('button', {
-      class: 'ghost',
-      onclick: () => {
-        voiceDemo.finals = [];
-        voiceDemo.partial = '';
-        updateVoiceDemoPartial('');
-        renderVoiceDemoFinals();
-      },
-    }, '清空记录');
-
-    const live = h('div', { class: 'voice-demo-live' },
-      h('div', { class: 'voice-demo-live-head' },
-        h('span', { id: 'voice-demo-dot', class: 'voice-demo-dot' }),
-        h('span', { class: 'muted small' }, '实时识别'),
-      ),
-      h('div', { id: 'voice-demo-partial', class: 'voice-demo-partial' }, '等待你说话…'),
-    );
-
-    setTimeout(() => {
-      updateVoiceDemoPartial(voiceDemo.partial);
-      renderVoiceDemoFinals();
-      syncVoiceDemo(status || state.voice.status);
-      // 第一次打开语音页时自动开始识别；用户手动暂停后不再反复抢麦克风。
-      if (!voiceDemoAutoTried && !status?.running) {
-        voiceDemoAutoTried = true;
-        setTimeout(() => {
-          if (state.route === 'voice' && !state.voice.status?.running) void toggleVoiceDemo();
-        }, 350);
-      }
-    }, 0);
-
-    return h('div', { class: 'voice-demo' },
-      h('div', { class: 'voice-demo-head' },
-        h('div', {},
-          h('h2', {}, '语音识别测试'),
-          h('p', { class: 'muted small', style: 'margin:4px 0 0' }, '这里只做识别测试；真正的语音对话在中控台。'),
-        ),
-        h('div', { class: 'row', style: 'gap:8px' }, toggle, clear),
-      ),
-      live,
-      h('div', { class: 'voice-demo-hint muted small' },
-        '直接说话即可，不用喊唤醒词。中控台开启「语音直接送入对话」后，说话会进入对话；本页只显示识别结果。'),
-      h('div', { id: 'voice-demo-finals', class: 'voice-demo-finals' }),
-      h('div', { id: 'voice-demo-meta', class: 'muted small' }, '正在读取语音状态…'),
-    );
   },
 
   async approvals() {
@@ -8593,12 +8323,18 @@ const views = {
     const personaName = h('input', { id: 'set-persona-name', value: persona.name });
     const userName = h('input', { id: 'set-user-name', value: identity.userName || '', placeholder: '它该怎么称呼你' });
     const voiceStatus = await api('/api/voice/status').catch(() => ({
-      supported: false, enabled: false, wakeWord: '坚果', autoSpeak: true,
+      supported: false, enabled: false, wakeWord: '小坚果', wakeReply: '在的', autoSpeak: true,
       ttsProvider: 'edge', edgeVoice: 'zh-CN-XiaoxiaoNeural', continuous: true, bargeIn: true,
     }));
     const browser = await api('/api/browse/status').catch(() => ({ connected: false, installed: false, configured: false }));
     const voiceEnabled = switchInput({ checked: voiceStatus.enabled });
-    const voiceWake = h('input', { value: voiceStatus.wakeWord || '坚果', placeholder: '唤醒词，例如 坚果、贾维斯' });
+    const voiceWake = h('input', { value: voiceStatus.wakeWord || '小坚果', placeholder: '唤醒词，例如 小坚果、贾维斯' });
+    const voiceWakeReply = h('input', {
+      id: 'set-voice-wake-reply',
+      value: voiceStatus.wakeReply ?? '在的',
+      maxlength: 40,
+      placeholder: '在的',
+    });
     const voiceLang = menuSelect({
       value: voiceStatus.culture || 'zh-CN',
       options: [
@@ -8626,7 +8362,6 @@ const views = {
     });
     const voiceContinuous = switchInput({ checked: voiceStatus.continuous !== false });
     const voiceBarge = switchInput({ checked: voiceStatus.bargeIn !== false });
-    const voiceHotkey = h('input', { value: voiceStatus.hotkey || 'Ctrl+Shift+Space', placeholder: '例如 Ctrl+Shift+Space' });
     // IM 渠道：webhook（任何网关）或 Koishi 适配器（QQ/飞书/企业微信/Telegram）。
     const channelData = await api('/api/channels').catch(() => ({ channels: [], koishi: null }));
     const deviceData = await api('/api/devices').catch(() => ({ devices: [] }));
@@ -9393,7 +9128,11 @@ const views = {
           h('div', { class: 'field' }, h('span', {}, '唤醒词（多个用逗号分隔）'), voiceWake),
           h('div', { class: 'field' }, h('span', {}, '识别语言'), voiceLang.el),
         ),
-        h('div', { class: 'field' }, h('span', {}, '按住说话快捷键'), voiceHotkey),
+        h('div', { class: 'field' },
+          h('span', {}, '唤醒即时回应（留空关闭）'),
+          voiceWakeReply,
+        ),
+        h('div', { class: 'muted small' }, '只喊唤醒词并停一下，就用本机音色播报这句短应答提示可以说话了；一口气继续说命令时不会插嘴打断你。留空关闭。'),
         h('div', { class: 'grid', style: 'grid-template-columns:1fr 1fr' },
           h('div', { class: 'field' }, h('span', {}, '语音引擎'), voiceProvider.el),
           h('div', { class: 'field' }, h('span', {}, '声音'), voiceEdge.el),
@@ -9420,16 +9159,15 @@ const views = {
                   body: {
                     enabled: voiceEnabled.checked,
                     wakeWord: voiceWake.value,
+                    wakeReply: voiceWakeReply.value,
                     culture: voiceLang.value,
                     autoSpeak: voiceSpeak.checked,
-                    hotkey: voiceHotkey.value,
                     ttsProvider: voiceProvider.value,
                     edgeVoice: voiceEdge.value,
                     continuous: voiceContinuous.checked,
                     bargeIn: voiceBarge.checked,
                   },
                 });
-                state.voice.hotkey = voiceHotkey.value.trim() || 'Ctrl+Shift+Space';
                 applyVoiceState(result);
                 toast(result.running ? '语音已开启，正在监听' : '语音设置已保存');
               } catch (err) {
@@ -9439,8 +9177,8 @@ const views = {
           }, '保存语音设置'),
         ),
         h('div', { class: 'card', style: 'display:grid;gap:10px;background:var(--surface-2)' },
-          h('div', { style: 'font-weight:650' }, '声纹（文字版，最小可用）'),
-          h('div', { class: 'muted small' }, '真实的声学声纹需要额外模型；这里用识别出来的文字做「说话习惯」指纹，只能降低误唤醒，不是安全边界。开启后，相似度低于阈值的句子会被忽略。'),
+          h('div', { style: 'font-weight:650' }, '文字相似度（实验，非声纹）'),
+          h('div', { class: 'muted small' }, '只比较两段文字的词面相似度，不能识别说话人，也不会过滤唤醒或命令；仅用于手动校验。真正的说话人验证需要声学模型，任何情况下都不是安全边界。'),
           h('div', { class: 'muted small' }, voiceStatus?.voiceprintEnrolled
             ? `已录入 ${voiceStatus.voiceprintSamples || 1} 次 · 阈值 ${voiceStatus.voiceprintThreshold || 0.6}`
             : '还没有录入声纹'),
@@ -12212,14 +11950,6 @@ document.getElementById('device-summary')?.addEventListener('click', () => { loc
 // 手机端侧栏：和桌面一样的导航，只是收成抽屉。
 document.getElementById('mobile-menu')?.addEventListener('click', openMobileSidebar);
 document.getElementById('sidebar-backdrop')?.addEventListener('click', closeMobileSidebar);
-
-// 语音测试页：快捷键只切换识别开关，不再和对话输入框绑定。
-window.addEventListener('keydown', (event) => {
-  if (state.route !== 'voice' || event.repeat) return;
-  if (!matchesHotkey(event, state.voice.hotkey)) return;
-  event.preventDefault();
-  void toggleVoiceDemo();
-});
 
 $('#nav').addEventListener('click', (event) => {
   const button = event.target.closest('button[data-route]');
