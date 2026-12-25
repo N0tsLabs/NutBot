@@ -1,140 +1,16 @@
 <!doctype html>
 <html lang="zh-CN">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>坚果助手</title>
-<link rel="stylesheet" href="/tokens.css?v=5">
-<link rel="stylesheet" href="/unified.css?v=15">
-<script src="/theme-boot.js?v=4"></script>
-<style>
-  * { box-sizing: border-box; }
-  html, body { margin: 0; width: 100%; height: 100%; background: transparent; }
-  body {
-    font-family: var(--sans);
-    color: var(--text);
-    user-select: none;
-    overflow: hidden;
-  }
-  .tray {
-    width: 100%;
-    height: 100%;
-    display: flex;
-    flex-direction: column;
-    padding: 10px;
-    background: color-mix(in srgb, var(--surface) 96%, transparent);
-    border: 1px solid var(--line);
-    border-radius: 16px;
-    box-shadow: var(--nut-shadow-pop);
-    backdrop-filter: blur(18px);
-    -webkit-backdrop-filter: blur(18px);
-    overflow: hidden;
-  }
-  header {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    padding: 4px 4px 10px;
-  }
-  .brand { min-width: 0; display: grid; gap: 2px; }
-  .brand b { font-size: 13px; font-weight: 650; letter-spacing: -.01em; }
-  .brand span { font-size: 10.5px; color: var(--text-faint); }
-  .spacer { flex: 1; }
-  .icon-btn {
-    width: 30px; height: 30px;
-    display: grid; place-items: center;
-    border: 1px solid var(--line-soft); border-radius: 9px;
-    background: transparent; color: var(--text-dim);
-    font: inherit; font-size: 14px; cursor: pointer;
-    transition: background .15s ease, color .15s ease, border-color .15s ease;
-  }
-  .icon-btn:hover { background: var(--surface-2); color: var(--text); border-color: var(--line); }
-  .menu {
-    display: grid;
-    gap: 4px;
-  }
-  .menu .nut-menu-item {
-    min-height: 38px;
-    font-size: 12.5px;
-  }
-  .menu .nut-menu-item .nut-menu-icon { color: var(--accent); }
-  .menu .nut-menu-item .nut-menu-key {
-    margin-left: auto;
-    font-family: var(--mono);
-    font-size: 9.5px;
-    color: var(--text-faint);
-  }
-  .menu .nut-menu-item.danger .nut-menu-icon { color: var(--red); }
-  .foot {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 10px;
-    margin-top: 8px;
-    padding: 8px 4px 2px;
-    border-top: 1px solid var(--line-soft);
-    font-size: 10.5px;
-    color: var(--text-faint);
-  }
-  .check {
-    display: inline-flex;
-    align-items: center;
-    gap: 7px;
-    cursor: pointer;
-    color: var(--text-dim);
-  }
-  .check input { accent-color: var(--accent); }
-  .status-dot {
-    width: 6px; height: 6px; border-radius: 50%;
-    background: var(--text-faint);
-    flex: none;
-  }
-  .status-dot.on { background: var(--green); box-shadow: 0 0 8px color-mix(in srgb, var(--green) 55%, transparent); }
-  .status-dot.warn { background: var(--yellow); }
-  .status-line { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
-  .status-line span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-</style>
-</head>
-<body>
-<div class="tray">
-  <header>
-    <div class="brand">
-      <b id="name">坚果助手</b>
-      <span id="status">正在读取…</span>
-    </div>
-    <span class="spacer"></span>
-    <button class="icon-btn" id="refresh" title="刷新" aria-label="刷新">↻</button>
-  </header>
-
-  <nav class="menu nut-context-menu" aria-label="快捷操作">
-    <button class="nut-menu-item" data-action="open-main" type="button">
-      <span class="nut-menu-icon">▣</span>
-      <span>主窗口</span>
-      <span class="nut-menu-key">Enter</span>
-    </button>
-    <button class="nut-menu-item" data-action="open-console" type="button">
-      <span class="nut-menu-icon">◉</span>
-      <span>中控台</span>
-      <span class="nut-menu-key">C</span>
-    </button>
-    <button class="nut-menu-item" data-action="open-settings" type="button">
-      <span class="nut-menu-icon">⚙</span>
-      <span>设置</span>
-      <span class="nut-menu-key">S</span>
-    </button>
-    <div class="nut-menu-sep"></div>
-    <button class="nut-menu-item danger" data-action="quit" type="button">
-      <span class="nut-menu-icon">⏻</span>
-      <span>退出坚果助手</span>
-      <span class="nut-menu-key">Q</span>
-    </button>
-  </nav>
-
-  <div class="foot">
-    <label class="check"><input type="checkbox" id="notify"> 任务通知</label>
-    <span class="status-line"><i class="status-dot" id="statusDot"></i><span id="statusDetail">待命</span></span>
-  </div>
-</div>
-<script src="/tray.js?v=4"></script>
-</body>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>坚果助手</title>
+    <script type="module" crossorigin src="/assets/tray-CANTWIdN.js"></script>
+    <link rel="modulepreload" crossorigin href="/assets/BrandLogo-CMIfu-5Q.js">
+    <link rel="modulepreload" crossorigin href="/assets/refresh-cw-B3jiwFMm.js">
+    <link rel="stylesheet" crossorigin href="/assets/BrandLogo-D1v9_cse.css">
+    <link rel="stylesheet" crossorigin href="/assets/tray-C3nPtoq_.css">
+  </head>
+  <body>
+    <div id="app"></div>
+  </body>
 </html>

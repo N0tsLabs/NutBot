@@ -184,7 +184,7 @@ test('对话：非视觉模型不会把图片塞进模型 content', async (t) =>
   assert.match(last.content, /这张图里是什么/);
 });
 
-test('splitChatText 一句一个气泡，代码块不拆', () => {
+test('splitChatText 一句一个气泡，代码块与结构化清单不拆碎', () => {
   const parts = splitChatText('第一句。第二句！\n\n```js\nconsole.log(1);\nconsole.log(2);\n```\n最后一句？');
   assert.deepEqual(parts, [
     '第一句。',
@@ -192,6 +192,9 @@ test('splitChatText 一句一个气泡，代码块不拆', () => {
     '```js\nconsole.log(1);\nconsole.log(2);\n```',
     '最后一句？',
   ]);
+  const structured = splitChatText('**目录**：.git、node_modules、release-package-test、scripts\n**文件**：README.md、package.json');
+  assert.equal(structured.length, 1, '结构化清单应保留在同一条消息中');
+  assert.match(structured[0], /release-package-test/);
 });
 
 test('对话：最终回复拆成多条短消息，只有最后一条显示时间', async (t) => {

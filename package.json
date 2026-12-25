@@ -24,6 +24,8 @@
     "start": "electron .",
     "app": "electron .",
     "dev": "electron . --dev",
+    "dev:web": "vite --config frontend/vite.config.js",
+    "build:web": "vite build --config frontend/vite.config.js",
     "serve": "node bin/n0ts.js serve",
     "demo:multi": "node scripts/multi-device-demo.mjs",
     "test": "node --test --test-concurrency=1 \"test/*.test.js\"",
@@ -139,10 +141,14 @@
     "node": ">=20.11"
   },
   "devDependencies": {
+    "@vitejs/plugin-vue": "^5.2.4",
     "electron": "^45.0.0",
     "electron-builder": "^26.18.0",
     "esbuild": "^0.21.5",
-    "typescript": "^5.7.3"
+    "lucide-vue-next": "^1.0.0",
+    "typescript": "^5.7.3",
+    "vite": "^5.4.21",
+    "vue": "^3.5.48"
   },
   "productName": "坚果助手",
   "repository": {

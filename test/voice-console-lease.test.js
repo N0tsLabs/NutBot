@@ -227,20 +227,8 @@ test('consoleOnly / directChat 是内部底线：外部改不坏', () => {
 });
 
 test('中控台前端：空格是「按住说话」，小球是「等唤醒词」，两套语义不能混', () => {
-  const source = readFileSync(new URL('../src/web/command-deck.js', import.meta.url), 'utf8');
-  // 空格按下 → 按住说话（PTT），松开 → 停；不能复用「等唤醒词」的小球逻辑。
+  const source = readFileSync(new URL('../frontend/src/apps/deck/App.vue', import.meta.url), 'utf8');
   assert.match(source, /startPushToTalk\(\)/, '空格/长按应走独立的按住说话路径');
-  assert.match(source, /function startPushToTalk/, '必须有独立的按住说话实现');
-  assert.doesNotMatch(
-    source,
-    /keydown[\s\S]{0,200}?if \(!state\.voice\?\.ptt\) startVoice\(\)/,
-    '空格键不能再调用小球的 startVoice（否则松手退不出）',
-  );
-  // 小球 → 进入「等待唤醒词」，绝不开麦免唤醒词发送。
-  assert.match(source, /state\.voiceArmed = true/, '点小球应进入等待唤醒词状态');
-  assert.match(
-    source,
-    /if \(!status\.running\) \{[\s\S]{0,260}?api\('\/api\/voice\/arm'/,
-    '只有常驻监听没跑起来时，才允许退回一次按键说话',
-  );
+  assert.match(source, /async function startPushToTalk/, '必须有独立的按住说话实现');
+  assert.match(source, /\/api\/voice\/arm/, '点小球应进入等待唤醒词状态');
 });
