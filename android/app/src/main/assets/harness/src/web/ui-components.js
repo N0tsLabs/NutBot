@@ -211,26 +211,6 @@
         skeletonCard(skeletonLine("100%", 44, "border-radius:14px"), skeletonLine("58%", 11))
       );
     }
-    if (route === "office") {
-      return h(
-        "div",
-        { class: "nut-skeleton-page" },
-        h(
-          "div",
-          { class: "nut-skeleton-toolbar" },
-          skeletonLine("120px", 30, "border-radius:9px"),
-          skeletonLine("82px", 30, "border-radius:9px")
-        ),
-        h(
-          "div",
-          { style: "display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px" },
-          skeletonCard(skeletonLine("44%", 11), skeletonLine("70%", 10), skeletonLine("56%", 10)),
-          skeletonCard(skeletonLine("44%", 11), skeletonLine("70%", 10), skeletonLine("56%", 10)),
-          skeletonCard(skeletonLine("44%", 11), skeletonLine("70%", 10), skeletonLine("56%", 10)),
-          skeletonCard(skeletonLine("44%", 11), skeletonLine("70%", 10), skeletonLine("56%", 10))
-        )
-      );
-    }
     if (route === "models") {
       return h(
         "div",

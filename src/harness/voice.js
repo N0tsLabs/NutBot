@@ -163,12 +163,23 @@ const WAKE_PAUSE_MS = 300;
 const ECHO_TAIL_MS = 600;
 const MAX_ACK_DELAY_MS = 2000;
 const PTT_DRAIN_MS = 3000;
+/**
+ * 中控台在场租约：中控台每 CONSOLE_SWEEP_MS 报一次心跳，超过 CONSOLE_LEASE_MS
+ * 没有任何心跳就判定「中控台已经不在」（窗口被关掉、崩溃、进程被杀），
+ * 立刻释放麦克风并取消按键说话——绝不让麦克风在用户不知道的情况下一直热着。
+ */
+// 中控台每 3 秒续租；45 秒宽限可吸收语音冷启动/模型加载时的短时卡顿，
+// 不会把「只是切屏或最小化」误判成离场重启，同时崩溃后仍能自动释放麦克风。
+const CONSOLE_LEASE_MS = 45000;
+const CONSOLE_SWEEP_MS = 3000;
+/** 没有 clientId 的在场登记：嵌入式/旧调用方，不做租约回收。 */
+const ANONYMOUS_CONSOLE = '__anonymous__';
 
 export class VoiceService {
   /**
-   * @param {{ core?: any, engine?: any, platform?: string, wakeAckDelayMs?: number }} [options]
+   * @param {{ core?: any, engine?: any, platform?: string, wakeAckDelayMs?: number, consoleLeaseMs?: number }} [options]
    */
-  constructor({ core, engine, platform, wakeAckDelayMs } = {}) {
+  constructor({ core, engine, platform, wakeAckDelayMs, consoleLeaseMs } = {}) {
     this.core = core;
     this.platform = platform || process.platform;
     this.engine = engine || this.createEngine();
@@ -190,6 +201,8 @@ export class VoiceService {
     this.speechQueue = [];
     this.listener = null;
     this.bound = false;
+    /** 中控台当前选择的「完全权限」；只影响语音发起的回合，默认关闭。 */
+    this.autoApprove = false;
     this.phase = 'idle';
     this.conversationUntil = 0;
     this.lastSpoken = '';
@@ -230,14 +243,46 @@ export class VoiceService {
     this.inputDevice = '';
     this.level = null;
     this.spectrum = [];
-    this.consoleOpen = false;
-    this.consoleActive = false;
+    /** 中控台在场登记：clientId -> { open, focused, at }。 */
+    this.consoles = new Map();
+    this.consoleTimer = null;
+    /** 在场租约时长：超过这么久没收到心跳就判定中控台已经不在。 */
+    const lease = Number(consoleLeaseMs);
+    this.consoleLeaseMs = Number.isFinite(lease) ? Math.max(200, lease) : CONSOLE_LEASE_MS;
+    this.consoleSweepMs = Math.max(50, Math.min(CONSOLE_SWEEP_MS, Math.floor(this.consoleLeaseMs / 3)));
     this.speakTimer = null;
     this.conversationTimer = null;
   }
 
   config() {
     return this.core?.state?.voice?.() || { enabled: false };
+  }
+
+  /** 还有中控台在场（哪怕已经失焦，只是预热）。 */
+  get consoleOpen() {
+    for (const item of this.consoles.values()) {
+      if (item.open) return true;
+    }
+    return false;
+  }
+
+  /** 有中控台在场并且有焦点：只有这时才真正接收、记录、发送语音。 */
+  get consoleActive() {
+    for (const item of this.consoles.values()) {
+      if (item.open && item.focused) return true;
+    }
+    return false;
+  }
+
+  /**
+   * 中控台限定模式下，这条语音现在能不能被接收。
+   * - 中控台不在场 → 一律不收（麦克风本来就不该在听，按键说话也不例外）；
+   * - 在场但失焦 → 只预热不收；按键说话是明确手势，放行。
+   */
+  consoleBlocks(config = this.config()) {
+    if (config.consoleOnly !== true) return false;
+    if (!this.consoleOpen) return true;
+    return !this.consoleActive && !this.pttActive;
   }
 
   createEngine() {
@@ -315,6 +360,7 @@ export class VoiceService {
       lastIgnoredWakeText: this.lastIgnoredWakeText,
       chatEnabled: config.chatEnabled === true,
       directChat: config.directChat === true,
+      autoApprove: this.autoApprove,
       consoleOnly: config.consoleOnly === true,
       consoleOpen: this.consoleOpen,
       consoleActive: this.consoleActive,
@@ -344,6 +390,11 @@ export class VoiceService {
         lastReplyMs: this.lastAckLatencyMs,
       },
     };
+  }
+
+  setAutoApprove(enabled) {
+    this.autoApprove = enabled === true;
+    return this.status();
   }
 
   emitState() {
@@ -390,6 +441,7 @@ export class VoiceService {
     }
     if (this.speakTimer) clearTimeout(this.speakTimer);
     this.speakTimer = null;
+    if (this.pendingAck?.timer) clearTimeout(this.pendingAck.timer);
     this.speechQueue = [];
     this.activeSpeechId = '';
     this.speakingKind = '';
@@ -427,13 +479,25 @@ export class VoiceService {
    * - 打开：启动常驻监听（如果语音已启用）；
    * - 关闭：停止监听，麦克风完全释放；
    * - 失焦：继续预热监听，但不接收/发送语音，避免主对话页误收背景声。
-   * @param {{ open?: boolean, focused?: boolean }} [presence]
+   *
+   * 在场状态按 clientId 登记，并带心跳租约：中控台窗口被关掉、崩溃或进程被杀时，
+   * 不会有人再来报「我关了」，所以心跳一断就必须自己判定离场、释放麦克风。
+   * @param {{ open?: boolean, focused?: boolean, clientId?: string }} [presence]
    */
-  setConsolePresence({ open, focused } = {}) {
+  setConsolePresence({ open, focused, clientId } = {}) {
     const config = this.config();
+    // 带上 clientId 的才算「会发心跳的窗口」，受租约约束；
+    // 没带 id 的是嵌入式/旧调用方，当作常驻锚点，不做超时回收。
+    const identified = clientId !== undefined && clientId !== null && String(clientId).trim() !== '';
+    const id = identified ? String(clientId).slice(0, 64) : ANONYMOUS_CONSOLE;
     const wasOpen = this.consoleOpen;
-    this.consoleOpen = Boolean(open);
-    this.consoleActive = Boolean(open && focused);
+    if (open) {
+      this.consoles.set(id, { open: true, focused: Boolean(focused), at: Date.now() });
+    } else {
+      this.consoles.delete(id);
+    }
+    this.pruneConsoles();
+    this.scheduleConsoleSweep();
     if (config.consoleOnly === true) {
       if (this.consoleOpen) {
         if (config.enabled && !this.listening) this.start();
@@ -443,6 +507,85 @@ export class VoiceService {
     }
     this.emitState();
     return this.status();
+  }
+
+  /** 配置变了（开关语音、限定模式）之后重新评估一次在场状态。 */
+  refreshConsolePresence() {
+    const config = this.config();
+    // 仍在场的客户端续期：只是改个设置，不该把人家判定成「心跳断了」。
+    const now = Date.now();
+    for (const item of this.consoles.values()) item.at = now;
+    if (config.consoleOnly === true) {
+      if (this.consoleOpen) {
+        if (config.enabled && !this.listening) this.start();
+      } else if (this.listening) {
+        this.stop();
+      }
+    } else if (config.enabled && !this.listening) {
+      this.start();
+    }
+    this.emitState();
+    return this.status();
+  }
+
+  /** 丢掉心跳超时的中控台登记。 */
+  pruneConsoles(now = Date.now()) {
+    let changed = false;
+    for (const [id, item] of this.consoles) {
+      if (id === ANONYMOUS_CONSOLE) continue;
+      if (now - item.at > this.consoleLeaseMs) {
+        this.consoles.delete(id);
+        changed = true;
+      }
+    }
+    return changed;
+  }
+
+  scheduleConsoleSweep() {
+    if (this.consoleTimer) return;
+    this.consoleTimer = setInterval(() => this.sweepConsoles(), this.consoleSweepMs);
+    this.consoleTimer.unref?.();
+  }
+
+  /** 在场状态的一个短签名：只用来判断「有没有变」，避免每 3 秒空推一次完整状态。 */
+  consoleSignature() {
+    let open = false;
+    let active = false;
+    for (const item of this.consoles.values()) {
+      if (!item.open) continue;
+      open = true;
+      if (item.focused) active = true;
+    }
+    return `${open ? 1 : 0}${active ? 1 : 0}`;
+  }
+
+  /**
+   * 心跳巡检：没有心跳的中控台视为已经离场。
+   * 这是「用户根本没开中控台却在被监听」的最后一道保险——窗口崩了、被杀了，
+   * 麦克风也必须自己停下来。
+   */
+  sweepConsoles() {
+    const before = this.consoleSignature();
+    this.pruneConsoles();
+    const after = this.consoleSignature();
+    if (before === after) return;
+    if (!this.consoleOpen) {
+      if (this.consoleTimer) {
+        clearInterval(this.consoleTimer);
+        this.consoleTimer = null;
+      }
+      if (this.listening || this.pttActive) {
+        // 中控台已经不在：彻底释放麦克风，按键说话也一并取消。
+        this.stop();
+        try {
+          this.core?.logger?.warn?.('中控台心跳超时，已释放麦克风');
+        } catch {
+          /* ignore */
+        }
+      }
+      return;
+    }
+    this.emitState();
   }
 
   bindEvents() {
@@ -459,6 +602,12 @@ export class VoiceService {
 
   /** 按住说话：不要求开启常驻语音，单独启动一次识别。 */
   startPtt(seconds = 25) {
+    const config = this.config();
+    // 中控台限定模式下，麦克风只属于中控台：中控台不在场就绝不能开麦。
+    // 否则一个残留的按键说话窗口会在用户不知情时把背景谈话送进对话。
+    if (config.consoleOnly === true && !this.consoleOpen) {
+      throw new N0tsError('中控台没有打开，语音没有开启', { code: 'voice_console_closed', status: 400 });
+    }
     if (!this.capabilities.ptt) {
       throw new N0tsError(this.engine?.reason || '当前平台没有可用的语音识别', { code: 'voice_unsupported', status: 400 });
     }
@@ -557,9 +706,11 @@ export class VoiceService {
       this.onEngineExit(event);
       return;
     }
+    // 电平/频谱里虽然没有讲话内容，但「失焦期间不广播任何语音诊断」是既定行为，
+    // 电平表停摆是可以接受的代价——这里不能挪到守卫前面。
     // 中控台是唯一语音入口：失焦/隐藏时只保留预热，不广播也不记录诊断内容；
     // 唤醒应答、发送命令、自动朗读等同理必须等中控台重新获得焦点。
-    if (this.config().consoleOnly === true && !this.consoleActive && !this.pttActive) return;
+    if (this.consoleBlocks()) return;
     if (event.type === 'partial') {
       const partial = String(event.text || '').trim();
       // 唤醒词后若预览已稳定出现后续内容，说明用户在同一声里继续下命令：
@@ -748,7 +899,13 @@ export class VoiceService {
 
   armConversation(ms = 120_000) {
     const config = this.config();
-    if (config.continuous === false) return;
+    if (config.continuous === false) {
+      // 关掉连续对话时，别留着上一次那个 120 秒窗口：否则那段时间里不用唤醒词也能发话。
+      if (this.conversationTimer) clearTimeout(this.conversationTimer);
+      this.conversationTimer = null;
+      this.conversationUntil = 0;
+      return;
+    }
     this.conversationUntil = Date.now() + ms;
     if (this.conversationTimer) clearTimeout(this.conversationTimer);
     this.conversationTimer = setTimeout(() => this.endConversation(), ms);
@@ -865,7 +1022,7 @@ export class VoiceService {
   acknowledgeWake(text, { source = 'asr', fromKws = false } = {}) {
     const config = this.config();
     if (!config.enabled && !this.pttActive) return false;
-    if (config.consoleOnly === true && !this.consoleActive && !this.pttActive) return false;
+    if (this.consoleBlocks(config)) return false;
     const now = Date.now();
     const normalized = normalizeWakeText(text, config.wakeWord);
     this.wakeCount += 1;
@@ -924,7 +1081,7 @@ export class VoiceService {
     const config = this.config();
     if (!config.enabled && !this.pttActive) return;
     // 中控台限定模式：窗口失焦时忽略背景声，但用户按键说话是明确意图，必须放行。
-    if (config.consoleOnly === true && !this.consoleActive && !this.pttActive) return;
+    if (this.consoleBlocks(config)) return;
     if (event.grammar === 'wake') {
       if (this.pttActive) return;
       // 同一口唤醒词在极短时间内重复触发只应答一次；真正的二次呼唤间隔更长，仍会应答。
@@ -956,7 +1113,7 @@ export class VoiceService {
     const config = this.config();
     const spoken = String(text || '').trim();
     if (!spoken) return;
-    if (config.consoleOnly === true && !this.consoleActive && !this.pttActive) return;
+    if (this.consoleBlocks(config)) return;
     if (config.chatEnabled !== true) return;
     // 回声保护要在 directChat 之前：否则 AI 会把扬声器里自己的回复再发一遍。
     if (this.isEcho(spoken, { explicit: this.pttActive })) return;
@@ -1022,20 +1179,22 @@ export class VoiceService {
     // KWS 已确认唤醒、流式预览也看到了后半句，但最终 ASR 把开头整段吞掉：
     // 最终文本整体就是正文，直接发送一次。
     if (meta.commandText && isFollowUpUsable(meta.commandText, config.wakeWord)) {
-      this.awaitingUntil = 0;
-      this.send(meta.commandText, { allowShort: true });
+      // 只有真的发出去了才消耗接话窗口：被去重/被拒绝时窗口要留着，
+      // 否则用户紧接着说的真命令会被白白吞掉。
+      if (this.send(meta.commandText, { allowShort: true })) this.awaitingUntil = 0;
       return;
     }
     if (now < this.awaitingUntil || now < this.conversationUntil) {
-      this.awaitingUntil = 0;
-      if (isFollowUpUsable(spoken, config.wakeWord)) this.send(spoken, { allowShort: true });
+      if (isFollowUpUsable(spoken, config.wakeWord) && this.send(spoken, { allowShort: true })) {
+        this.awaitingUntil = 0;
+      }
     }
   }
 
   send(text, options = {}) {
     const value = String(text || '').trim();
-    if (!value) return;
-    if (!isUsableSpeech(value, Boolean(options.allowShort))) return;
+    if (!value) return false;
+    if (!isUsableSpeech(value, Boolean(options.allowShort))) return false;
     const now = Date.now();
     // 明确的后续命令一到，未出声的唤醒应答就自动让路；已经起播的应答按现有顺序保留。
     if (this.pendingAck && !this.pendingAck.spoken) {
@@ -1043,7 +1202,7 @@ export class VoiceService {
       this.pendingAck = null;
     }
     // 同一句噪音/幻听在短时间内重复出现时只处理一次。
-    if (value === this.lastSentText && now - this.lastSentAt < 15_000) return;
+    if (value === this.lastSentText && now - this.lastSentAt < 15_000) return false;
     this.lastSentText = value;
     this.lastSentAt = now;
     // 用户插话：先停旧朗读和旧模型回合，再开新的一轮。
@@ -1061,7 +1220,7 @@ export class VoiceService {
 
     // 本地优先：语音和网页输入走同一条本地链路。
     // 服务器只负责后台同步，不能当成交互入口——否则离线时说「你好」只会卡在重连上。
-    const payload = { text: value, interrupt: true };
+    const payload = { text: value, interrupt: true, autoApprove: this.autoApprove };
     const epoch = ++this.runEpoch;
     const stillCurrent = () => epoch === this.runEpoch;
     const request = this.startLocalChat(
@@ -1075,11 +1234,17 @@ export class VoiceService {
       stillCurrent,
     );
 
+    // 返回这次发送的 Promise（调用方可以 await 它）；
+    // 被去重/被拒时上面已经提前 return false，调用方据此知道「这次没发出去」。
     return Promise.resolve(request).then(() => {
       // 本地回合结束后 chat.event 会推 run.start / delta / message，朗读由 onChatEvent 接。
     }).catch((err) => {
       if (epoch !== this.runEpoch) return;
       this.lastError = `发送失败：${err?.message || err}`.slice(0, 300);
+      // 发送失败就把去重键还回去：否则用户再说同一句话会被当成重复幻听，
+      // 15 秒内既不发送也不报错，看起来就是「它没听见我」。
+      this.lastSentText = '';
+      this.lastSentAt = 0;
       this.pendingCommand = false;
       this.phase = this.listening ? 'listening' : 'idle';
       this.emitState();
@@ -1089,6 +1254,8 @@ export class VoiceService {
         /* ignore */
       }
     });
+    // 返回值给调用方判断「这一次到底有没有发出去」：去重/被拒时是 false。
+    return true;
   }
 
   /**
@@ -1214,6 +1381,9 @@ export class VoiceService {
         type: 'voice.speak',
         text: value,
         speechId,
+        // 中控台在场时由中控台播；主窗口别再播一遍。
+        // 这个字段要跟着事件走：只看上一条 voice.state 的快照会慢半拍，可能两边同时出声。
+        consoleOpen: this.consoleOpen,
         ...(ack ? { ack: true, local: true, at: new Date(now).toISOString() } : {}),
       });
     } catch {

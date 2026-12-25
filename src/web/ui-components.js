@@ -3,7 +3,7 @@
  *
  * 这里只放「跨页面、跨脚本复用」的元素：标签页、头像、状态徽章、模型芯片、
  * 任务标签、空状态、区块标题、字段和统计块。
- * app.js（模块）和 office.js（传统脚本）都通过 window.NutUI 使用同一套 DOM，
+ * app.js（模块）和 command-deck.js（传统脚本）都通过 window.NutUI 使用同一套 DOM，
  * 避免两个页面各写一份、样式慢慢跑偏。
  */
 (function () {
@@ -210,20 +210,6 @@
           h('div', { class: 'nut-skeleton nut-skeleton-bubble right', style: 'width:44%' }),
         ),
         skeletonCard(skeletonLine('100%', 44, 'border-radius:14px'), skeletonLine('58%', 11)),
-      );
-    }
-    if (route === 'office') {
-      return h('div', { class: 'nut-skeleton-page' },
-        h('div', { class: 'nut-skeleton-toolbar' },
-          skeletonLine('120px', 30, 'border-radius:9px'),
-          skeletonLine('82px', 30, 'border-radius:9px'),
-        ),
-        h('div', { style: 'display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px' },
-          skeletonCard(skeletonLine('44%', 11), skeletonLine('70%', 10), skeletonLine('56%', 10)),
-          skeletonCard(skeletonLine('44%', 11), skeletonLine('70%', 10), skeletonLine('56%', 10)),
-          skeletonCard(skeletonLine('44%', 11), skeletonLine('70%', 10), skeletonLine('56%', 10)),
-          skeletonCard(skeletonLine('44%', 11), skeletonLine('70%', 10), skeletonLine('56%', 10)),
-        ),
       );
     }
     if (route === 'models') {

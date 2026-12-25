@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>对话页 · 01 黑曜玻璃</title>
+<style>
+:root{--bg:#05070a;--glass:rgba(255,255,255,.045);--glass-2:rgba(255,255,255,.07);--line:rgba(255,255,255,.09);
+  --text:#eef2f7;--dim:#9ba5b4;--faint:#5f6a7a;--ice:#8fd3ff;
+  --sans:-apple-system,BlinkMacSystemFont,"SF Pro Display","Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+  --mono:ui-monospace,"SF Mono",Menlo,Consolas,monospace}
+*{box-sizing:border-box}html,body{height:100%;margin:0}
+body{background:radial-gradient(50% 40% at 70% 0%,rgba(143,211,255,.08),transparent 70%),radial-gradient(40% 40% at 0% 100%,rgba(120,140,255,.07),transparent 70%),var(--bg);
+  color:var(--text);font-family:var(--sans);-webkit-font-smoothing:antialiased;overflow:hidden}
+.app{height:100vh;display:grid;grid-template-columns:288px minmax(0,1fr)}
+.side{display:flex;flex-direction:column;gap:4px;padding:22px 16px;background:var(--glass);border-right:1px solid var(--line);backdrop-filter:blur(30px)}
+.brand{display:flex;align-items:center;gap:10px;font-size:14px;font-weight:600;margin:0 6px 16px}
+.brand i{width:26px;height:26px;border-radius:8px;display:grid;place-items:center;font-style:normal;font-size:12px;background:linear-gradient(145deg,rgba(255,255,255,.16),rgba(255,255,255,.03));border:1px solid var(--line)}
+.new{margin-bottom:14px;padding:11px 14px;border-radius:14px;background:rgba(143,211,255,.14);border:1px solid rgba(143,211,255,.3);color:#d6efff;font-size:13px;text-align:center}
+.grp{font-family:var(--mono);font-size:10.5px;letter-spacing:.16em;color:var(--faint);margin:12px 8px 4px}
+.sess{padding:10px 12px;border-radius:12px;font-size:13.5px;color:var(--dim)}
+.sess.on{background:var(--glass-2);color:var(--text);border:1px solid rgba(255,255,255,.06)}
+.who{margin-top:auto;padding:12px;border-radius:16px;background:var(--glass-2);border:1px solid rgba(255,255,255,.05);font-size:12px;color:var(--faint);line-height:1.6}
+.me b{display:block;color:var(--text);font-size:13.5px;font-weight:500}
+main{display:flex;flex-direction:column;min-width:0}
+header{display:flex;align-items:baseline;gap:12px;padding:22px 40px 16px;border-bottom:1px solid var(--line)}
+header b{font-size:16px;font-weight:600}
+header span{font-family:var(--mono);font-size:11.5px;color:var(--faint);letter-spacing:.06em}
+.thread{flex:1;overflow:auto;padding:28px 40px;display:flex;flex-direction:column;gap:18px;align-items:flex-start}
+.msg{max-width:min(680px,78%);font-size:15.5px;line-height:1.7}
+.msg.me{align-self:flex-end;padding:11px 16px;border-radius:20px 20px 6px 20px;background:rgba(143,211,255,.14);border:1px solid rgba(143,211,255,.24);color:#e6f5ff}
+.msg.ai em{display:block;font-style:normal;font-family:var(--mono);font-size:10.5px;letter-spacing:.16em;color:var(--faint);margin-bottom:6px}
+.tool{display:flex;align-items:center;gap:10px;padding:9px 14px;border-radius:12px;background:var(--glass);border:1px solid var(--line);font-family:var(--mono);font-size:12px;color:var(--dim)}
+.tool i{font-style:normal;color:var(--ice)}
+.tool span{color:var(--faint)}
+.card{padding:16px 18px;border-radius:20px;background:var(--glass-2);border:1px solid rgba(255,255,255,.07);min-width:340px}
+.card b{display:block;font-size:14px;font-weight:500}
+.card small{font-size:12px;color:var(--faint)}
+.card div{display:flex;gap:8px;margin-top:13px}
+.btn{flex:1;text-align:center;font-size:12.5px;padding:8px 0;border-radius:11px;border:1px solid var(--line);color:var(--dim)}
+.btn.pri{background:rgba(143,211,255,.16);border-color:rgba(143,211,255,.35);color:#d6efff}
+.composer{margin:0 40px 26px;display:flex;align-items:center;gap:12px;padding:10px 12px 10px 20px;border-radius:999px;background:var(--glass);border:1px solid var(--line);backdrop-filter:blur(30px)}
+.composer span{flex:1;color:var(--faint);font-size:14px}
+.composer i{width:36px;height:36px;border-radius:50%;display:grid;place-items:center;font-style:normal;background:rgba(255,255,255,.08);border:1px solid var(--line);font-size:14px}
+.composer i.go{background:linear-gradient(145deg,#f4f8fc,#b9cbe0);color:#0b1017;border-color:transparent}
+</style>
+<link rel="stylesheet" href="orbs.css">
+<script src="orbs.js" defer></script>
+</head>
+<body>
+<div class="app">
+  <aside class="side">
+    <div class="brand"><i>N</i>坚果</div>
+    <div class="new">＋ 新对话</div>
+    <div class="grp">今天</div>
+    <a class="sess on">今天有什么任务</a>
+    <a class="sess">周报整理</a>
+    <a class="sess">竞品更新抓取</a>
+    <div class="grp">昨天</div>
+    <a class="sess">备份策略</a>
+    <a class="sess">飞书机器人配置</a>
+    <div class="who"><b>N0ts</b>主机 · MiniMax-M3<br>额度 78% · 3 台设备在线</div>
+  </aside>
+  <main>
+    <header><i class="orb-mini" data-orb-mini="01"></i><b>今天有什么任务</b><span>MiniMax-M3 · 主机 · 记忆已同步</span></header>
+    <div class="thread">
+      <div class="msg me">今天有什么任务？</div>
+      <div class="msg ai"><em>坚果</em>两件：下午的同步检查，还有等你确认的备份。</div>
+      <div class="tool"><i>⚙</i>list_tasks<span>4 项 · 0.3s</span></div>
+      <div class="msg me">把备份那件先批了</div>
+      <div class="msg ai"><em>坚果</em>已批准，备份开始。完成后我告诉你。</div>
+      <div class="card"><b>待确认 · 删除 12 个临时文件</b><small>回收站可恢复 · 来自清理任务</small><div><span class="btn pri">批准</span><span class="btn">拒绝</span></div></div>
+    </div>
+    <div class="composer"><span>说点什么…</span><i>＋</i><i>🎙</i><i class="go">↑</i></div>
+  </main>
+</div>
+</body>
+</html>

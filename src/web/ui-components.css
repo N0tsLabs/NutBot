@@ -50,23 +50,6 @@
 .nut-team-status { min-width: 0; }
 .nut-team-actions { justify-self: end; }
 
-.nut-office-grid {
-  display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 14px;
-}
-.nut-office-card {
-  display: block; width: 100%; padding: 16px; text-align: left; white-space: normal;
-  border-radius: var(--radius-lg, 18px); border: 1px solid var(--line-soft, var(--line));
-  background: var(--surface); box-shadow: var(--shadow-card, 0 1px 2px rgba(0,0,0,.08));
-  cursor: pointer; transition: background .15s ease, border-color .15s ease, transform .12s ease;
-}
-.nut-office-card:hover { background: var(--surface-2); border-color: var(--line); transform: translateY(-1px); }
-.nut-office-card.selected { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
-.nut-office-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
-.nut-office-name { margin-top: 10px; font-size: 15px; font-weight: 650; }
-.nut-office-role { font-size: 12px; color: var(--text-dim, var(--muted)); }
-.nut-office-model { display: flex; align-items: center; gap: 6px; margin-top: 11px; font-size: 11.5px; }
-.nut-office-model .muted { margin-left: auto; font-family: var(--mono); }
-.nut-office-count { margin-top: 4px; font-size: 11px; color: var(--text-faint, var(--faint)); }
 .nut-work-list { display: grid; gap: 6px; }
 .nut-work-row {
   display: flex; align-items: center; gap: 10px; width: 100%;

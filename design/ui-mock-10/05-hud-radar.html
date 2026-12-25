@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>05 战术 HUD · Tactical Radar</title>
+<style>
+:root{
+  --bg:#02080c;--panel:#04131b;--cyan:#22d3ee;--line:rgba(34,211,238,.28);
+  --text:#d7f6fb;--dim:#6fa3b3;--faint:#3c6878;--amber:#fbbf24;
+  --mono:"Cascadia Mono",Consolas,"SF Mono",ui-monospace,monospace;
+  --sans:"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0}
+body{
+  background:
+    radial-gradient(60% 55% at 50% 50%,rgba(34,211,238,.08),transparent 70%),
+    linear-gradient(rgba(34,211,238,.035) 1px,transparent 1px) 0 0/100% 40px,
+    linear-gradient(90deg,rgba(34,211,238,.035) 1px,transparent 1px) 0 0/40px 100%,
+    var(--bg);
+  color:var(--text);font-family:var(--sans);-webkit-font-smoothing:antialiased;overflow:hidden;
+}
+.corner{position:fixed;width:26px;height:26px;border:1px solid var(--cyan);opacity:.7;z-index:3}
+.corner.tl{left:14px;top:14px;border-right:0;border-bottom:0}
+.corner.tr{right:14px;top:14px;border-left:0;border-bottom:0}
+.corner.bl{left:14px;bottom:14px;border-right:0;border-top:0}
+.corner.br{right:14px;bottom:14px;border-left:0;border-top:0}
+.frame{height:100vh;padding:36px 42px 28px;display:grid;grid-template-rows:auto 1fr auto;gap:16px}
+.mono{font-family:var(--mono)}
+.top{display:flex;align-items:center;gap:18px;font-family:var(--mono);font-size:11.5px;letter-spacing:.2em;color:var(--dim)}
+.top b{color:var(--cyan);font-weight:500}
+.top .sp{flex:1}
+main{display:grid;grid-template-columns:300px minmax(0,1fr) 340px;gap:16px;min-height:0}
+.cut{position:relative;padding:20px 18px 16px}
+.cut::before,.cut::after{content:"";position:absolute;clip-path:polygon(0 0,calc(100% - 18px) 0,100% 18px,100% 100%,18px 100%,0 calc(100% - 18px))}
+.cut::before{inset:0;background:rgba(34,211,238,.42)}
+.cut::after{inset:1px;background:var(--panel)}
+.cut>*{position:relative;z-index:1}
+.tag{font-family:var(--mono);font-size:10.5px;letter-spacing:.22em;color:var(--cyan);text-transform:uppercase;display:flex;gap:8px;align-items:center;margin-bottom:12px}
+.tag::before{content:"";width:6px;height:6px;background:var(--cyan)}
+.stat{display:flex;align-items:baseline;gap:12px;padding:10px 0;border-bottom:1px solid rgba(34,211,238,.12)}
+.stat b{font-family:var(--mono);font-size:30px;font-weight:500;min-width:66px}
+.stat span{font-family:var(--mono);font-size:10.5px;letter-spacing:.18em;color:var(--dim)}
+.stat.hot b{color:var(--amber)}
+.sys{margin-top:16px;font-family:var(--mono);font-size:11px;letter-spacing:.12em;color:var(--dim);line-height:2}
+.sys b{color:var(--text);font-weight:400}
+.center{display:flex;flex-direction:column;align-items:center;justify-content:center}
+.radar{width:380px;height:380px;position:relative}
+.radar svg{position:absolute;inset:0;width:100%;height:100%}
+.sweep{position:absolute;inset:6%;border-radius:50%;
+  background:conic-gradient(from 0deg,rgba(34,211,238,.55),rgba(34,211,238,0) 85deg,transparent 0);
+  -webkit-mask:radial-gradient(circle,transparent 0 6%,#000 7%);mask:radial-gradient(circle,transparent 0 6%,#000 7%);
+  animation:spin 4s linear infinite}
+.core{position:absolute;left:50%;top:50%;width:56px;height:56px;margin:-28px;border-radius:50%;
+  background:radial-gradient(circle at 40% 35%,#e8fdff,#22d3ee 45%,#0b4a5c 100%);box-shadow:0 0 44px rgba(34,211,238,.8)}
+@keyframes spin{to{transform:rotate(360deg)}}
+.phase{margin-top:10px;font-family:var(--mono);font-size:11.5px;letter-spacing:.26em;color:var(--cyan)}
+.comms{margin-top:16px;border-left:2px solid var(--cyan);padding-left:14px;width:min(560px,90%)}
+.comms .me{font-family:var(--mono);font-size:11.5px;color:var(--dim);letter-spacing:.06em}
+.comms .ai{font-size:20px;line-height:1.6;margin-top:6px}
+.mission{padding:11px 0;border-bottom:1px solid rgba(34,211,238,.12)}
+.mission b{font-weight:500;font-size:13.5px}
+.mission .seg{font-family:var(--mono);font-size:11px;color:var(--cyan);letter-spacing:.12em;margin-top:4px}
+.mission.wait .seg{color:var(--amber)}
+.cmd{display:flex;gap:10px;align-items:center;border:1px solid var(--line);padding:9px 14px;font-family:var(--mono);font-size:12.5px;color:var(--dim)}
+.cmd .sp{flex:1}
+</style>
+<link rel="stylesheet" href="motion.css">
+<link rel="stylesheet" href="orbs.css">
+<style>
+:root{--m-bg:rgba(34,211,238,.05);--m-bg-2:rgba(34,211,238,.05);--m-bg-solid:#04131b;--m-line:rgba(34,211,238,.3);
+  --m-text:#d7f6fb;--m-dim:#6fa3b3;--m-faint:#3c6878;--m-accent:#22d3ee;--m-accent-soft:rgba(34,211,238,.14);--m-radius:0px;
+  --m-font:var(--sans);--m-view:#020a0f;--m-shadow:none;--demo-top:10px;--demo-bottom:auto}
+</style>
+<script>window.MOCK={core:'.center'};</script>
+<script src="motion.js" defer></script>
+<script src="orbs.js" defer></script>
+</head>
+<body>
+<i class="corner tl"></i><i class="corner tr"></i><i class="corner bl"></i><i class="corner br"></i>
+<div class="frame">
+  <div class="top">
+    <span><b>N0TS</b> // COMMAND DECK</span><span>坚果 · 中控台</span>
+    <span class="sp"></span>
+    <span>VOICE LINK <b>ONLINE</b></span><span>SYS <b>OK</b></span><span><b>14:32:07</b></span>
+  </div>
+
+  <main>
+    <section class="cut">
+      <div class="tag">Status</div>
+      <div class="stat"><b>04</b><span>TASKS 在办</span></div>
+      <div class="stat"><b>02</b><span>AGENTS 执行中</span></div>
+      <div class="stat"><b>128</b><span>REQUESTS 事件</span></div>
+      <div class="stat hot"><b>03</b><span>APPROVALS 待确认</span></div>
+      <div class="sys">
+        STT ........ <b>READY</b><br>
+        TTS ........ <b>READY</b><br>
+        WAKE WORD .. <b>ON</b><br>
+        LATENCY .... <b>180 MS</b><br>
+        DEVICES .... <b>3 / 3</b><br>
+        MODEL ...... <b>MiniMax-M3</b>
+      </div>
+    </section>
+
+    <section class="center">
+      <div class="radar" data-orb="05">
+        <svg viewBox="0 0 400 400" aria-hidden="true" data-orb-keep>
+          <g fill="none" stroke="#22d3ee">
+            <circle cx="200" cy="200" r="190" stroke-opacity=".55" stroke-width="1"/>
+            <circle cx="200" cy="200" r="198" stroke-opacity=".35" stroke-width="6" stroke-dasharray="1 9"/>
+            <circle cx="200" cy="200" r="150" stroke-opacity=".3"/>
+            <circle cx="200" cy="200" r="110" stroke-opacity=".25"/>
+            <circle cx="200" cy="200" r="70" stroke-opacity=".25"/>
+            <path d="M10 200h380M200 10v380" stroke-opacity=".22"/>
+            <path d="M66 66l268 268M334 66L66 334" stroke-opacity=".1"/>
+          </g>
+          <g fill="#22d3ee" font-family="Consolas,monospace" font-size="10" opacity=".75">
+            <text x="194" y="8">000</text><text x="382" y="203">090</text><text x="194" y="398">180</text><text x="4" y="203">270</text>
+          </g>
+        </svg>
+        <div class="sweep"></div>
+        <div class="core"></div>
+      </div>
+      <div class="phase">● LISTENING · 正在聆听</div>
+      <div class="comms">
+        <div class="me">YOU &gt; 今天有什么任务？</div>
+        <div class="ai">两件：下午的同步检查，还有等你确认的备份。</div>
+      </div>
+    </section>
+
+    <section class="cut">
+      <div class="tag">Missions 在办</div>
+      <div class="mission"><b>同步检查 · 电脑 ↔ 手机</b><div class="seg">[■■■■■■□□□□] 62%</div></div>
+      <div class="mission wait"><b>备份到 NAS</b><div class="seg">[ WAITING APPROVAL ]</div></div>
+      <div class="mission"><b>整理周报草稿</b><div class="seg">[ QUEUED ]</div></div>
+      <div class="mission"><b>抓取竞品更新</b><div class="seg">[■□□□□□□□□□] 12%</div></div>
+      <div class="tag" style="margin-top:18px">Approvals 待确认</div>
+      <div class="mission wait"><b>删除 12 个临时文件</b><div class="seg">[Y] 批准 &nbsp; [N] 拒绝</div></div>
+      <div class="mission wait"><b>给张三发飞书消息</b><div class="seg">[Y] 批准 &nbsp; [N] 拒绝</div></div>
+      <div class="mission wait"><b>执行 npm run dist</b><div class="seg">[Y] 批准 &nbsp; [N] 拒绝</div></div>
+    </section>
+  </main>
+
+  <div class="cmd"><span>&gt;</span><span>说点什么…</span><span class="sp"></span><span>SPACE 说话 · / 命令 · ENTER 发送</span></div>
+</div>
+</body>
+</html>

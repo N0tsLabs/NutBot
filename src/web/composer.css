@@ -1,0 +1,127 @@
+/* ============================================================================
+   composer.css · 共用输入框组件的骨架
+   ---------------------------------------------------------------------------
+   主窗口「对话」页和中控台用的是同一个输入框（composer.js 生成的 .nut-composer）。
+   这里只定结构：提示符固定成一列 → 输入框 → 工具行。
+
+   提示符列宽 62px + 间隙 12px = 74px，和对话页消息气泡的 padding-left 对齐，
+   所以输入框里的文字起点和上面的正文起点是同一个竖线。
+
+   外观（配色、圆角、字号、光标）由各主题层覆盖：
+   chat-themes.css（主窗口）／deck-themes.css（中控台）。
+   ========================================================================== */
+
+.nut-composer {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  width: 100%;
+}
+
+/* 堆叠布局：上面一整行输入，下面一整行选项（左边一组、右边一组）。
+   主窗口的对话页用它 —— 输入区不被工具挤成一排，长文本也好读。 */
+.nut-composer.nut-stack {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 10px;
+}
+
+.nut-input-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  min-width: 0;
+  width: 100%;
+}
+
+.nut-tools-side {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.nut-tools-left { flex: 0 1 auto; }
+.nut-tools-right { flex: 0 0 auto; }
+.nut-tools-spacer { flex: 1 1 auto; min-width: 8px; }
+
+/* 提示符：固定成一列，正文才对得齐 */
+.nut-prompt {
+  flex: none;
+  width: 62px;
+  text-align: right;
+  white-space: nowrap;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.nut-input {
+  flex: 1 1 0;
+  min-width: 0;
+  resize: none;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  line-height: inherit;
+  letter-spacing: inherit;
+  padding: 0;
+  caret-color: currentColor;
+}
+
+.nut-tools {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  /* 工具键不参与收缩 —— 否则输入框一长，麦克风/附件/发送会被挤扁 */
+  flex: none;
+  min-width: 0;
+}
+
+.nut-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  cursor: pointer;
+}
+
+.nut-btn:disabled { opacity: .5; cursor: not-allowed; }
+
+/* 三个圆键（麦克风 / 附件 / 发送）：两个页面共用同一套形状 */
+.nut-mic,
+.nut-attach,
+.nut-send {
+  width: 38px;
+  height: 38px;
+  padding: 0;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  font-size: 17px;
+  line-height: 1;
+  transition: background .18s ease, border-color .18s ease, color .18s ease, transform .12s ease;
+}
+
+.nut-send:active,
+.nut-mic:active,
+.nut-attach:active { transform: scale(.95); }
+
+/* 隐藏的文件选择框 */
+.nut-file { display: none; }
+
+/* 窄屏：提示符列收窄，正文留更多地方 */
+@media (max-width: 900px) {
+  .nut-prompt { width: 48px; }
+  .nut-composer { gap: 10px; }
+}
+@media (max-width: 720px) {
+  .nut-prompt { width: 42px; }
+  .nut-composer { gap: 8px; }
+}

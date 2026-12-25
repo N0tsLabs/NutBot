@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-label="坚果助手">
+  <!-- 磷光终端版标记：终端点阵 N，左竖与右竖是方块，斜画用更亮的一格。 -->
+  <g fill="#7ef2a8">
+    <rect x="16" y="16" width="16" height="16"/>
+    <rect x="16" y="32" width="16" height="16"/>
+    <rect x="16" y="48" width="16" height="16"/>
+    <rect x="16" y="64" width="16" height="16"/>
+    <rect x="16" y="80" width="16" height="16"/>
+    <rect x="16" y="96" width="16" height="16"/>
+    <rect x="96" y="16" width="16" height="16"/>
+    <rect x="96" y="32" width="16" height="16"/>
+    <rect x="96" y="48" width="16" height="16"/>
+    <rect x="96" y="64" width="16" height="16"/>
+    <rect x="96" y="80" width="16" height="16"/>
+    <rect x="96" y="96" width="16" height="16"/>
+  </g>
+  <g fill="#c6ffdb">
+    <rect x="32" y="32" width="16" height="16"/>
+    <rect x="48" y="48" width="16" height="16"/>
+    <rect x="64" y="64" width="16" height="16"/>
+    <rect x="80" y="80" width="16" height="16"/>
+  </g>
+</svg>

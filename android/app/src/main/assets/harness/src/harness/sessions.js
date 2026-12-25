@@ -150,7 +150,7 @@ export function listSessions(core) {
   const allTasks = items
     .filter((item) => item.id !== MAIN_SESSION)
     .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
-  // 顶层任务是办公室/会话列表看到的；子 Agent 只属于父会话。
+  // 顶层任务是会话列表看到的；子 Agent 只属于父会话。
   const tasks = allTasks.filter((item) => item.parentId === MAIN_SESSION);
   const subagents = allTasks.filter((item) => item.parentId !== MAIN_SESSION);
   return { main, tasks, subagents, allTasks, archived: tasks.filter((item) => item.archived) };

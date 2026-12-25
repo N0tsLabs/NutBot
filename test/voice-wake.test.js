@@ -47,6 +47,7 @@ function harness(config = {}) {
   const events = new EventEmitter();
   const emitted = [];
   const sent = [];
+  const payloads = [];
   const calls = { chatStops: 0 };
   events.on('chat.event', (event) => emitted.push(event));
   const voice = {
@@ -71,10 +72,11 @@ function harness(config = {}) {
       calls.chatStops += 1;
       this.active = null;
     },
-    send({ text }) {
-      sent.push(text);
+    send(input) {
+      sent.push(input.text);
+      payloads.push({ ...input });
       chat.active = { runId: 'test-run' };
-      return { runId: 'test-run', userMessage: { role: 'user', text } };
+      return { runId: 'test-run', userMessage: { role: 'user', text: input.text } };
     },
   };
   const core = {
@@ -84,7 +86,7 @@ function harness(config = {}) {
     paths: { dataDir: tmpdir() },
     logger: silent,
   };
-  return { core, chat, events, emitted, sent, calls, voice };
+  return { core, chat, events, emitted, sent, payloads, calls, voice };
 }
 
 function serviceOnly(t, config = {}, options = {}) {
@@ -769,6 +771,26 @@ test('交互窗口与待机分离：常驻 KWS 就绪不算 engaged，仅唤醒/
   assert.equal(service.status().engaged, true);
   service.stop();
   assert.equal(service.status().engaged, false);
+});
+
+test('语音与外层权限同步：默认需批准；完全权限透传到同一 ChatService，关闭后立即恢复需批准', async (t) => {
+  const { service, payloads, sent } = liveService(t, {}, { ackDelay: 5 });
+  assert.equal(service.autoApprove, false);
+  assert.equal(service.status().autoApprove, false);
+  service.handleText('小坚果帮我打开浏览器');
+  await sleep(10);
+  assert.deepEqual(sent, ['帮我打开浏览器']);
+  assert.equal(payloads.at(-1).autoApprove, false, '默认不能静默放大权限');
+  service.stop();
+  const second = liveService(t, {}, { ackDelay: 5 });
+  second.service.setAutoApprove(true);
+  assert.equal(second.service.status().autoApprove, true);
+  second.service.handleText('小坚果帮我打开浏览器');
+  await sleep(10);
+  assert.equal(second.payloads.at(-1).autoApprove, true, '完全权限必须跟语音消息一起送进同一轮 ChatService');
+  assert.equal(second.payloads.at(-1).interrupt, true);
+  second.service.setAutoApprove(false);
+  assert.equal(second.service.status().autoApprove, false);
 });
 
 test('真机语音回归：分线程后 KWS 与流式兜底都能在整句识别之前唤醒', { skip: process.platform !== 'win32' }, (t) => {

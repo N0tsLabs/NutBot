@@ -1,11 +1,33 @@
-﻿<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+﻿<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-label="坚果助手">
+  <!-- 浏览器标签页图标：近黑圆角底 + 磷光点阵 N -->
   <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#5a5a5a"/>
-      <stop offset="1" stop-color="#2a2a2a"/>
+    <linearGradient id="n0tsTile" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#08150c"/>
+      <stop offset="1" stop-color="#020502"/>
     </linearGradient>
   </defs>
-  <rect x="72" y="72" width="368" height="368" rx="92" fill="url(#bg)"/>
-  <path d="M160 384 V140 L352 384 V140" fill="none" stroke="#f2f2f2" stroke-width="56" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="4" y="4" width="120" height="120" rx="28" fill="url(#n0tsTile)"/>
+  <rect x="9" y="9" width="110" height="110" rx="24" fill="none" stroke="#7ef2a8" stroke-opacity="0.22" stroke-width="2"/>
+  <g transform="translate(12.8 12.8) scale(0.8)">
+    <g fill="#7ef2a8">
+      <rect x="16" y="16" width="16" height="16"/>
+      <rect x="16" y="32" width="16" height="16"/>
+      <rect x="16" y="48" width="16" height="16"/>
+      <rect x="16" y="64" width="16" height="16"/>
+      <rect x="16" y="80" width="16" height="16"/>
+      <rect x="16" y="96" width="16" height="16"/>
+      <rect x="96" y="16" width="16" height="16"/>
+      <rect x="96" y="32" width="16" height="16"/>
+      <rect x="96" y="48" width="16" height="16"/>
+      <rect x="96" y="64" width="16" height="16"/>
+      <rect x="96" y="80" width="16" height="16"/>
+      <rect x="96" y="96" width="16" height="16"/>
+    </g>
+    <g fill="#c6ffdb">
+      <rect x="32" y="32" width="16" height="16"/>
+      <rect x="48" y="48" width="16" height="16"/>
+      <rect x="64" y="64" width="16" height="16"/>
+      <rect x="80" y="80" width="16" height="16"/>
+    </g>
+  </g>
 </svg>
-

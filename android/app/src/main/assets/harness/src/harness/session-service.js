@@ -395,7 +395,7 @@ export class SessionService {
   start(sid, options = {}) {
     const session = readSession(this.core, sid);
     if (!session) return false;
-    // 老任务没有员工归属：第一次继续时补上「通用执行」，让任务卡和办公室能显示。
+    // 老任务没有员工归属：第一次继续时补上「通用执行」，让任务卡能显示。
     if (!session.employeeId && this.core.team) {
       const employee = this.core.team.general();
       if (employee) {

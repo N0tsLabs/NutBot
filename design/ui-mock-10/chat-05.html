@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>对话页 · 05 战术 HUD</title>
+<style>
+:root{--bg:#02080c;--panel:#04131b;--cyan:#22d3ee;--line:rgba(34,211,238,.28);--text:#d7f6fb;--dim:#6fa3b3;--faint:#3c6878;--amber:#fbbf24;
+  --mono:"Cascadia Mono",Consolas,"SF Mono",ui-monospace,monospace;--sans:"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif}
+*{box-sizing:border-box}html,body{height:100%;margin:0}
+body{background:linear-gradient(rgba(34,211,238,.035) 1px,transparent 1px) 0 0/100% 40px,linear-gradient(90deg,rgba(34,211,238,.035) 1px,transparent 1px) 0 0/40px 100%,var(--bg);
+  color:var(--text);font-family:var(--sans);-webkit-font-smoothing:antialiased;overflow:hidden}
+.app{height:100vh;display:grid;grid-template-columns:300px minmax(0,1fr)}
+.side{border-right:1px solid var(--line);padding:22px 18px;display:flex;flex-direction:column;background:var(--panel)}
+.brand{font-family:var(--mono);font-size:12px;letter-spacing:.2em;color:var(--cyan)}
+.new{margin:16px 0;border:1px solid var(--cyan);color:var(--cyan);padding:9px;text-align:center;font-size:12.5px;letter-spacing:.1em}
+.grp{font-family:var(--mono);font-size:10.5px;letter-spacing:.22em;color:var(--faint);margin:16px 0 6px}
+.sess{padding:8px 10px;font-size:13px;color:var(--dim);border-left:2px solid transparent}
+.sess.on{color:var(--text);border-left-color:var(--cyan);background:rgba(34,211,238,.08)}
+.who{margin-top:auto;font-family:var(--mono);font-size:11px;letter-spacing:.1em;color:var(--dim);line-height:1.9;border-top:1px solid var(--line);padding-top:12px}
+.me b{color:var(--text);font-weight:400}
+main{display:flex;flex-direction:column;min-width:0}
+header{display:flex;align-items:baseline;gap:14px;padding:20px 36px 14px;border-bottom:1px solid var(--line)}
+header b{font-size:15px;font-weight:600}
+header span{font-family:var(--mono);font-size:11px;letter-spacing:.14em;color:var(--dim)}
+.thread{flex:1;overflow:auto;padding:26px 36px;display:flex;flex-direction:column;gap:16px;align-items:flex-start}
+.msg{max-width:min(680px,78%);font-size:15px;line-height:1.7}
+.msg.me{align-self:flex-end;padding:10px 14px;border:1px solid rgba(34,211,238,.4);background:rgba(34,211,238,.08)}
+.msg.ai{border-left:2px solid var(--cyan);padding-left:14px}
+.msg.ai em{display:block;font-style:normal;font-family:var(--mono);font-size:10.5px;letter-spacing:.2em;color:var(--cyan);margin-bottom:4px}
+.tool{font-family:var(--mono);font-size:11.5px;letter-spacing:.1em;color:var(--dim);border:1px solid var(--line);padding:6px 12px}
+.tool i{font-style:normal;color:var(--cyan)}
+.tool span{margin-left:10px;color:var(--faint)}
+.card{border:1px solid var(--amber);padding:14px 16px;min-width:380px}
+.card b{display:block;font-size:14px;font-weight:500}
+.card small{font-family:var(--mono);font-size:11px;color:var(--dim)}
+.card div{display:flex;gap:10px;margin-top:12px}
+.btn{flex:1;text-align:center;font-family:var(--mono);font-size:12px;padding:7px 0;border:1px solid var(--line);color:var(--dim)}
+.btn.pri{border-color:var(--amber);color:var(--amber)}
+.composer{margin:0 36px 24px;display:flex;align-items:center;gap:12px;border:1px solid var(--line);padding:10px 14px;font-family:var(--mono);font-size:12.5px;color:var(--dim)}
+.composer span{flex:1}
+.composer i{font-style:normal;color:var(--faint)}
+.composer i.go{color:var(--cyan)}
+</style>
+<link rel="stylesheet" href="orbs.css">
+<script src="orbs.js" defer></script>
+</head>
+<body>
+<div class="app">
+  <aside class="side">
+    <div class="brand">N0TS // CHAT</div>
+    <div class="new">[ + ] 新对话</div>
+    <div class="grp">TODAY</div>
+    <a class="sess on">今天有什么任务</a>
+    <a class="sess">周报整理</a>
+    <a class="sess">竞品更新抓取</a>
+    <div class="grp">YESTERDAY</div>
+    <a class="sess">备份策略</a>
+    <a class="sess">飞书机器人配置</a>
+    <div class="who"><b>N0ts</b><br>HOST · MiniMax-M3<br>QUOTA 78% · 3/3</div>
+  </aside>
+  <main>
+    <header><i class="orb-mini" data-orb-mini="05"></i><b>今天有什么任务</b><span>SESSION · MAIN · 3/3 DEVICES</span></header>
+    <div class="thread">
+      <div class="msg me">今天有什么任务？</div>
+      <div class="msg ai"><em>坚果</em>两件：下午的同步检查，还有等你确认的备份。</div>
+      <div class="tool"><i>▸</i>list_tasks<span>4 项 · 0.3s</span></div>
+      <div class="msg me">把备份那件先批了</div>
+      <div class="msg ai"><em>坚果</em>已批准，备份开始。完成后我告诉你。</div>
+      <div class="card"><b>待确认 · 删除 12 个临时文件</b><small>回收站可恢复 · 来自清理任务</small><div><span class="btn pri">[Y] 批准</span><span class="btn">[N] 拒绝</span></div></div>
+    </div>
+    <div class="composer"><span>&gt; 说点什么…</span><i>SPACE 说话</i><i>/ 命令</i><i class="go">ENTER 发送</i></div>
+  </main>
+</div>
+</body>
+</html>

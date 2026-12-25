@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>08 霓虹线框 · Neon Wire</title>
+<style>
+:root{
+  --cyan:#19f0ff;--pink:#ff2bd6;--text:#efe9ff;--dim:#a99fd0;--faint:#6d6396;
+  --mono:"Cascadia Mono",Consolas,"SF Mono",ui-monospace,monospace;
+  --sans:"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0}
+body{background:radial-gradient(90% 70% at 50% 0%,#1d0740 0,#0c0224 42%,#05010d 100%);color:var(--text);font-family:var(--sans);-webkit-font-smoothing:antialiased;overflow:hidden}
+.floor{position:fixed;left:-30%;right:-30%;bottom:-18%;height:62%;
+  background-image:linear-gradient(rgba(25,240,255,.45) 1px,transparent 1px),linear-gradient(90deg,rgba(255,43,214,.45) 1px,transparent 1px);
+  background-size:70px 70px;transform:perspective(560px) rotateX(74deg);transform-origin:50% 0;opacity:.55;
+  -webkit-mask-image:linear-gradient(transparent 0,#000 55%);mask-image:linear-gradient(transparent 0,#000 55%)}
+.app{position:relative;height:100vh;display:grid;grid-template-columns:320px minmax(0,1fr) 320px;grid-template-rows:auto 1fr auto;gap:20px;padding:26px 32px}
+.top{grid-column:1/-1;display:flex;align-items:center;gap:16px}
+.brand{font-weight:600;letter-spacing:.18em;font-size:13px;color:var(--cyan);text-shadow:0 0 12px rgba(25,240,255,.7)}
+.top .sp{flex:1}
+.top span.m{font-family:var(--mono);font-size:12px;color:var(--dim);letter-spacing:.1em}
+.neon{background:rgba(12,4,28,.62);border:1px solid rgba(25,240,255,.35);border-radius:4px;box-shadow:0 0 22px rgba(25,240,255,.12),inset 0 0 22px rgba(255,43,214,.06);padding:18px;backdrop-filter:blur(8px)}
+.neon.pink{border-color:rgba(255,43,214,.4);box-shadow:0 0 22px rgba(255,43,214,.14),inset 0 0 22px rgba(25,240,255,.05)}
+.neon h2{margin:0 0 10px;font-size:11px;font-weight:500;letter-spacing:.26em;color:var(--cyan);font-family:var(--mono)}
+.neon.pink h2{color:var(--pink)}
+.neon ul{list-style:none;margin:0;padding:0}
+.neon li{display:flex;gap:10px;align-items:center;padding:9px 0;border-top:1px solid rgba(255,255,255,.07);font-size:13px}
+.neon li:first-of-type{border-top:0}
+.neon li em{margin-left:auto;font-style:normal;font-family:var(--mono);font-size:11px;color:var(--dim)}
+.neon li i{width:6px;height:6px;border-radius:50%;background:var(--cyan);box-shadow:0 0 8px var(--cyan);flex:none}
+.neon li i.p{background:var(--pink);box-shadow:0 0 8px var(--pink)}
+.neon .gap{height:18px}
+.center{display:flex;flex-direction:column;align-items:center;justify-content:center}
+.orb{width:340px;height:340px;filter:drop-shadow(0 0 14px rgba(25,240,255,.55))}
+.orb svg{display:block;width:100%;height:100%}
+.orb .spin{transform-origin:200px 200px;animation:spin 18s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+.state{margin-top:4px;font-family:var(--mono);font-size:12px;letter-spacing:.26em;color:var(--cyan);text-shadow:0 0 10px rgba(25,240,255,.8)}
+.say{margin-top:18px;text-align:center;width:min(560px,92%)}
+.say .me{font-size:12.5px;color:var(--faint)}
+.say .ai{font-size:21px;line-height:1.6;margin-top:8px}
+.composer{grid-column:1/-1;justify-self:center;width:min(680px,90%);display:flex;align-items:center;gap:12px;border-bottom:1px solid var(--pink);padding:10px 4px;box-shadow:0 10px 20px -12px rgba(255,43,214,.7)}
+.composer span{flex:1;color:var(--faint);font-size:14px}
+.composer i{font-style:normal;font-family:var(--mono);font-size:12px;color:var(--cyan)}
+</style>
+<link rel="stylesheet" href="motion.css">
+<link rel="stylesheet" href="orbs.css">
+<style>
+:root{--m-bg:rgba(12,4,28,.62);--m-bg-2:rgba(12,4,28,.62);--m-bg-solid:#0c0420;--m-line:rgba(25,240,255,.35);
+  --m-text:#efe9ff;--m-dim:#a99fd0;--m-faint:#6d6396;--m-accent:#19f0ff;--m-accent-soft:rgba(25,240,255,.14);--m-radius:4px;
+  --m-view:#070114;--m-shadow:0 0 30px rgba(25,240,255,.18);--demo-top:10px;--demo-bottom:auto}
+</style>
+<script>window.MOCK={core:'.center'};</script>
+<script src="motion.js" defer></script>
+<script src="orbs.js" defer></script>
+</head>
+<body>
+<div class="floor"></div>
+<div class="app">
+  <div class="top">
+    <div class="brand">N0TS // 坚果中控台</div>
+    <span class="sp"></span>
+    <span class="m">在办 4</span><span class="m">待确认 3</span><span class="m">设备 3/3</span><span class="m">14:32:07</span>
+  </div>
+
+  <section class="neon">
+    <h2>在办 · TASKS</h2>
+    <ul>
+      <li><i></i>同步检查 · 电脑 ↔ 手机<em>62%</em></li>
+      <li><i class="p"></i>备份到 NAS<em>待确认</em></li>
+      <li><i></i>整理周报草稿<em>排队</em></li>
+      <li><i></i>抓取竞品更新<em>12%</em></li>
+    </ul>
+    <div class="gap"></div>
+    <h2>自动化 · CRON</h2>
+    <ul>
+      <li><i></i>每天 08:00 晨间简报<em>08:00</em></li>
+      <li><i></i>周五 18:00 全量备份<em>FRI</em></li>
+      <li><i></i>每小时同步记忆<em>1H</em></li>
+    </ul>
+  </section>
+
+  <section class="center">
+    <div class="orb" data-orb="08"><svg viewBox="0 0 400 400" aria-hidden="true">
+      <defs>
+        <radialGradient id="core" cx="40%" cy="35%">
+          <stop offset="0" stop-color="#fff"/><stop offset=".45" stop-color="#19f0ff"/><stop offset="1" stop-color="#ff2bd6"/>
+        </radialGradient>
+      </defs>
+      <circle cx="200" cy="200" r="168" fill="none" stroke="#19f0ff" stroke-width="1.4" opacity=".9"/>
+      <g class="spin">
+        <circle cx="200" cy="200" r="150" fill="none" stroke="#ff2bd6" stroke-width="1.2" stroke-dasharray="3 9"/>
+        <circle cx="200" cy="200" r="132" fill="none" stroke="#19f0ff" stroke-width="1" stroke-dasharray="40 14 6 14" opacity=".8"/>
+      </g>
+      <ellipse cx="200" cy="200" rx="168" ry="58" fill="none" stroke="#ff2bd6" stroke-width="1.4" transform="rotate(-24 200 200)"/>
+      <ellipse cx="200" cy="200" rx="168" ry="58" fill="none" stroke="#19f0ff" stroke-width="1.4" transform="rotate(24 200 200)"/>
+      <ellipse cx="200" cy="200" rx="168" ry="58" fill="none" stroke="#19f0ff" stroke-width="1" opacity=".5" transform="rotate(90 200 200)"/>
+      <circle cx="200" cy="200" r="62" fill="url(#core)"/>
+    </svg></div>
+    <div class="state">● LISTENING · 正在聆听</div>
+    <div class="say">
+      <div class="me">你 · 今天有什么任务？</div>
+      <div class="ai">两件：下午的同步检查，还有等你确认的备份。</div>
+    </div>
+  </section>
+
+  <section class="neon pink">
+    <h2>待确认 · APPROVALS</h2>
+    <ul>
+      <li><i class="p"></i>删除 12 个临时文件<em>批准 / 拒绝</em></li>
+      <li><i class="p"></i>给张三发飞书消息<em>批准 / 拒绝</em></li>
+      <li><i class="p"></i>执行 npm run dist<em>批准 / 拒绝</em></li>
+    </ul>
+    <div class="gap"></div>
+    <h2>运行监控 · LOG</h2>
+    <ul>
+      <li><i></i>wake word detected<em>OK</em></li>
+      <li><i></i>stt final · 0.9s<em>OK</em></li>
+      <li><i></i>llm MiniMax-M3 · 412 tok<em>0.8s</em></li>
+      <li><i></i>tts speak<em>180ms</em></li>
+      <li><i></i>memory +128<em>SYNC</em></li>
+    </ul>
+  </section>
+
+  <div class="composer"><span>说点什么…</span><i>SPACE 说话</i><i>/ 命令</i><i>ENTER 发送</i></div>
+</div>
+</body>
+</html>

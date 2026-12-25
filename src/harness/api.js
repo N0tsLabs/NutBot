@@ -39,6 +39,17 @@ import { DEVICE_ROLES, listRoles, normalizeRole, roleLabel, setRole } from './de
 import { voiceprintCheck, voiceprintVector } from './voice/voiceprint.js';
 const HANDLED = Symbol('handled');
 const execFileAsync = promisify(execFile);
+
+/* 界面主题：只剩两套新版主题（琥珀显像管 / 北欧冷雾）。
+   老版本写进配置里的 id 统一映射过来，接口层不再往外吐老页面。 */
+const THEME_IDS = ['amber', 'frost'];
+const LEGACY_THEME_IDS = { dark: 'amber', ether: 'amber', light: 'frost' };
+function normalizeThemeId(theme) {
+  const value = String(theme || '');
+  if (!value) return '';
+  if (THEME_IDS.includes(value)) return value;
+  return LEGACY_THEME_IDS[value] || '';
+}
 const WEB_DIR = (() => {
   const stable = String(process.env.N0TS_WEB_DIR || '').trim();
   if (stable) {
@@ -222,6 +233,7 @@ export function createApi(core) {
     ['GET', '/api/voice/status', 'admin', voiceStatus],
     ['GET', '/api/voice/devices', 'admin', voiceDevices],
     ['POST', '/api/voice/console', 'admin', voiceConsolePresence],
+    ['POST', '/api/voice/permission', 'admin', voicePermission],
     ['PUT', '/api/voice/config', 'admin', updateVoiceConfig],
     ['POST', '/api/voice/arm', 'admin', armVoice],
     ['POST', '/api/voice/ptt', 'admin', voicePtt],
@@ -705,7 +717,7 @@ function localConfig(core) {
     workspaceDefault,
     workspaceIsDefault: !storedWorkspace,
     ui: {
-      theme: String(core.state.get('ui/theme', '') || ''),
+      theme: normalizeThemeId(String(core.state.get('ui/theme', '') || '')),
       notify: core.state.get('ui/notify', true) !== false,
       goPlan: ['go', 'go-plus', 'go-teams'].includes(core.state.get('ui/goPlan', 'go'))
         ? core.state.get('ui/goPlan', 'go')
@@ -818,8 +830,13 @@ async function updateConfig({ core, body }) {
   if (input.ui && typeof input.ui === 'object') {
     if (input.ui.theme !== undefined) {
       const theme = String(input.ui.theme || '');
-      if (theme && !['light', 'dark'].includes(theme)) throw badRequest('主题只能是 light 或 dark');
-      core.state.set('ui/theme', theme || null);
+      // 只剩两套新版主题（琥珀显像管 / 北欧冷雾）。
+      // 老版本存过的 id 写进来直接归一化，升级后不留老页面。
+      const next = THEME_IDS.includes(theme) ? theme : (LEGACY_THEME_IDS[theme] || '');
+      if (theme && !next) {
+        throw badRequest('主题只能是 amber / frost');
+      }
+      core.state.set('ui/theme', next || null);
     }
     if (input.ui.notify !== undefined) {
       core.state.set('ui/notify', Boolean(input.ui.notify));
@@ -2516,7 +2533,7 @@ function voiceStatus({ core }) {
   return { ok: true, ...core.voice.status() };
 }
 
-/** 中控台窗口把开/关与聚焦状态告诉语音服务。 */
+/** 中控台窗口把开/关与聚焦状态告诉语音服务；带心跳租约，中控台没了麦克风也会自己停下。 */
 function voiceConsolePresence({ core, body }) {
   assertInitialized(core);
   return {
@@ -2524,8 +2541,18 @@ function voiceConsolePresence({ core, body }) {
     ...core.voice.setConsolePresence({
       open: Boolean(body?.open),
       focused: Boolean(body?.focused),
+      // 没带 clientId 的老客户端：归到同一个固定 id 上，同样受心跳租约约束，
+      // 不能变成一个「永不过期的常驻锚点」。
+      clientId: body?.clientId || 'default',
     }),
   };
+}
+
+/** 中控台与外层输入框共用同一份权限选择；语音自动提交的回合也必须带上它。 */
+function voicePermission({ core, body }) {
+  assertInitialized(core);
+  if (typeof core.voice?.setAutoApprove !== 'function') throw badRequest('语音服务不支持权限同步');
+  return { ok: true, ...core.voice.setAutoApprove(body?.autoApprove === true) };
 }
 
 /** 可选的录音设备列表；空 inputDevice 表示跟随 Windows 默认。 */
@@ -2554,9 +2581,10 @@ function updateVoiceConfig({ core, body }) {
     const engineChanged = engineFields.some((key) => before[key] !== after[key]);
     if (engineChanged || !before.enabled) {
       core.voice.restart();
-    } else if (body?.consoleOnly !== undefined) {
-      core.voice.setConsolePresence({ open: core.voice.consoleOpen, focused: core.voice.consoleActive });
-      if (!after.consoleOnly && !core.voice.listening) core.voice.start();
+    } else {
+      // 幂等：不管改的是哪一项，都重新对一次「中控台在不在场」，
+      // 免得只改了会话策略却没人再去把监听拉起来。
+      core.voice.refreshConsolePresence?.();
     }
   }
   return { ok: true, ...core.voice.status() };
@@ -3602,7 +3630,7 @@ function listAudit({ core, url }) {
 /** 本机累计用量：按已保存消息里的 usage 汇总，不包含供应商后台的隐藏成本。 */
 function usageStats({ core }) {
   assertInitialized(core);
-  // 办公室和设置页会频繁刷新；5 秒内复用同一份统计，避免反复扫全量消息。
+  // 主窗口和设置页会频繁刷新；5 秒内复用同一份统计，避免反复扫全量消息。
   if (core._usageCache && Date.now() - core._usageCache.at < 5000) return core._usageCache.value;
   const entries = core.memory?.list?.({ prefix: 'thread/msg/', limit: 100_000 }) || [];
   const sessions = new Map();

@@ -1,0 +1,96 @@
+/* ==========================================================================
+   共享动效层 · AI 浏览器弹窗（小球让位）/ 侧边抽屉 / 演示控制条
+   各版只需在 <head> 里给 --m-* 变量配色，并指定 window.MOCK.core 选择器。
+   状态类名：body.mk-live（弹窗展开）/ body.mk-drawer（抽屉滑出）
+   ========================================================================== */
+:root{--drawer-w:420px;--live-w:330px}
+
+/* ---------- 抽屉滑出：主舞台收窄让位 ---------- */
+.stage,.screen,.app,.grid,.wrap,.frame,.page{
+  width:100%;
+  transition:width .7s cubic-bezier(.2,.8,.2,1),transform .7s cubic-bezier(.2,.8,.2,1);
+}
+body.mk-drawer .stage,body.mk-drawer .screen,body.mk-drawer .app,body.mk-drawer .grid,
+body.mk-drawer .wrap,body.mk-drawer .frame,body.mk-drawer .page{width:calc(100% - var(--drawer-w))}
+
+/* ---------- 弹窗展开：小球缩小让位 ---------- */
+.mk-core{display:flex!important;flex-direction:row!important;align-items:center}
+.main{flex:1 1 auto;min-width:0;display:flex;flex-direction:column;align-items:center;justify-content:center}
+.live{flex:0 0 auto;width:0;opacity:0;overflow:hidden;transition:width .7s cubic-bezier(.2,.8,.2,1),opacity .5s ease}
+body.mk-live .live{width:var(--live-w);opacity:1}
+.live-inner{width:var(--live-w);padding-left:22px;box-sizing:border-box;transform:translateX(48px);transition:transform .7s cubic-bezier(.2,.8,.2,1)}
+body.mk-live .live-inner{transform:none}
+.orb,.sphere,.radar{transition:scale .7s cubic-bezier(.2,.8,.2,1)}
+body.mk-live .orb,body.mk-live .sphere,body.mk-live .radar{scale:.68}
+
+/* ---------- AI 浏览器实时卡片 ---------- */
+.lc{background:var(--m-bg,rgba(255,255,255,.05));border:1px solid var(--m-line,rgba(255,255,255,.1));
+  border-radius:var(--m-radius,20px);padding:16px;color:var(--m-text,#eef2f7);font-family:var(--m-font,inherit);
+  box-shadow:var(--m-shadow,0 24px 60px rgba(0,0,0,.35))}
+.lc-head{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--m-dim,#9ba5b4)}
+.lc-head span{white-space:nowrap}
+.lc-head b{font-family:var(--m-mono,ui-monospace,Consolas,monospace);font-size:10.5px;font-weight:500;letter-spacing:.16em;color:var(--m-accent,#8fd3ff)}
+.lc-head em{margin-left:auto;font-style:normal;flex:0 1 auto;min-width:0;font-family:var(--m-mono,ui-monospace,Consolas,monospace);font-size:11px;
+  color:var(--m-faint,#5f6a7a);max-width:150px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.lc-dot{width:7px;height:7px;border-radius:50%;flex:none;background:var(--m-accent,#8fd3ff);
+  box-shadow:0 0 10px var(--m-accent,#8fd3ff);animation:m-blink 1.4s ease-in-out infinite}
+@keyframes m-blink{50%{opacity:.25}}
+.lc-view{position:relative;margin-top:12px;height:150px;overflow:hidden;padding:12px;
+  border-radius:calc(var(--m-radius,20px) * .55);background:var(--m-view,#0b0f15);border:1px solid var(--m-line,rgba(255,255,255,.1))}
+.lc-shot i{display:block;height:7px;border-radius:4px;margin-bottom:9px;background:var(--m-line,rgba(255,255,255,.16))}
+.lc-shot i:nth-child(1){width:46%}
+.lc-shot i:nth-child(2){width:78%}
+.lc-shot i:nth-child(3){width:60%}
+.lc-btn{position:absolute;left:12px;bottom:14px;width:104px;height:28px;border-radius:8px;background:var(--m-accent,#8fd3ff);opacity:.9}
+.lc-cursor{position:absolute;left:150px;top:70px;width:12px;height:12px;border-radius:50%;
+  border:2px solid var(--m-text,#fff);box-shadow:0 0 0 4px var(--m-accent-soft,rgba(143,211,255,.2));
+  animation:m-move 3.6s ease-in-out infinite}
+@keyframes m-move{
+  0%,10%{transform:translate(0,0)}
+  45%,70%{transform:translate(-84px,52px)}
+  100%{transform:translate(0,0)}
+}
+.lc-steps{list-style:none;margin:12px 0 0;padding:0;font-size:12.5px;color:var(--m-dim,#9ba5b4)}
+.lc-steps li{display:flex;align-items:center;gap:8px;padding:5px 0}
+.lc-steps li::before{content:"";width:8px;height:8px;border-radius:50%;flex:none;border:1px solid var(--m-faint,#5f6a7a)}
+.lc-steps li.done::before{background:var(--m-accent,#8fd3ff);border-color:var(--m-accent,#8fd3ff)}
+.lc-steps li.on{color:var(--m-text,#eef2f7)}
+.lc-steps li.on::before{border-color:var(--m-accent,#8fd3ff);box-shadow:0 0 0 4px var(--m-accent-soft,rgba(143,211,255,.16))}
+
+/* ---------- 侧边抽屉 ---------- */
+.drawer{position:fixed;top:0;right:0;bottom:0;width:var(--drawer-w);z-index:40;
+  transform:translateX(101%);transition:transform .7s cubic-bezier(.2,.8,.2,1);
+  background:var(--m-bg-solid,#0d1016);border-left:1px solid var(--m-line,rgba(255,255,255,.1));
+  color:var(--m-text,#eef2f7);font-family:var(--m-font,inherit);
+  display:flex;flex-direction:column;box-shadow:var(--m-shadow,0 0 80px rgba(0,0,0,.5))}
+body.mk-drawer .drawer{transform:none}
+.dw-head{display:flex;align-items:center;gap:6px;padding:18px 18px 14px;border-bottom:1px solid var(--m-line,rgba(255,255,255,.1))}
+.dw-tabs{display:flex;gap:6px}
+.dw-tabs button,.dw-close{font:inherit;color:var(--m-dim,#9ba5b4);background:none;cursor:pointer;
+  border:1px solid var(--m-line,rgba(255,255,255,.1))}
+.dw-tabs button{font-size:12.5px;padding:7px 14px;border-radius:999px}
+.dw-tabs button.on{color:var(--m-text,#eef2f7);border-color:var(--m-accent,#8fd3ff);background:var(--m-accent-soft,rgba(143,211,255,.14))}
+.dw-close{margin-left:auto;width:30px;height:30px;border-radius:50%;font-size:13px;line-height:1}
+.dw-body{flex:1;overflow:auto;padding:18px}
+.dw-sec+.dw-sec{margin-top:22px}
+.dw-label{font-family:var(--m-mono,ui-monospace,Consolas,monospace);font-size:10.5px;letter-spacing:.18em;
+  color:var(--m-faint,#5f6a7a);margin:0 0 10px}
+.dw-item{padding:12px 14px;margin-bottom:9px;border:1px solid var(--m-line,rgba(255,255,255,.1));
+  border-radius:calc(var(--m-radius,20px) * .7);background:var(--m-bg-2,rgba(255,255,255,.04))}
+.dw-item b{display:block;font-size:13.5px;font-weight:500}
+.dw-item small{font-size:11.5px;color:var(--m-dim,#9ba5b4)}
+.dw-bar{display:block;height:3px;border-radius:3px;margin:9px 0 7px;overflow:hidden;background:var(--m-line,rgba(255,255,255,.12))}
+.dw-bar i{display:block;height:100%;background:var(--m-accent,#8fd3ff)}
+.dw-log{list-style:none;margin:0;padding:0;font-family:var(--m-mono,ui-monospace,Consolas,monospace);font-size:12px;color:var(--m-dim,#9ba5b4)}
+.dw-log li{display:flex;gap:10px;padding:7px 0;border-bottom:1px solid var(--m-line,rgba(255,255,255,.08))}
+.dw-log li i{font-style:normal;flex:none;color:var(--m-faint,#5f6a7a)}
+
+/* ---------- 演示控制条 ---------- */
+.demo-bar{position:fixed;left:50%;transform:translateX(-50%);z-index:60;display:flex;gap:3px;padding:4px;border-radius:999px;
+  background:rgba(18,20,24,.84);border:1px solid rgba(255,255,255,.14);
+  -webkit-backdrop-filter:blur(12px);backdrop-filter:blur(12px);
+  font:12px -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+  top:var(--demo-top,auto);bottom:var(--demo-bottom,14px)}
+.demo-bar button{border:0;background:none;color:#aab1bd;padding:5px 11px;border-radius:999px;cursor:pointer;font:inherit}
+.demo-bar button:hover{color:#fff}
+.demo-bar button.on{background:rgba(255,255,255,.16);color:#fff}

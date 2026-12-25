@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>对话页 · 10 墨金</title>
+<style>
+:root{--bg:#0a0908;--ivory:#ece5d8;--ivory-2:#a89f8f;--ivory-3:#6b6458;--gold:#c9a45c;--rule:rgba(201,164,92,.28);
+  --serif:Georgia,"Times New Roman","Songti SC","STSong","SimSun","Noto Serif CJK SC",serif;
+  --mono:"Cascadia Mono",Consolas,"SF Mono",ui-monospace,monospace}
+*{box-sizing:border-box}html,body{height:100%;margin:0}
+body{background:radial-gradient(60% 50% at 60% 0%,rgba(201,164,92,.06),transparent 70%),var(--bg);color:var(--ivory);font-family:var(--serif);-webkit-font-smoothing:antialiased;overflow:hidden}
+.app{height:100vh;display:grid;grid-template-columns:300px minmax(0,1fr)}
+.side{border-right:1px solid var(--rule);padding:34px 28px;display:flex;flex-direction:column}
+.brand{font-size:12px;letter-spacing:.32em;color:var(--ivory-2)}
+.new{margin:26px 0 18px;padding:11px 0;border:1px solid var(--rule);text-align:center;font-size:13px;letter-spacing:.2em;color:var(--gold)}
+.grp{font-size:11px;letter-spacing:.4em;color:var(--gold);margin:20px 0 6px}
+.sess{padding:10px 0;border-bottom:1px solid rgba(255,255,255,.06);font-size:15px;color:var(--ivory-2)}
+.sess.on{color:var(--ivory)}
+.who{margin-top:auto;font-size:11px;letter-spacing:.18em;color:var(--ivory-3);line-height:2}
+.me b{display:block;color:var(--ivory-2);font-weight:400;font-size:13px;letter-spacing:.1em}
+main{display:flex;flex-direction:column;min-width:0}
+header{display:flex;align-items:baseline;gap:16px;padding:34px 56px 18px;border-bottom:1px solid var(--rule)}
+header b{font-weight:400;font-size:20px;letter-spacing:.04em}
+header span{font-size:11px;letter-spacing:.24em;color:var(--ivory-3)}
+.thread{flex:1;overflow:auto;padding:34px 56px;display:flex;flex-direction:column;gap:24px;align-items:flex-start}
+.msg{max-width:min(720px,80%)}
+.msg.me{align-self:flex-end;font-size:14px;color:var(--ivory-2);letter-spacing:.06em}
+.msg.me::before{content:"你 —— ";color:var(--gold)}
+.msg.ai{font-size:26px;line-height:1.65;letter-spacing:.02em}
+.msg.ai em{display:block;font-style:normal;font-size:11px;letter-spacing:.4em;color:var(--gold);margin-bottom:8px}
+.tool{font-family:var(--mono);font-size:11px;letter-spacing:.1em;color:var(--ivory-3)}
+.tool span{margin-left:12px}
+.card{border:1px solid var(--rule);padding:18px 22px;min-width:400px}
+.card b{display:block;font-weight:400;font-size:16px}
+.card small{font-size:12px;color:var(--ivory-3);letter-spacing:.08em}
+.card div{display:flex;gap:12px;margin-top:14px}
+.btn{flex:1;text-align:center;font-size:12px;letter-spacing:.24em;padding:9px 0;border:1px solid var(--rule);color:var(--ivory-2)}
+.btn.pri{border-color:var(--gold);color:var(--gold)}
+.composer{margin:0 56px 34px;display:flex;align-items:center;gap:16px;border-bottom:1px solid var(--rule);padding:12px 2px}
+.composer span{flex:1;color:var(--ivory-3);font-size:15px}
+.composer i{font-style:normal;font-size:11px;letter-spacing:.24em;color:var(--ivory-3)}
+.composer i.go{color:var(--gold)}
+</style>
+<link rel="stylesheet" href="orbs.css">
+<script src="orbs.js" defer></script>
+</head>
+<body>
+<div class="app">
+  <aside class="side">
+    <div class="brand">N0TS · 坚果</div>
+    <div class="new">新对话</div>
+    <div class="grp">今天</div>
+    <a class="sess on">今天有什么任务</a>
+    <a class="sess">周报整理</a>
+    <a class="sess">竞品更新抓取</a>
+    <div class="grp">昨天</div>
+    <a class="sess">备份策略</a>
+    <a class="sess">飞书机器人配置</a>
+    <div class="who"><b>N0ts</b>主机 · MiniMax-M3<br>额度 78% · 设备 3 / 3</div>
+  </aside>
+  <main>
+    <header><i class="orb-mini" data-orb-mini="10"></i><b>今天有什么任务</b><span>MiniMax-M3 · 主机 · 记忆已同步</span></header>
+    <div class="thread">
+      <div class="msg me">今天有什么任务？</div>
+      <div class="msg ai"><em>坚果</em>两件：下午的同步检查，还有等你确认的备份。</div>
+      <div class="tool">list_tasks<span>4 项 · 0.3s</span></div>
+      <div class="msg me">把备份那件先批了</div>
+      <div class="msg ai"><em>坚果</em>已批准，备份开始。完成后我告诉你。</div>
+      <div class="card"><b>待确认 · 删除 12 个临时文件</b><small>回收站可恢复 · 来自清理任务</small><div><span class="btn pri">批准</span><span class="btn">拒绝</span></div></div>
+    </div>
+    <div class="composer"><span>说点什么…</span><i>说话</i><i>命令</i><i class="go">发送</i></div>
+  </main>
+</div>
+</body>
+</html>

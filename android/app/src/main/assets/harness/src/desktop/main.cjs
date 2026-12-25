@@ -128,6 +128,10 @@ try {
 let mainWindow = null;
 /** @type {BrowserWindow | null} 中控台窗口（独立于主窗口，可全屏覆盖指定显示器） */
 let consoleWindow = null;
+/** 中控台是否处于「用户打开着」的状态；最小化/失焦仍为 true，只有显式隐藏/关闭才置 false。 */
+let consoleShown = false;
+/** 中控台在场心跳定时器：让内核知道这个窗口还活着。 */
+let consolePresenceTimer = null;
 let tray = null;
 /** @type {BrowserWindow | null} 自定义托盘面板 */
 let trayWindow = null;
@@ -277,7 +281,9 @@ function startCore(home) {
   });
 
   return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error('内核启动超时（15 秒）')), 15_000);
+    // 内核启动要连主握手、拉模型目录，慢的时候 20 秒都不够（原来 15 秒经常误报超时）。
+    // 这里给到 90 秒：进程真挂了会立刻退出并报错，只是慢，不是死了。
+    const timer = setTimeout(() => reject(new Error('内核启动超时（90 秒）')), 90_000);
     timer.unref?.();
 
     coreProcess.on('message', (message) => {
@@ -359,6 +365,9 @@ function createWindow() {
     height: 820,
     minWidth: 960,
     minHeight: 640,
+    // 外层主页面也去掉 Windows 原生标题栏，标题栏和最小化/最大化/关闭并入页面顶栏。
+    // 保留系统缩放/投影与贴靠能力（thickFrame 默认开启），拖拽区用 CSS app-region 声明。
+    frame: false,
     backgroundColor: '#0a0a0c',
     title: 'NutBot · 坚果助手',
     icon: iconPath(),
@@ -388,6 +397,11 @@ function createWindow() {
     }, 800);
   });
   mainWindow.webContents.on('did-finish-load', () => { mainLoadRetry = 0; });
+  mainWindow.on('maximize', () => sendMainWindowState());
+  mainWindow.on('unmaximize', () => sendMainWindowState());
+  mainWindow.on('restore', () => sendMainWindowState());
+  mainWindow.on('enter-full-screen', () => sendMainWindowState());
+  mainWindow.on('leave-full-screen', () => sendMainWindowState());
   mainWindow.once('ready-to-show', () => mainWindow.show());
   mainWindow.on('close', (event) => {
     if (quitting) return;
@@ -908,8 +922,13 @@ async function handleTrayAction(action, payload) {
     trayWindow?.hide();
     return true;
   }
-  if (act === 'open-office' || act === 'open-models' || act === 'open-settings') {
-    sendRoute(act === 'open-office' ? 'console' : act.slice(5));
+  if (act === 'open-console') {
+    openConsoleWindow(true);
+    trayWindow?.hide();
+    return true;
+  }
+  if (act === 'open-models' || act === 'open-settings') {
+    sendRoute(act.slice(5));
     trayWindow?.hide();
     return true;
   }
@@ -970,7 +989,6 @@ function buildTrayMenu() {
     { type: 'separator' },
     { label: '打开主窗口', click: () => showWindow() },
     { label: '打开中控台', click: () => openConsoleWindow(true) },
-    { label: '打开办公室', click: () => sendRoute('console') },
     ...(recent.length
       ? [{
         label: '最近任务',
@@ -1117,6 +1135,41 @@ function showWindow() {
   mainWindow.focus();
 }
 
+/* ------------------------- 主窗口一体化标题栏控制 ------------------------- */
+
+function mainWindowStateSnapshot() {
+  const win = mainWindow && !mainWindow.isDestroyed() ? mainWindow : null;
+  return {
+    maximized: Boolean(win?.isMaximized()),
+    fullscreen: Boolean(win?.isFullScreen()),
+    minimized: Boolean(win?.isMinimized()),
+  };
+}
+
+function sendMainWindowState() {
+  try {
+    if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
+      mainWindow.webContents.send('n0ts:window-state', mainWindowStateSnapshot());
+    }
+  } catch {
+    /* 页面正在加载时等它主动查询即可 */
+  }
+}
+
+function controlMainWindow(action) {
+  const win = mainWindow;
+  if (!win || win.isDestroyed()) return mainWindowStateSnapshot();
+  if (action === 'minimize') win.minimize();
+  else if (action === 'maximize') win.maximize();
+  else if (action === 'restore') win.unmaximize();
+  else if (action === 'toggle-maximize') {
+    if (win.isMaximized()) win.unmaximize();
+    else win.maximize();
+  } else if (action === 'close') win.close();
+  sendMainWindowState();
+  return mainWindowStateSnapshot();
+}
+
 /* --------------------------- 中控台（独立窗口） --------------------------- */
 
 const CONSOLE_DEFAULTS = {
@@ -1229,10 +1282,36 @@ function scheduleSaveConsoleBounds(win) {
 
 function notifyConsolePresence(open, focused = false) {
   try {
-    coreProcess?.postMessage({ type: 'console-presence', open: Boolean(open), focused: Boolean(focused) });
+    // 桌面主进程是中控台在场状态的唯一心跳源，走 utilityProcess 直连内核。
+    // 注意定时器绝不能 unref，否则只在打开瞬间报一次在场，租约过期后内核会误释放麦克风。
+    coreProcess?.postMessage({
+      type: 'console-presence',
+      open: Boolean(open),
+      focused: Boolean(focused),
+      clientId: 'desktop',
+    });
   } catch {
-    /* 内核可能还没起来 */
+    /* 内核可能还没起来；下一轮心跳会重试 */
   }
+}
+
+/**
+ * 在场心跳：服务端靠心跳判断中控台是不是还在。
+ * 窗口被关掉、崩溃、进程被杀时没有人会来「报我关了」，
+ * 只能由服务端在心跳超时后自己判定离场、释放麦克风。
+ */
+function startConsolePresenceHeartbeat() {
+  if (consolePresenceTimer) return;
+  consolePresenceTimer = setInterval(() => {
+    const win = consoleWindow;
+    if (!win || win.isDestroyed() || !consoleShown) {
+      notifyConsolePresence(false, false);
+      return;
+    }
+    notifyConsolePresence(true, win.isFocused());
+  }, 3000);
+  // 不能 unref：Electron 主进程停在这个定时器上时也必须持续续租，
+  // 否则只在 show/打开那一刻报一次在场，约 75 秒后内核就误判离场并重启语音。
 }
 
 function createConsoleWindow(focus = true) {
@@ -1263,6 +1342,7 @@ function createConsoleWindow(focus = true) {
     },
   });
   consoleWindow = win;
+  startConsolePresenceHeartbeat();
   win.setAlwaysOnTop(settings.alwaysOnTop === true);
   const localOrigin = `http://127.0.0.1:${coreInfo.port}`;
   win.webContents.setWindowOpenHandler(({ url }) => {
@@ -1291,18 +1371,30 @@ function createConsoleWindow(focus = true) {
       win.showInactive();
     }
   });
-  win.on('focus', () => notifyConsolePresence(true, true));
-  win.on('blur', () => notifyConsolePresence(true, false));
-  win.on('show', () => notifyConsolePresence(true, win.isFocused()));
-  win.on('hide', () => notifyConsolePresence(false, false));
+  win.on('focus', () => { if (consoleShown) notifyConsolePresence(true, true); });
+  win.on('blur', () => { if (consoleShown) notifyConsolePresence(true, false); });
+  win.on('show', () => {
+    consoleShown = true;
+    notifyConsolePresence(true, win.isFocused());
+  });
+  win.on('hide', () => {
+    consoleShown = false;
+    notifyConsolePresence(false, false);
+  });
   win.on('close', (event) => {
     if (quitting) return;
     event.preventDefault();
+    consoleShown = false;
     win.hide();
     notifyConsolePresence(false, false);
   });
   win.on('closed', () => {
     if (consoleWindow === win) consoleWindow = null;
+    consoleShown = false;
+    if (consolePresenceTimer) {
+      clearInterval(consolePresenceTimer);
+      consolePresenceTimer = null;
+    }
     notifyConsolePresence(false, false);
   });
   win.on('enter-full-screen', () => {
@@ -1322,10 +1414,12 @@ function createConsoleWindow(focus = true) {
 
 function openConsoleWindow(focus = true) {
   const settings = getConsoleSettings();
-  const win = consoleWindow && !consoleWindow.isDestroyed()
-    ? consoleWindow
-    : createConsoleWindow(focus);
+  const existing = consoleWindow && !consoleWindow.isDestroyed() ? consoleWindow : null;
+  const win = existing || createConsoleWindow(focus);
   if (!win || win.isDestroyed()) return consoleState();
+  // 新建窗口由 createConsoleWindow 的 ready-to-show 统一完成定位与首次显示；
+  // 这里不能再提前 show，否则会在首帧加载前冒出白窗/重复开机动画。
+  if (!existing) return consoleState();
   const display = consoleDisplayById(settings.displayId);
   win.setAlwaysOnTop(settings.alwaysOnTop === true);
   if (settings.fullscreen && !win.isFullScreen()) {
@@ -1341,10 +1435,9 @@ function openConsoleWindow(focus = true) {
     win.setBounds(consoleTargetBounds(display, false));
   }
   if (win.isMinimized()) win.restore();
-  // 隐藏后再次打开时重新加载页面，拿到最新的中控台前端资源。
-  if (!win.isVisible() && win.webContents.getURL() && !win.webContents.isLoading()) {
-    win.webContents.reload();
-  }
+  // 隐藏后再次打开只复用已经加载好的渲染进程；绝不 reload，否则整个中控台会重播开机动画。
+  // 前端资源和状态留在内存里，后台定时器也会继续更新数据。
+  consoleShown = true;
   win.show();
   if (focus) win.focus();
   notifyConsolePresence(true, win.isFocused());
@@ -1352,6 +1445,7 @@ function openConsoleWindow(focus = true) {
 }
 
 function closeConsoleWindow() {
+  consoleShown = false;
   if (consoleWindow && !consoleWindow.isDestroyed()) consoleWindow.hide();
   notifyConsolePresence(false, false);
   return true;
@@ -1422,6 +1516,22 @@ function focusConsoleBrowser() {
 }
 
 function wireIpc() {
+  // 中控台渲染进程的 HTTP 心跳是续租主力；这里只回答它原生窗口此刻是否仍处于打开态。
+  ipcMain.on('n0ts:console-window-presence', (event) => {
+    const win = consoleWindow && !consoleWindow.isDestroyed() ? consoleWindow : null;
+    event.returnValue = win && event.sender === win.webContents
+      ? { open: consoleShown, focused: win.isFocused() }
+      : null;
+  });
+  // 外层无边框窗口只能由主窗口自己调用这三个系统窗口动作；中控台/托盘页无权操主窗口。
+  ipcMain.handle('n0ts:window-control', (event, action) => {
+    if (!mainWindow || event.sender !== mainWindow.webContents) return null;
+    if (!['minimize', 'maximize', 'restore', 'toggle-maximize', 'close'].includes(String(action))) return null;
+    return controlMainWindow(String(action));
+  });
+  ipcMain.handle('n0ts:window-state', (event) => (
+    mainWindow && event.sender === mainWindow.webContents ? mainWindowStateSnapshot() : null
+  ));
   ipcMain.handle('n0ts:open-external', (_event, url) => {
     if (typeof url === 'string' && /^https?:\/\//.test(url)) return shell.openExternal(url);
     return false;

@@ -1478,7 +1478,7 @@ export function createAssistantTools({ core, sessionId = 'main', workspace = '' 
     spawn_subagent: {
       description:
         '任务会话里用：把互相独立、可并行的子问题交给子 Agent。'
-        + '子 Agent 有独立上下文，只把摘要回给你，不会出现在办公室，也不会直接打扰用户。'
+        + '子 Agent 有独立上下文，只把摘要回给你，不会出现在主窗口，也不会直接打扰用户。'
         + `最多 ${MAX_SUBAGENT_DEPTH} 层；一次可以传 tasks 数组并行开多个。`
         + '开完用 wait_subagents 收结果，用 review_subagent 验收；简单的一步操作不要开。',
       approval: false,

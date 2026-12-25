@@ -407,7 +407,12 @@ export class HarnessState {
     if (patch.autoSpeak !== undefined) next.autoSpeak = Boolean(patch.autoSpeak);
     if (patch.chatEnabled !== undefined) next.chatEnabled = Boolean(patch.chatEnabled);
     if (patch.directChat !== undefined) next.directChat = Boolean(patch.directChat);
-    if (patch.consoleOnly !== undefined) next.consoleOnly = Boolean(patch.consoleOnly);
+    // 「听到什么就发什么」会绕过唤醒词，等于把用户的背景谈话直接发出去。
+    // 这里不接受打开：语音必须先喊激活词才算开始听。
+    next.directChat = false;
+    // consoleOnly 是内部安全底线，不接受外部写入：麦克风只属于中控台，
+    // 一旦被改成 false，就会在没有任何中控台的情况下一直开着。
+    next.consoleOnly = true;
     if (patch.wakeWord !== undefined) next.wakeWord = String(patch.wakeWord).slice(0, 20) || '小坚果';
     if (patch.wakeReply !== undefined) {
       // 这是要立刻说出口的固定短句：压掉换行/多余空白，最长 40 字；显式留空 = 关闭。

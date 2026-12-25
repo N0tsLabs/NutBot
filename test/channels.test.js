@@ -85,10 +85,11 @@ test('渠道：webhook 端到端（签名 → 大脑 → 回复）', { timeout: 
     return { status: response.status, data: await response.json() };
   };
 
-  const ok = await post({ session_id: 's1', sender: { id: 'u1', name: '我' }, message: [{ type: 'Plain', text: '现在几点' }] });
+  // 用普通闲聊验证「webhook 签名 → 大脑模型 → 回复」；纯报时会被本地时钟快路径直接接走。
+  const ok = await post({ session_id: 's1', sender: { id: 'u1', name: '我' }, message: [{ type: 'Plain', text: '帮我看看这个' }] });
   assert.equal(ok.status, 200, JSON.stringify(ok.data));
-  assert.equal(ok.data.text, '收到：现在几点');
-  assert.ok(core.chat.messages(10).messages.some((message) => message.role === 'user' && message.text === '现在几点'));
+  assert.equal(ok.data.text, '收到：帮我看看这个');
+  assert.ok(core.chat.messages(10).messages.some((message) => message.role === 'user' && message.text === '帮我看看这个'));
 
   const badSig = await post({ session_id: 's2', sender: { id: 'u1' }, text: 'x' }, { secret: 'wrong' });
   assert.equal(badSig.status, 401);

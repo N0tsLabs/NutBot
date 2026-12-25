@@ -1,0 +1,30 @@
+/* ==========================================================================
+   共享 3D 小球层 · orbs.css
+   配合 orbs.js：页面里给小球容器加 data-orb="NN"（中控台）或 data-orb-mini="NN"（对话页头像）。
+   脚本成功后给容器加 .orb-live：隐藏原来的 CSS 小球（保留在 DOM 里作兜底），叠上 canvas。
+   ========================================================================== */
+
+/* 容器：允许光晕 / 轨道溢出；perspective 让画布在悬停时能整体做 3D 倾斜 */
+[data-orb]{position:relative;cursor:pointer;perspective:900px}
+[data-orb].orb-live{
+  background:none!important;
+  box-shadow:none!important;
+  filter:none!important;
+  animation:none!important;
+  transform:none!important;
+  overflow:visible!important;
+}
+[data-orb].orb-live::before,
+[data-orb].orb-live::after{display:none!important}
+/* 原来的 CSS 小球内容（文字、SVG、子元素）整体隐藏，尺寸仍占位 */
+[data-orb].orb-live>.orb-legacy{visibility:hidden!important}
+
+/* canvas 舞台：默认覆盖容器的 1.8 倍，给光晕和轨道留空间（orbs.js 会按版本改倍数） */
+.orb-fx{position:absolute;left:50%;top:50%;width:180%;height:180%;
+  transform:translate(-50%,-50%);transition:transform .22s ease-out;pointer-events:none;z-index:2}
+.orb-fx canvas{position:absolute;left:0;top:0;width:100%;height:100%;display:block}
+
+/* 对话页小号小球头像 */
+.orb-mini{display:inline-block;position:relative;flex:none;align-self:center;
+  width:28px;height:28px;border-radius:50%;vertical-align:middle}
+.orb-mini .orb-fx{z-index:1}

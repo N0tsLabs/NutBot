@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { ChatService } from '../src/harness/chat.js';
+import { ChatService, localClockReply } from '../src/harness/chat.js';
 import { SUMMARY_KEY, estimateTokens, estimateMessages, maybeCompact, summaryKeyFor } from '../src/harness/compaction.js';
 import { createLogger } from '../src/core/logger.js';
 
@@ -150,8 +150,56 @@ test('对话：超阈值后压缩，并把摘要带进下一轮请求', async ()
     await chat.send({ text: `第 ${index} 句话，${'这里写点长内容让历史变长。'.repeat(12)}` });
     await new Promise((resolve) => setTimeout(resolve, 60));
   }
+  // 摘要后台生成：等它落盘后，下一轮请求应自动带上摘要，而不是压住当前回复。
+  await chat.waitForCompaction();
+  assert.ok(core.state.get(SUMMARY_KEY)?.text, '应该有后台生成的摘要');
+  await chat.send({ text: '摘要之后的下一句。' });
+  await new Promise((resolve) => setTimeout(resolve, 60));
   const summary = core.state.get(SUMMARY_KEY);
   assert.ok(summary?.text, '应该有摘要');
   const lastRequest = seen.at(-1) || '';
   assert.match(lastRequest, /之前对话的摘要/);
+});
+
+test('报时/问日期本地即时应答：不调用模型、不压缩、不占用工具；其他问题仍走模型', async () => {
+  const at = new Date(2026, 11, 25, 15, 5, 0);
+  assert.equal(localClockReply('现在几点了？', at), '现在是下午3点5分。');
+  assert.equal(localClockReply('请问现在几点', at), '现在是下午3点5分。');
+  assert.equal(localClockReply('今天几号', at), '今天是12月25日，星期五。');
+  assert.equal(localClockReply('现在几点，今天星期几', at), '现在是下午3点5分，今天是12月25日，星期五。');
+  assert.equal(localClockReply('What time is it?', at), '现在是下午3点5分。');
+  assert.equal(localClockReply('现在几点下班', at), '', '带其他诉求的句子不能误判成纯报时');
+
+  const { core } = stubCore();
+  let modelCalls = 0;
+  let compactionCalls = 0;
+  const messages = [];
+  const chat = new ChatService({
+    core,
+    replyDelayMs: 0,
+    chatFn: async (options) => {
+      if (String(options.system || '').includes('压缩一段对话历史')) compactionCalls += 1;
+      else modelCalls += 1;
+      return { text: '模型回复。', toolCalls: [], raw: null };
+    },
+  });
+  core.events.on('chat.event', (event) => {
+    if (event.type === 'message' && event.message?.role === 'assistant') messages.push(event.message);
+  });
+  chat.logger = silent;
+  const started = Date.now();
+  const sent = await chat.send({ text: '现在几点了？' });
+  assert.ok(sent.runId);
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  assert.equal(modelCalls, 0, '报时不应调用大模型');
+  assert.equal(compactionCalls, 0, '报时不应先压缩上下文');
+  assert.equal(messages.length, 1);
+  assert.match(messages[0].text, /^现在是(上午|下午|晚上|凌晨|中午)\d+点(?:\d+分|整)。$/);
+  assert.equal(messages[0].local, true);
+  assert.ok(messages[0].runMs < 100, `本地报时应立即返回，实际 ${messages[0].runMs}ms`);
+  assert.ok(Date.now() - started < 200);
+  await chat.send({ text: '现在几点了？', autoApprove: true });
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  assert.equal(chat.runAutoApprove, false, '本地应答完成后不残留权限标志');
+  assert.equal(modelCalls, 0);
 });

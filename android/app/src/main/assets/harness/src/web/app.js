@@ -1,4 +1,4 @@
-var _a, _b, _c, _d, _e, _f, _g;
+var _a, _b, _c, _d, _e, _f, _g, _h, _i, _j, _k, _l, _m;
 import { buildDesignContext } from "./design-context.js";
 const STATUS_LABEL = {
   queued: "排队中",
@@ -52,7 +52,6 @@ const SCHEDULE_STATUS = {
 const ROUTES = [
   ["assistant", "对话"],
   ["approvals", "审批"],
-  ["console", "办公室"],
   ["automation", "自动化"],
   ["flows", "流程"],
   ["memory", "记忆"],
@@ -62,7 +61,6 @@ const ROUTES = [
 const PAGE_META = {
   assistant: ["对话", "和它说一句话，它自己决定做什么"],
   approvals: ["审批", "需要你决定的动作，手机和电脑共用同一个收件箱"],
-  console: ["办公室", "所有会话的实时状态"],
   connect: ["连接", "设备与渠道：把手机、电脑和 IM 接进来"],
   memory: ["记忆", "它记住的关于你的事，所有设备同步"],
   automation: ["自动化", "定时任务、技能与 MCP 配置"],
@@ -322,11 +320,9 @@ function toolDigest(name, args) {
   const text = JSON.stringify(args);
   return text.length > 90 ? `${text.slice(0, 90)}…` : text;
 }
-const EMBED_CHAT = new URLSearchParams(location.search).get("embed") === "chat";
 const state = {
   token: localStorage.getItem("n0ts.token") || "",
   route: "assistant",
-  mode: localStorage.getItem("n0ts.mode") === "console" ? "console" : "software",
   bootstrap: null,
   server: null,
   devices: [],
@@ -414,49 +410,212 @@ const state = {
     defs: [],
     runs: [],
     loading: false,
+    // 视图正在加载时为 true：这时 refreshFlows 不许再触发整页重绘，
+    // 否则 render ↔ refreshFlows 会互相调用，页面永远停在骨架屏。
+    loadingView: false,
     updatedAt: "",
     openRunId: "",
     timer: null
   }
 };
+window.addEventListener("storage", (event) => {
+  if (event.key !== "n0ts.approvalMode") return;
+  const next = event.newValue === "auto" ? "auto" : "ask";
+  if (state.chat.approvalMode === next) return;
+  state.chat.approvalMode = next;
+  window.dispatchEvent(new CustomEvent("n0ts:approval-mode", { detail: next }));
+});
 const $ = (selector, root = document) => root.querySelector(selector);
 const view = () => $("#view");
 const UI = window.NutUI || {};
 const Brand = window.NutBrand || {};
+if (((_a = window.n0tsDesktop) == null ? void 0 : _a.isDesktop) && typeof window.n0tsDesktop.windowControl === "function") {
+  const applyWindowState = (snapshot) => {
+    document.documentElement.classList.toggle("window-maximized", Boolean(snapshot == null ? void 0 : snapshot.maximized));
+    const maxButton = $("#window-max");
+    if (!maxButton) return;
+    const maximized = Boolean(snapshot == null ? void 0 : snapshot.maximized);
+    const label = maximized ? "还原" : "最大化";
+    maxButton.title = label;
+    maxButton.setAttribute("aria-label", label);
+  };
+  (_b = $("#window-min")) == null ? void 0 : _b.addEventListener("click", () => {
+    void window.n0tsDesktop.windowControl("minimize");
+  });
+  (_c = $("#window-max")) == null ? void 0 : _c.addEventListener("click", async () => {
+    try {
+      applyWindowState(await window.n0tsDesktop.windowControl("toggle-maximize"));
+    } catch (e) {
+    }
+  });
+  (_d = $("#window-close")) == null ? void 0 : _d.addEventListener("click", () => {
+    void window.n0tsDesktop.windowControl("close");
+  });
+  (_f = (_e = window.n0tsDesktop).windowState) == null ? void 0 : _f.call(_e).then(applyWindowState).catch(() => {
+  });
+  (_h = (_g = window.n0tsDesktop).onWindowState) == null ? void 0 : _h.call(_g, (snapshot) => applyWindowState(snapshot));
+}
 const THEME_KEY = "n0ts.theme";
-function applyTheme(theme, persist = true) {
-  var _a2, _b2, _c2;
-  const next = theme === "light" ? "light" : "dark";
-  document.documentElement.dataset.theme = next;
-  (_a2 = document.querySelector('meta[name="theme-color"]')) == null ? void 0 : _a2.setAttribute("content", next === "light" ? "#f3f6fa" : "#050a0f");
-  const icon = $("#theme-icon");
-  const label = $("#theme-label");
-  if (icon) icon.textContent = next === "light" ? "☀" : "☾";
-  if (label) label.textContent = next === "light" ? "浅色" : "深色";
-  if (persist) localStorage.setItem(THEME_KEY, next);
-  try {
-    (_c2 = (_b2 = $(".office-frame")) == null ? void 0 : _b2.contentWindow) == null ? void 0 : _c2.postMessage({ type: "n0ts:theme", theme: next }, location.origin);
-  } catch (e) {
+const THEME_LIST = [
+  { id: "amber", name: "磷光终端", icon: "◉", meta: "#030704", desc: "深色 · 磷光绿终端" },
+  { id: "frost", name: "北欧冷雾", icon: "❄", meta: "#f5f8fc", desc: "浅色 · 冷调蓝白" }
+];
+const LEGACY_THEME = { dark: "amber", ether: "amber", light: "frost" };
+const FAVICON_SETS = {
+  amber: {
+    svg: "/favicon.svg?v=3",
+    png: {
+      "favicon-16": "/favicon-16.png?v=3",
+      "favicon-32": "/favicon-32.png?v=3",
+      "favicon-64": "/favicon.png?v=3"
+    }
+  },
+  frost: {
+    svg: "/favicon-frost.svg?v=3",
+    png: {
+      "favicon-16": "/favicon-frost-16.png?v=3",
+      "favicon-32": "/favicon-frost-32.png?v=3",
+      "favicon-64": "/favicon-frost.png?v=3"
+    }
   }
+};
+function themeById(id) {
+  return THEME_LIST.find((t) => t.id === id) || null;
+}
+function normalizeTheme(id) {
+  if (themeById(id)) return id;
+  return LEGACY_THEME[id] || THEME_LIST[0].id;
+}
+function applyTheme(theme, persist = true) {
+  var _a2;
+  const next = normalizeTheme(theme);
+  document.documentElement.dataset.theme = next;
+  const def = themeById(next);
+  (_a2 = document.querySelector('meta[name="theme-color"]')) == null ? void 0 : _a2.setAttribute("content", (def == null ? void 0 : def.meta) || "#050a0f");
+  const fav = FAVICON_SETS[next];
+  if (fav) {
+    const svgLink = document.getElementById("favicon-svg");
+    if (svgLink) svgLink.setAttribute("href", fav.svg);
+    Object.keys(fav.png).forEach((id) => {
+      const el = document.getElementById(id);
+      if (el) el.setAttribute("href", fav.png[id]);
+    });
+  }
+  if (persist) localStorage.setItem(THEME_KEY, next);
+  document.dispatchEvent(new CustomEvent("n0ts:theme", { detail: { theme: next } }));
 }
 function saveThemeToServer(theme) {
-  if (theme !== "dark" && theme !== "light") return;
+  theme = normalizeTheme(theme);
   api("/api/config", { method: "PUT", body: { ui: { theme } } }).catch(() => {
   });
 }
-function toggleTheme() {
-  const next = document.documentElement.dataset.theme === "light" ? "dark" : "light";
-  applyTheme(next);
-  saveThemeToServer(next);
+function themeCards() {
+  const current = document.documentElement.dataset.theme || "amber";
+  const switchTo = (id) => {
+    var _a2;
+    if (document.documentElement.dataset.theme === id) return;
+    applyTheme(id);
+    saveThemeToServer(id);
+    toast(`主题已切换：${((_a2 = themeById(id)) == null ? void 0 : _a2.name) || id}`);
+    render({ silent: true });
+  };
+  return h(
+    "div",
+    { class: "theme-grid" },
+    ...THEME_LIST.map((t) => h(
+      "div",
+      {
+        class: `theme-card${t.id === current ? " active" : ""}`,
+        "data-theme": t.id
+      },
+      h(
+        "button",
+        {
+          type: "button",
+          class: "theme-card-main",
+          title: `切换到${t.name}`,
+          onclick: () => switchTo(t.id)
+        },
+        h(
+          "span",
+          { class: "theme-card-shot" },
+          h("img", { src: `/theme-preview-${t.id}.png?v=2`, alt: `${t.name} 主题预览`, loading: "lazy" })
+        ),
+        h(
+          "span",
+          { class: "theme-card-foot" },
+          h("span", { class: "theme-card-name" }, t.name),
+          h("span", { class: "theme-card-desc" }, t.desc || "")
+        )
+      ),
+      h(
+        "div",
+        { class: "theme-card-bar" },
+        h("span", { class: "theme-card-state" }, t.id === current ? "当前使用" : "点卡片切换"),
+        h("button", {
+          type: "button",
+          class: "theme-card-preview-btn",
+          title: "看看中控台和对话页长什么样",
+          onclick: () => openThemePreview(t.id)
+        }, "预览")
+      )
+    ))
+  );
 }
-applyTheme(localStorage.getItem(THEME_KEY) || "dark", false);
+function openThemePreview(themeId) {
+  const theme = themeById(themeId);
+  if (!theme) return;
+  const current = document.documentElement.dataset.theme;
+  const shot = (file, label) => h(
+    "figure",
+    { class: "tp-shot" },
+    h("img", { src: `/theme-preview-${file}?v=1`, alt: `${theme.name} ${label}` }),
+    h("figcaption", {}, label)
+  );
+  openModal(h(
+    "div",
+    { class: "theme-preview" },
+    h(
+      "div",
+      { class: "tp-head" },
+      h("h3", {}, `${theme.name}`),
+      h("span", { class: "muted small" }, theme.desc || "")
+    ),
+    h(
+      "div",
+      { class: "tp-grid" },
+      shot(`deck-${theme.id}.png`, "中控台"),
+      shot(`${theme.id}.png`, "对话页")
+    ),
+    h(
+      "div",
+      { class: "tp-foot" },
+      h("span", { class: "muted small" }, current === theme.id ? "这套就是当前主题。" : "还不是当前主题。"),
+      h(
+        "div",
+        { class: "row", style: "gap:8px;flex:none" },
+        h("button", { class: "ghost", onclick: () => closeModal() }, "关闭"),
+        current === theme.id ? null : h("button", {
+          class: "primary",
+          onclick: () => {
+            applyTheme(theme.id);
+            saveThemeToServer(theme.id);
+            toast(`主题已切换：${theme.name}`);
+            closeModal();
+            render({ silent: true });
+          }
+        }, "用这套主题")
+      )
+    )
+  ), { dismissable: true, className: "theme-preview-host" });
+}
+applyTheme(localStorage.getItem(THEME_KEY) || "amber", false);
 window.addEventListener("storage", (event) => {
-  if (event.key === THEME_KEY && (event.newValue === "light" || event.newValue === "dark")) {
+  if (event.key === THEME_KEY && event.newValue) {
     applyTheme(event.newValue, false);
   }
 });
-(_a = $("#theme-toggle")) == null ? void 0 : _a.addEventListener("click", toggleTheme);
-(_b = $("#command-deck-open")) == null ? void 0 : _b.addEventListener("click", () => {
+(_i = $("#command-deck-open")) == null ? void 0 : _i.addEventListener("click", () => {
   var _a2;
   if ((_a2 = window.n0tsDesktop) == null ? void 0 : _a2.openConsole) {
     window.n0tsDesktop.openConsole().catch((err) => toast(`中控台打开失败：${err.message}`, true));
@@ -480,28 +639,8 @@ function toggleSidebar() {
   var _a2;
   applySidebarCollapsed(!((_a2 = $("#app")) == null ? void 0 : _a2.classList.contains("sidebar-collapsed")));
 }
-(_c = $("#sidebar-collapse")) == null ? void 0 : _c.addEventListener("click", toggleSidebar);
+(_j = $("#sidebar-collapse")) == null ? void 0 : _j.addEventListener("click", toggleSidebar);
 applySidebarCollapsed(localStorage.getItem(SIDEBAR_KEY) === "1", false);
-const MODE_KEY = "n0ts.mode";
-function applyMode(mode, persist = true) {
-  var _a2;
-  const next = mode === "console" ? "console" : "software";
-  state.mode = next;
-  document.body.dataset.mode = next;
-  (_a2 = $("#app")) == null ? void 0 : _a2.setAttribute("data-mode", next);
-  if (persist) localStorage.setItem(MODE_KEY, next);
-  closeMobileSidebar();
-  const toggle = $("#console-toggle");
-  if (toggle) {
-    toggle.title = next === "console" ? "返回软件模式" : "进入办公室模式";
-    toggle.setAttribute("aria-pressed", next === "console" ? "true" : "false");
-  }
-}
-function toggleMode() {
-  if (state.route === "console") navigate("assistant");
-  else navigate("console");
-}
-(_d = $("#console-toggle")) == null ? void 0 : _d.addEventListener("click", toggleMode);
 function h(tag, attrs = {}, ...children) {
   const node = document.createElement(tag);
   for (const [key, value] of Object.entries(attrs || {})) {
@@ -648,10 +787,25 @@ function menuSelect({
   const placePopup = () => {
     if (!root.classList.contains("open")) return;
     const rect = button.getBoundingClientRect();
-    const height = Math.min(popup.scrollHeight || 240, 300);
-    const below = window.innerHeight - rect.bottom - 12;
-    const above = rect.top - 12;
-    root.classList.toggle("drop-up", below < Math.min(height, 220) && above > below);
+    popup.style.position = "fixed";
+    popup.style.left = "0px";
+    popup.style.top = "0px";
+    popup.style.right = "auto";
+    popup.style.bottom = "auto";
+    const width = popup.offsetWidth || 280;
+    const height = popup.offsetHeight || Math.min(popup.scrollHeight || 240, 300);
+    const gap = 8;
+    const edge = 12;
+    let left = root.classList.contains("align-right") ? rect.right - width : rect.left;
+    left = Math.max(edge, Math.min(left, window.innerWidth - width - edge));
+    let top = rect.bottom + gap;
+    if (window.innerHeight - top - edge < height) {
+      const above = rect.top - gap - height;
+      if (above >= edge || rect.top > window.innerHeight - rect.bottom) top = Math.max(edge, above);
+    }
+    if (top + height > window.innerHeight - edge) top = Math.max(edge, window.innerHeight - height - edge);
+    popup.style.left = Math.round(left) + "px";
+    popup.style.top = Math.round(top) + "px";
   };
   const open = () => {
     var _a2, _b2;
@@ -662,6 +816,7 @@ function menuSelect({
     const visible = filtered();
     activeIndex = Math.max(0, visible.findIndex((item) => item.value === current));
     render2();
+    placePopup();
     requestAnimationFrame(placePopup);
     if (!onPlace) {
       onPlace = () => placePopup();
@@ -669,7 +824,7 @@ function menuSelect({
       window.addEventListener("scroll", onPlace, true);
     }
     onDoc = (pointer) => {
-      if (!root.contains(pointer.target)) close();
+      if (!root.contains(pointer.target) && !popup.contains(pointer.target)) close();
     };
     document.addEventListener("pointerdown", onDoc, true);
     if (search && shouldAutoFocusInput()) setTimeout(() => {
@@ -825,6 +980,7 @@ function commandPalette(input, commands) {
   };
   const execute = (command) => {
     input.value = "";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
     filtered = [];
     render2();
     command.run();
@@ -991,7 +1147,7 @@ async function apiPublic(path, options = {}) {
   return data;
 }
 async function boot() {
-  var _a2, _b2, _c2, _d2, _e2, _f2, _g2, _h, _i, _j, _k, _l;
+  var _a2, _b2, _c2, _d2, _e2, _f2, _g2, _h2, _i2, _j2, _k2, _l2;
   const hashToken = new URLSearchParams(location.hash.replace(/^#/, "")).get("t");
   if (hashToken) {
     state.token = hashToken;
@@ -1025,14 +1181,9 @@ async function boot() {
     showLogin();
     return;
   }
-  if (EMBED_CHAT) {
-    document.body.classList.add("embed-chat");
-    const theme = new URLSearchParams(location.search).get("theme");
-    if (theme === "dark" || theme === "light") applyTheme(theme, false);
-  }
   showApp();
   (_d2 = (_c2 = window.NutBotNative) == null ? void 0 : _c2.onReady) == null ? void 0 : _d2.call(_c2);
-  if (!EMBED_CHAT) navigate(location.hash.slice(1) || (state.mode === "console" ? "console" : "assistant"), { push: false });
+  navigate(location.hash.slice(1) || "assistant", { push: false });
   await refreshAll();
   startApprovalsPolling();
   void refreshFlows();
@@ -1046,13 +1197,13 @@ async function boot() {
     renderUpdateBox();
     renderUpdateBadge();
   });
-  (_h = (_g2 = window.n0tsDesktop) == null ? void 0 : _g2.onOpenSession) == null ? void 0 : _h.call(_g2, (sid) => {
-    void openSessionFromOffice(sid || "main");
+  (_h2 = (_g2 = window.n0tsDesktop) == null ? void 0 : _g2.onOpenSession) == null ? void 0 : _h2.call(_g2, (sid) => {
+    void openSessionById(sid || "main");
   });
-  (_j = (_i = window.n0tsDesktop) == null ? void 0 : _i.onNavigate) == null ? void 0 : _j.call(_i, (route) => {
-    if (["assistant", "console", "models", "settings"].includes(route)) navigate(route);
+  (_j2 = (_i2 = window.n0tsDesktop) == null ? void 0 : _i2.onNavigate) == null ? void 0 : _j2.call(_i2, (route) => {
+    if (["assistant", "models", "settings"].includes(route)) navigate(route);
   });
-  (_l = (_k = window.n0tsDesktop) == null ? void 0 : _k.onNotifyChanged) == null ? void 0 : _l.call(_k, (enabled) => {
+  (_l2 = (_k2 = window.n0tsDesktop) == null ? void 0 : _k2.onNotifyChanged) == null ? void 0 : _l2.call(_k2, (enabled) => {
     state.notifyEnabled = Boolean(enabled);
     localStorage.setItem("n0ts.notify", state.notifyEnabled ? "1" : "0");
     toast(state.notifyEnabled ? "系统通知已开启" : "系统通知已关闭");
@@ -1069,16 +1220,7 @@ async function boot() {
   }).catch(() => {
   });
   connectEvents();
-  if (EMBED_CHAT) {
-    const sid = new URLSearchParams(location.search).get("sid") || "main";
-    await openSessionFromOffice(sid);
-    try {
-      window.parent.postMessage({ type: "n0ts:embed-ready" }, location.origin);
-    } catch (e) {
-    }
-    return;
-  }
-  navigate(location.hash.slice(1) || (state.mode === "console" ? "console" : "assistant"), { push: false });
+  navigate(location.hash.slice(1) || "assistant", { push: false });
 }
 function storeToken(token) {
   state.token = token;
@@ -1133,11 +1275,14 @@ async function refreshAll() {
       localStorage.setItem("n0ts.notify", state.notifyEnabled ? "1" : "0");
       localStorage.setItem("n0ts.balanceNotify", state.balanceNotify ? "1" : "0");
       const theme = (_c2 = data == null ? void 0 : data.ui) == null ? void 0 : _c2.theme;
-      if (theme === "dark" || theme === "light") {
+      if (theme && themeById(normalizeTheme(theme))) {
         applyTheme(theme);
       } else {
         const local = localStorage.getItem(THEME_KEY);
-        if (local === "dark" || local === "light") saveThemeToServer(local);
+        if (local && themeById(normalizeTheme(local))) {
+          applyTheme(local);
+          saveThemeToServer(local);
+        }
       }
     }).catch(() => {
     })
@@ -1324,16 +1469,8 @@ async function refreshOnlineDevices() {
   renderOnlineDevices();
 }
 function renderNavBadges() {
-  var _a2, _b2;
-  const tasks = ((_a2 = state.chat.sessions) == null ? void 0 : _a2.tasks) || [];
-  const count = tasks.filter((task) => !task.archived && ["waiting", "blocked", "review"].includes(task.status)).length;
-  const badge2 = document.getElementById("nav-badge-office");
-  if (badge2) {
-    badge2.textContent = count ? String(count) : "";
-    badge2.classList.toggle("hidden", !count);
-    badge2.title = count ? `${count} 个会话待处理` : "";
-  }
-  const approvals = (((_b2 = state.approvals) == null ? void 0 : _b2.items) || []).length;
+  var _a2;
+  const approvals = (((_a2 = state.approvals) == null ? void 0 : _a2.items) || []).length;
   const approvalBadge = document.getElementById("nav-badge-approvals");
   if (approvalBadge) {
     approvalBadge.textContent = approvals ? String(approvals) : "";
@@ -1400,35 +1537,14 @@ function startMemoryPolling() {
     }
   }, 1e4);
 }
-function renderOfficeFooter() {
-  var _a2, _b2;
-  const node = $("#app-status");
-  if (!node) return;
-  const tasks = (((_a2 = state.chat.sessions) == null ? void 0 : _a2.tasks) || []).filter((task) => !task.archived);
-  const active = tasks.filter((task) => ["running", "waiting", "review", "blocked"].includes(task.status));
-  const pending = tasks.filter((task) => ["waiting", "blocked"].includes(task.status)).length;
-  const devices = state.devices || [];
-  const online = devices.filter((device) => device.online !== false).length;
-  const syncText = state.server ? state.server.connected ? "服务器已连接" : "本地可用 · 服务器离线" : ((_b2 = state.conn) == null ? void 0 : _b2.online) === false ? "重连中" : "实时同步";
-  const left = h(
-    "span",
-    { class: "app-status-left" },
-    `办公室 · ${syncText} · ${tasks.length} 个会话 · ${active.length} 个活跃 · ${pending} 个待处理`
-  );
-  const right = h(
-    "span",
-    { class: "app-status-right" },
-    h("span", { class: `dot ${online ? "on" : "off"}`, title: online ? "实时同步已连接" : "等待连接" }),
-    h("span", {}, `${online} 台设备在线`)
-  );
-  node.replaceChildren(left, right);
-}
 function renderChrome() {
   var _a2, _b2, _c2, _d2, _e2;
   const harness = (_a2 = state.bootstrap) == null ? void 0 : _a2.harness;
   const assistantName = (harness == null ? void 0 : harness.name) || ((_b2 = harness == null ? void 0 : harness.persona) == null ? void 0 : _b2.name) || "坚果";
   $("#brand-name").textContent = assistantName;
   $("#brand-sub").textContent = ((_d2 = (_c2 = state.bootstrap) == null ? void 0 : _c2.device) == null ? void 0 : _d2.name) || "本机";
+  document.documentElement.style.setProperty("--chat-agent", assistantName);
+  document.documentElement.style.setProperty("--chat-agent-label", JSON.stringify(assistantName));
   document.title = `${assistantName} · NutBot`;
   renderOnlineDevices();
   const [title, subtitle] = PAGE_META[state.route] || PAGE_META.assistant;
@@ -1442,7 +1558,6 @@ function renderChrome() {
   renderNavBadges();
   renderUpdateBadge();
   renderBalanceWidget();
-  if (state.route === "console") renderOfficeFooter();
   if (state.route !== "assistant") (_e2 = document.getElementById("approval-layer")) == null ? void 0 : _e2.classList.add("hidden");
 }
 function connectEvents() {
@@ -1469,7 +1584,6 @@ function connectEvents() {
   });
   source.addEventListener("state.updated", () => {
     if (["memory", "automation", "settings"].includes(state.route)) render({ silent: true });
-    if (state.route === "console") scheduleSessionRefresh();
   });
   source.addEventListener("schedule.updated", () => {
     if (state.route === "automation") render({ silent: true });
@@ -1505,7 +1619,8 @@ function connectEvents() {
     if (payload.type === "voice.speak") {
       queueVoiceSpeech(payload.text || "", {
         local: payload.local === true || payload.ack === true,
-        speechId: payload.speechId || ""
+        speechId: payload.speechId || "",
+        consoleOpen: payload.consoleOpen
       });
       return;
     }
@@ -1627,10 +1742,10 @@ function sendSystemNotification({ title, body, sid = "main", tag = "" }) {
   }
   if (typeof Notification === "undefined" || Notification.permission !== "granted") return false;
   try {
-    const note = new Notification(named, { body, tag: tag || void 0, icon: "/icon.png?v=2" });
+    const note = new Notification(named, { body, tag: tag || void 0, icon: "/icon.png?v=3" });
     note.onclick = () => {
       window.focus();
-      if (sid && sid !== "main") void openSessionFromOffice(sid);
+      if (sid && sid !== "main") void openSessionById(sid);
       note.close();
     };
     return true;
@@ -1704,7 +1819,6 @@ function trackSessionStatuses(tasks) {
 function setConn(online, text) {
   state.conn = { online: Boolean(online), text: String(text || "") };
   renderOnlineDevices();
-  if (state.route === "console") renderOfficeFooter();
 }
 async function refreshLinkState() {
   var _a2, _b2;
@@ -1739,27 +1853,16 @@ function normalizeRoute(route) {
     return "connect";
   }
   if (route === "models") return "models";
-  if (route === "office" || route === "console") return "console";
   return ROUTES.some(([id]) => id === route) ? route : "assistant";
 }
 function navigate(route, options = {}) {
   route = normalizeRoute(route);
   state.route = route;
-  applyMode(route === "console" ? "console" : "software", options.push !== false);
   if (options.push !== false) location.hash = route;
   closeMobileSidebar();
   renderChrome();
   if (route === "models") void refreshBalance(true);
   render();
-}
-function sendOfficeAuth(frame = $(".office-frame")) {
-  const target = frame == null ? void 0 : frame.contentWindow;
-  if (!target) return;
-  target.postMessage({
-    type: "n0ts:auth",
-    token: state.token,
-    theme: document.documentElement.dataset.theme || "dark"
-  }, location.origin);
 }
 function focusAssistantComposer() {
   state.chat.sessionId = "main";
@@ -1776,7 +1879,7 @@ function focusAssistantComposer() {
     return (_a2 = $("#chat-input")) == null ? void 0 : _a2.focus();
   }, 120);
 }
-async function openSessionFromOffice(sid) {
+async function openSessionById(sid) {
   const id = String(sid || "main");
   if (id !== "main") {
     if (!(state.chat.sessions.tasks || []).some((task) => task.id === id)) {
@@ -1856,12 +1959,11 @@ function pageErrorView(err, { retry } = {}) {
   );
 }
 async function render(options = {}) {
-  var _a2, _b2, _c2;
+  var _a2, _b2, _c2, _d2;
   const container = view();
   if (!container) return;
   const route = state.route;
   container.classList.toggle("chat-view", route === "assistant");
-  container.classList.toggle("office-view", route === "console");
   const activeId = ((_a2 = document.activeElement) == null ? void 0 : _a2.id) || "";
   const selection = (_c2 = (_b2 = document.activeElement) == null ? void 0 : _b2.selectionStart) != null ? _c2 : null;
   const scroll = container.scrollTop;
@@ -1881,6 +1983,7 @@ async function render(options = {}) {
     if (node) {
       if (route !== "login") state.pageCache.set(route, { node, at: Date.now() });
       container.replaceChildren(node);
+      (_d2 = window.__orbInit) == null ? void 0 : _d2.call(window);
     }
     if (options.silent) container.scrollTop = scroll;
     if (activeId) {
@@ -2643,7 +2746,6 @@ function chatFootNode(message, tools = []) {
   var _a2, _b2;
   const mine = message.role === "user";
   const parts = [fmtTime(message.at)];
-  if (message.model) parts.push(message.model);
   const tokens = Number(((_a2 = message.usage) == null ? void 0 : _a2.input) || 0) + Number(((_b2 = message.usage) == null ? void 0 : _b2.output) || 0);
   if (tokens) parts.push(`${(tokens / 1e3).toFixed(1)}k tokens`);
   const detail = !mine && tools.length ? runDetailNode(message, tools) : null;
@@ -3172,10 +3274,6 @@ function currentProviderBalanceText() {
 }
 function updateChatMeta() {
   var _a2, _b2, _c2, _d2;
-  if (state.route === "console") {
-    renderOfficeFooter();
-    return;
-  }
   const node = $("#app-status");
   if (!node) return;
   const device = ((_b2 = (_a2 = state.bootstrap) == null ? void 0 : _a2.device) == null ? void 0 : _b2.name) || "本机";
@@ -3274,7 +3372,6 @@ async function refreshSessions() {
   renderRunningTasks();
   renderNavBadges();
   renderLiveFlows();
-  if (state.route === "console") renderOfficeFooter();
   updateThreadHead();
   updateChatMeta();
 }
@@ -3347,7 +3444,7 @@ async function refreshFlows() {
   }
   renderLiveFlows();
   renderNavBadges();
-  if (state.route === "flows") render({ silent: true });
+  if (state.route === "flows" && !state.flows.loadingView) render({ silent: true });
   if (state.route === "assistant" && document.querySelector(".flow-card-body")) {
     refreshFlowCardBodies();
   }
@@ -5588,6 +5685,18 @@ async function uploadChatImage(file) {
   if (!response.ok || !data.ok) throw new Error(((_b2 = data == null ? void 0 : data.error) == null ? void 0 : _b2.message) || "图片上传失败");
   return { sha: data.sha, url: URL.createObjectURL(blob), name: file.name || "image" };
 }
+async function uploadChatText(text, name) {
+  var _a2;
+  const bytes = new TextEncoder().encode(String(text || ""));
+  const response = await fetch("/api/blobs", {
+    method: "POST",
+    headers: { authorization: `Bearer ${state.token}`, "content-type": "text/plain; charset=utf-8" },
+    body: bytes
+  });
+  const data = await response.json();
+  if (!response.ok || !(data == null ? void 0 : data.ok)) throw new Error(((_a2 = data == null ? void 0 : data.error) == null ? void 0 : _a2.message) || "上传失败");
+  return data.sha;
+}
 function renderPendingImages() {
   const box = $("#chat-images");
   if (!box) return;
@@ -5611,7 +5720,28 @@ function renderPendingImages() {
       )
     ),
     ...state.chat.pendingFiles.map(
-      (file, index) => h(
+      (file, index) => file.design ? (
+        /* 设计上下文：一张卡片，写明抓的是哪个元素、在哪个页面 */
+        h(
+          "div",
+          { class: "chat-design-item", title: file.name },
+          h("span", { class: "chat-design-icon" }, "⌖"),
+          h(
+            "span",
+            { class: "chat-design-body" },
+            h("span", { class: "chat-design-title" }, file.title || "设计上下文"),
+            h("span", { class: "chat-design-sub" }, file.page || "")
+          ),
+          h("button", {
+            type: "button",
+            title: "移除",
+            onclick: () => {
+              state.chat.pendingFiles.splice(index, 1);
+              renderPendingImages();
+            }
+          }, "×")
+        )
+      ) : h(
         "div",
         { class: "chat-file-item", title: file.name },
         h("span", { class: "chat-file-icon" }, "📎"),
@@ -5676,7 +5806,8 @@ function queueVoiceSpeech(text, options = {}) {
   var _a2;
   const value = String(text || "").trim();
   if (!value || state.voice.muted) return;
-  if ((_a2 = state.voice.status) == null ? void 0 : _a2.consoleOpen) return;
+  if (options.consoleOpen === true) return;
+  if (options.consoleOpen === void 0 && ((_a2 = state.voice.status) == null ? void 0 : _a2.consoleOpen)) return;
   const queuedId = String(options.speechId || "");
   state.voice.queue.push({ text: value, local: options.local === true, speechId: queuedId });
   if (queuedId) state.voice.lastQueuedSpeechId = queuedId;
@@ -5943,10 +6074,10 @@ window.NutBotOpenApprovals = () => {
 window.NutBotOpenSession = (sid) => {
   if (!state.bootstrap) return;
   navigate("assistant");
-  void openSessionFromOffice(sid || "main");
+  void openSessionById(sid || "main");
 };
 window.NutBotHandleBack = () => {
-  var _a2, _b2;
+  var _a2;
   const root = $("#modal-root");
   if (root && !root.classList.contains("hidden")) {
     closeModal();
@@ -5955,10 +6086,6 @@ window.NutBotHandleBack = () => {
   if ((_a2 = $("#sidebar")) == null ? void 0 : _a2.classList.contains("open")) {
     closeMobileSidebar();
     return true;
-  }
-  if (state.route === "console") {
-    const office = (_b2 = document.querySelector(".office-frame")) == null ? void 0 : _b2.contentWindow;
-    if (office && typeof office.NutBotOfficeBack === "function" && office.NutBotOfficeBack()) return true;
   }
   return false;
 };
@@ -6864,18 +6991,13 @@ function openDetachDialog() {
     )
   ));
 }
+function chatHeadInfo() {
+  const devices = state.devices || [];
+  const online = devices.filter((device) => device.online !== false).length;
+  if (!online) return "";
+  return `· ${online} 台设备在线`;
+}
 const views = {
-  async console() {
-    const theme = document.documentElement.dataset.theme || "dark";
-    const frame = h("iframe", {
-      class: "office-frame",
-      src: `/office.html?embed=1&console=1&theme=${encodeURIComponent(theme)}&v=6`,
-      title: "办公室"
-    });
-    frame.addEventListener("load", () => sendOfficeAuth(frame));
-    setTimeout(() => sendOfficeAuth(frame), 150);
-    return frame;
-  },
   async approvals() {
     var _a2;
     await refreshApprovals();
@@ -6942,12 +7064,30 @@ const views = {
       h("p", { class: "muted small" }, "手机和浏览器打开的是同一个收件箱；点「仅这次」只放行当前动作，点「本会话都允许」只在当前会话里生效。")
     );
   },
+  /**
+   * 对话页顶栏右侧的设备信息：新版对话页（琥珀 / 冷雾）在标题后面跟一句在线情况。
+   */
   async assistant() {
     var _a2, _b2;
     await refreshChat().catch(() => {
     });
-    const input = h("textarea", { id: "chat-input", rows: "1", placeholder: "和坚果说点什么…" });
-    const send = h("button", { id: "chat-send", class: "primary", title: "发送（Enter）", onclick: () => sendChat() }, "↑");
+    const composer = window.NutComposer.create({
+      layout: "stack",
+      prompt: "NUT>",
+      placeholder: "和坚果说点什么…",
+      inputId: "chat-input",
+      sendId: "chat-send",
+      sendClass: "primary send",
+      sendText: "↑",
+      sendTitle: "发送（Enter）",
+      onSend: () => sendChat(),
+      onAttach: (files) => {
+        for (const file of files) addChatFile(file);
+      },
+      // 斜杠面板开着的时候回车归它，别顺手把消息发了。
+      canSend: () => !document.querySelector(".slash-menu:not(.hidden)")
+    });
+    const input = composer.input;
     const stop = h("button", { id: "chat-stop", class: "ghost sm hidden", onclick: () => stopChat() }, "停止");
     const status = h("span", { id: "chat-status", class: "muted small" }, "");
     const fileInput = h("input", { id: "chat-image-input", type: "file", multiple: true, class: "hidden" });
@@ -6971,6 +7111,14 @@ const views = {
         toast(value === "auto" ? "本轮工具调用将自动批准" : "工具调用会先询问你");
       }
     });
+    const syncApprovalFromOtherWindow = (event) => {
+      if (!approvalMenu.el.isConnected) {
+        window.removeEventListener("n0ts:approval-mode", syncApprovalFromOtherWindow);
+        return;
+      }
+      approvalMenu.set(event.detail);
+    };
+    window.addEventListener("n0ts:approval-mode", syncApprovalFromOtherWindow);
     const quick = await api("/api/models/quick").catch(() => null);
     const [goalData, planData] = await Promise.all([
       api("/api/goal").catch(() => ({ goal: null })),
@@ -7062,30 +7210,9 @@ const views = {
       { name: "clear", hint: "清空对话（记忆保留）", run: () => clearChat() },
       { name: "stop", hint: "停止当前回合", run: () => stopChat() }
     ]);
-    input.addEventListener("keydown", (event) => {
-      if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
-        if (!document.querySelector(".slash-menu:not(.hidden)")) {
-          event.preventDefault();
-          sendChat();
-        }
-      }
-    });
-    input.addEventListener("paste", (event) => {
-      var _a3;
-      const files = [...((_a3 = event.clipboardData) == null ? void 0 : _a3.items) || []].filter((item) => item.kind === "file").map((item) => item.getAsFile()).filter(Boolean);
-      if (files.length) {
-        event.preventDefault();
-        for (const file of files) addChatFile(file);
-      }
-    });
-    const autosizeInput = () => {
-      input.style.height = "auto";
-      input.style.height = `${Math.min(input.scrollHeight, 132)}px`;
-    };
-    input.addEventListener("input", autosizeInput);
     setTimeout(() => {
       if (shouldAutoFocusInput()) input.focus();
-      autosizeInput();
+      composer.refresh();
       renderPendingImages();
       renderReplyBar();
       updateGoalBar();
@@ -7096,6 +7223,11 @@ const views = {
       const list = $("#chat-list");
       if (list) list.scrollTop = list.scrollHeight;
     }, 40);
+    composer.addTool(plusMenu.el, "left");
+    composer.addTool(approvalMenu.el, "left");
+    composer.addTool(status, "right");
+    composer.addTool(stop, "right");
+    composer.addTool(modelMenu.el, "right");
     return h(
       "div",
       { class: "chat-wrap" },
@@ -7109,6 +7241,9 @@ const views = {
           "aria-label": "打开菜单",
           onclick: openMobileSidebar
         }, "☰"),
+        /* 磷光终端 / 北欧冷雾两套新版对话页，顶栏带一颗小球 */
+        h("span", { class: "chat-orb chat-orb-amber", "data-orb-mini": "06", "aria-hidden": "true" }),
+        h("span", { class: "chat-orb chat-orb-frost", "data-orb-mini": "07", "aria-hidden": "true" }),
         h(
           "button",
           {
@@ -7121,13 +7256,7 @@ const views = {
         ),
         h("span", { id: "current-session-tag", class: "task-tag hidden" }),
         h("span", { class: "spacer" }),
-        h("button", {
-          class: "tab-add office-shortcut",
-          type: "button",
-          title: "办公室模式",
-          "aria-label": "办公室模式",
-          onclick: () => navigate("console")
-        }, "办公室"),
+        h("span", { class: "chat-head-info" }, chatHeadInfo()),
         h("button", { class: "tab-add", title: "全局搜索", onclick: () => openGlobalSearch() }, "⌕"),
         h("button", { class: "tab-add", title: "开一个任务", onclick: () => openTaskDialog() }, "＋")
       ),
@@ -7163,18 +7292,8 @@ const views = {
         slash.el,
         imagePreview,
         h("div", { id: "chat-reply-bar", class: "chat-reply-bar", hidden: true }),
-        input,
-        h(
-          "div",
-          { class: "composer-row" },
-          plusMenu.el,
-          approvalMenu.el,
-          h("span", { class: "spacer" }),
-          status,
-          stop,
-          modelMenu.el,
-          send
-        ),
+        /* 输入区：共用组件，提示符 / 输入框 / 工具行都是同一套 */
+        composer.root,
         h("div", { id: "goal-bar", class: "goal-bar hidden" }, "")
       )
     );
@@ -7445,7 +7564,7 @@ const views = {
     );
   },
   async devices() {
-    var _a2, _b2, _c2, _d2, _e2, _f2, _g2, _h, _i, _j, _k, _l;
+    var _a2, _b2, _c2, _d2, _e2, _f2, _g2, _h2, _i2, _j2, _k2, _l2;
     await refreshDevices();
     const isServer = ((_a2 = state.bootstrap) == null ? void 0 : _a2.mode) === "server";
     const self = (_b2 = state.bootstrap) == null ? void 0 : _b2.device;
@@ -7685,16 +7804,16 @@ const views = {
             h(
               "div",
               { class: "muted small", style: "margin-top:4px" },
-              ((_i = (_h = state.bootstrap) == null ? void 0 : _h.harness) == null ? void 0 : _i.joinEnabled) ? "已设置。新设备加入时需要输入。" : "未设置。其他设备暂时不能加入；设置密码后可用地址 + 密码接入。"
+              ((_i2 = (_h2 = state.bootstrap) == null ? void 0 : _h2.harness) == null ? void 0 : _i2.joinEnabled) ? "已设置。新设备加入时需要输入。" : "未设置。其他设备暂时不能加入；设置密码后可用地址 + 密码接入。"
             )
           ),
           h("button", {
             class: "sm",
             onclick: openJoinPassword
-          }, ((_k = (_j = state.bootstrap) == null ? void 0 : _j.harness) == null ? void 0 : _k.joinEnabled) ? "修改密码" : "设置密码")
+          }, ((_k2 = (_j2 = state.bootstrap) == null ? void 0 : _j2.harness) == null ? void 0 : _k2.joinEnabled) ? "修改密码" : "设置密码")
         )
       ),
-      ((_l = state.bootstrap) == null ? void 0 : _l.mode) === "client" ? h(
+      ((_l2 = state.bootstrap) == null ? void 0 : _l2.mode) === "client" ? h(
         "div",
         { class: "card", style: "margin-bottom:14px" },
         h(
@@ -8179,11 +8298,16 @@ const views = {
     );
   },
   async flows() {
-    await refreshFlows();
-    return flowView();
+    state.flows.loadingView = true;
+    try {
+      await refreshFlows();
+      return flowView();
+    } finally {
+      state.flows.loadingView = false;
+    }
   },
   async automation() {
-    var _a2, _b2, _c2, _d2, _e2, _f2, _g2, _h;
+    var _a2, _b2, _c2, _d2, _e2, _f2, _g2, _h2;
     const [schedules, mcp, briefData, config] = await Promise.all([
       api("/api/schedules"),
       api("/api/mcp"),
@@ -8211,7 +8335,7 @@ const views = {
       const dailyTime = timeInput((_e2 = briefs.daily) == null ? void 0 : _e2.time);
       const weeklyTime = timeInput((_f2 = briefs.weekly) == null ? void 0 : _f2.time);
       const weeklyDay = menuSelect({
-        value: String((_h = (_g2 = briefs.weekly) == null ? void 0 : _g2.weekday) != null ? _h : 0),
+        value: String((_h2 = (_g2 = briefs.weekly) == null ? void 0 : _g2.weekday) != null ? _h2 : 0),
         options: ["周日", "周一", "周二", "周三", "周四", "周五", "周六"].map((label, index) => ({ value: String(index), label }))
       });
       const saveBriefs = async (button) => {
@@ -8477,7 +8601,7 @@ const views = {
     );
   },
   async settings() {
-    var _a2, _b2, _c2, _d2, _e2, _f2, _g2, _h, _i, _j;
+    var _a2, _b2, _c2, _d2, _e2, _f2, _g2, _h2, _i2, _j2;
     const [harness, config, permissions] = await Promise.all([
       api("/api/harness"),
       api("/api/config"),
@@ -8913,9 +9037,9 @@ const views = {
         capabilityRow("跨设备操作", "需要批准", "warn"),
         capabilityRow("手机操作", "需要批准", "warn"),
         capabilityRow("配置变更", "需要批准", "warn"),
-        capabilityRow("完全权限", ((_g2 = permissions == null ? void 0 : permissions.summary) == null ? void 0 : _g2.fullAccess) ? "已开启" : "关闭", ((_h = permissions == null ? void 0 : permissions.summary) == null ? void 0 : _h.fullAccess) ? "danger" : "ok")
+        capabilityRow("完全权限", ((_g2 = permissions == null ? void 0 : permissions.summary) == null ? void 0 : _g2.fullAccess) ? "已开启" : "关闭", ((_h2 = permissions == null ? void 0 : permissions.summary) == null ? void 0 : _h2.fullAccess) ? "danger" : "ok")
       ),
-      ((_i = permissions == null ? void 0 : permissions.devices) == null ? void 0 : _i.length) ? h(
+      ((_i2 = permissions == null ? void 0 : permissions.devices) == null ? void 0 : _i2.length) ? h(
         "div",
         { style: "display:grid;gap:6px" },
         h("div", { class: "muted small" }, "设备能力"),
@@ -8947,6 +9071,20 @@ const views = {
       "div",
       {},
       settingsTabBar,
+      only("common", h("div", { class: "section-title" }, h("h2", {}, "外观"))),
+      only("common", h(
+        "div",
+        { class: "card", style: "display:grid;gap:12px" },
+        h(
+          "div",
+          {},
+          h("div", { style: "font-weight:650" }, "主题"),
+          h("div", { class: "muted small", style: "margin-top:4px" }, "点一下卡片就换，主窗口和中控台一起变。")
+        ),
+        themeCards()
+      )),
+      only("common", h("div", { class: "section-title" }, h("h2", {}, "内置浏览器"))),
+      only("common", builtinBrowserCard()),
       only("common", desktop ? h("div", { class: "section-title" }, h("h2", {}, "启动")) : null),
       only("common", desktop ? h(
         "div",
@@ -9597,7 +9735,7 @@ const views = {
           "div",
           { class: "card about-card" },
           h("div", { class: "about-row" }, h("span", {}, "产品"), h("strong", {}, "NutBot（坚果助手）")),
-          h("div", { class: "about-row" }, h("span", {}, "版本"), h("strong", {}, ((_j = state.bootstrap) == null ? void 0 : _j.version) || "0.0.1")),
+          h("div", { class: "about-row" }, h("span", {}, "版本"), h("strong", {}, ((_j2 = state.bootstrap) == null ? void 0 : _j2.version) || "0.0.1")),
           h("div", { class: "about-row" }, h("span", {}, "你的助理"), h("strong", {}, harness.harness.profile.name || "坚果")),
           h("div", { class: "about-note" }, "开源项目，源码与问题反馈都在 GitHub。"),
           h(
@@ -10569,7 +10707,7 @@ function modelValueToBinding(value, label = "") {
   return { provider, model, label: label || (option == null ? void 0 : option.name) || model };
 }
 async function openEmployeeDialog(id, initialTab = "basic") {
-  var _a2, _b2, _c2, _d2, _e2, _f2, _g2, _h;
+  var _a2, _b2, _c2, _d2, _e2, _f2, _g2, _h2;
   const employee = (((_a2 = state.team) == null ? void 0 : _a2.employees) || []).find((item) => item.id === id);
   if (!employee) return;
   const tools = Array.isArray(employee.tools) ? [...employee.tools] : null;
@@ -10612,7 +10750,7 @@ async function openEmployeeDialog(id, initialTab = "basic") {
   const maxRounds = h("input", { type: "number", min: "1", max: "60", value: String(employee.maxRounds || 20) });
   const enabled = h("input", { type: "checkbox", class: "switch", checked: employee.enabled !== false });
   if (employee.builtin) enabled.disabled = true;
-  const toolCatalog = ((_h = (_g2 = state.team) == null ? void 0 : _g2.tools) == null ? void 0 : _h.length) ? state.team.tools : [
+  const toolCatalog = ((_h2 = (_g2 = state.team) == null ? void 0 : _g2.tools) == null ? void 0 : _h2.length) ? state.team.tools : [
     { name: "read_file", label: "读文件" },
     { name: "write_file", label: "写文件" },
     { name: "edit_file", label: "精确编辑" },
@@ -11811,7 +11949,7 @@ $("#login-form").addEventListener("submit", async (event) => {
     if (!response.ok) throw new Error(((_a2 = data == null ? void 0 : data.error) == null ? void 0 : _a2.message) || "密码不正确");
     storeToken(token);
     showApp();
-    const targetRoute = location.hash.slice(1) || (state.mode === "console" ? "console" : "assistant");
+    const targetRoute = location.hash.slice(1) || "assistant";
     navigate(targetRoute, { push: false });
     await refreshAll();
     connectEvents();
@@ -11930,7 +12068,7 @@ function modeStep() {
     h(
       "div",
       { class: "row", style: "gap:12px;margin-bottom:4px;align-items:center" },
-      h("img", { class: "wizard-logo", src: "/icon.png?v=2", alt: "", width: "44", height: "44" }),
+      h("img", { class: "wizard-logo", src: "/icon.png?v=3", alt: "", width: "44", height: "44" }),
       h(
         "div",
         {},
@@ -12445,11 +12583,11 @@ window.addEventListener("hashchange", () => {
   route = normalizeRoute(route);
   if (route !== state.route) navigate(route, { push: false });
 });
-(_e = document.getElementById("device-summary")) == null ? void 0 : _e.addEventListener("click", () => {
+(_k = document.getElementById("device-summary")) == null ? void 0 : _k.addEventListener("click", () => {
   location.hash = "#connect";
 });
-(_f = document.getElementById("mobile-menu")) == null ? void 0 : _f.addEventListener("click", openMobileSidebar);
-(_g = document.getElementById("sidebar-backdrop")) == null ? void 0 : _g.addEventListener("click", closeMobileSidebar);
+(_l = document.getElementById("mobile-menu")) == null ? void 0 : _l.addEventListener("click", openMobileSidebar);
+(_m = document.getElementById("sidebar-backdrop")) == null ? void 0 : _m.addEventListener("click", closeMobileSidebar);
 $("#nav").addEventListener("click", (event) => {
   const button = event.target.closest("button[data-route]");
   if (button) navigate(button.dataset.route);
@@ -12457,22 +12595,6 @@ $("#nav").addEventListener("click", (event) => {
 window.addEventListener("message", (event) => {
   if (event.origin !== location.origin) return;
   const data = event.data || {};
-  if (data.type === "n0ts:embed-session" && data.sid && EMBED_CHAT) {
-    void openSessionFromOffice(String(data.sid));
-    return;
-  }
-  if (data.type === "n0ts:embed-theme" && data.theme && EMBED_CHAT) {
-    applyTheme(data.theme, false);
-    return;
-  }
-  if (data.type === "n0ts:office-ready") {
-    sendOfficeAuth();
-    return;
-  }
-  if (data.type === "n0ts:open-session") {
-    void openSessionFromOffice(data.sid);
-    return;
-  }
   if (data.type === "n0ts:open-approvals") {
     navigate("approvals");
     return;
@@ -12488,23 +12610,8 @@ window.addEventListener("message", (event) => {
     focusAssistantComposer();
     return;
   }
-  if (data.type === "n0ts:theme-change" && data.theme) {
-    applyTheme(data.theme);
-    saveThemeToServer(data.theme);
-    return;
-  }
-  if (data.type === "n0ts:exit-console") {
-    navigate("assistant");
-    return;
-  }
-  if (data.type === "n0ts:enter-console") {
-    navigate("console");
-    return;
-  }
   if (data.type === "n0ts:refresh") {
-    void refreshSessions().then(() => {
-      if (state.route === "console") renderOfficeFooter();
-    });
+    void refreshSessions();
     void refreshOnlineDevices();
     return;
   }
@@ -12512,6 +12619,7 @@ window.addEventListener("message", (event) => {
     toast(String(data.message || ""), Boolean(data.error));
   }
 });
+let builtinBrowserController = null;
 function setupBuiltinBrowser() {
   var _a2, _b2, _c2, _d2, _e2, _f2;
   const panel = $("#builtin-browser");
@@ -12519,8 +12627,6 @@ function setupBuiltinBrowser() {
   const body = $("#bb-body");
   const address = $("#bb-address");
   const bridge = (_a2 = window.n0tsDesktop) == null ? void 0 : _a2.builtinBrowser;
-  const toggle = $("#builtin-browser-toggle");
-  if (!bridge) toggle == null ? void 0 : toggle.classList.add("hidden");
   const pickButton = $("#bb-pick");
   let picking = false;
   const setPicking = (value) => {
@@ -12531,19 +12637,29 @@ function setupBuiltinBrowser() {
     pickButton.title = picking ? "取消选择元素" : "选择页面元素（设计模式）";
   };
   const attachDesignContext = async (payload = {}) => {
+    var _a3, _b3, _c3;
     const element = payload.element;
     if (!element) return;
     const block = buildDesignContext(element);
     if (!block) return toast("没有抓到元素信息", true);
     navigate("assistant");
     await new Promise((resolve) => setTimeout(resolve, 80));
-    const input = $("#chat-input");
-    if (!input) return toast("已抓到元素，但当前没有对话输入框", true);
-    input.value = input.value.trim() ? `${input.value.trim()}
-
-${block}` : block;
-    input.dispatchEvent(new Event("input", { bubbles: true }));
-    input.focus();
+    try {
+      const name = `设计上下文-${element.tag || "element"}.txt`;
+      const sha = await uploadChatText(block, name);
+      state.chat.pendingFiles.push({
+        sha,
+        name,
+        design: true,
+        title: element.selector || element.tag || "元素",
+        page: ((_a3 = element.page) == null ? void 0 : _a3.title) || ((_b3 = element.page) == null ? void 0 : _b3.url) || ""
+      });
+      renderPendingImages();
+    } catch (err) {
+      toast(`设计上下文附加失败：${err.message}`, true);
+      return;
+    }
+    (_c3 = $("#chat-input")) == null ? void 0 : _c3.focus();
     const dataUrl = String(payload.dataUrl || "");
     const comma = dataUrl.indexOf(",");
     if (comma > 0) {
@@ -12609,7 +12725,7 @@ ${block}` : block;
     const url = normalizeUrl(address.value);
     if (url) bridge == null ? void 0 : bridge.action("navigate", { url });
   });
-  pickButton == null ? void 0 : pickButton.addEventListener("click", async () => {
+  const startPick = async () => {
     if (!bridge) {
       toast("内置浏览器只在桌面版可用", true);
       return;
@@ -12633,20 +12749,60 @@ ${block}` : block;
     } finally {
       setPicking(false);
     }
-  });
-  toggle == null ? void 0 : toggle.addEventListener("click", async () => {
+  };
+  pickButton == null ? void 0 : pickButton.addEventListener("click", startPick);
+  const open = async () => {
     if (!bridge) {
       toast("内置浏览器只在桌面版可用", true);
       return;
     }
     if (!panel.classList.contains("hidden")) {
-      hide();
+      show();
       return;
     }
     await bridge.action("navigate", { url: "https://example.com" }).catch((err) => toast(err.message, true));
-  });
+  };
+  const pickFromSettings = async () => {
+    if (!bridge) {
+      toast("内置浏览器只在桌面版可用", true);
+      return;
+    }
+    if (panel.classList.contains("hidden")) {
+      await bridge.action("navigate", { url: "https://example.com" }).catch((err) => toast(err.message, true));
+      await new Promise((resolve) => setTimeout(resolve, 600));
+    }
+    await startPick();
+  };
+  builtinBrowserController = { available: Boolean(bridge), open, pick: pickFromSettings, hide };
   window.addEventListener("resize", sendBounds);
   document.addEventListener("scroll", sendBounds, true);
+}
+function builtinBrowserCard() {
+  const available = Boolean(builtinBrowserController == null ? void 0 : builtinBrowserController.available);
+  return h(
+    "div",
+    { class: "card", style: "display:grid;gap:10px" },
+    h("div", { class: "muted small" }, available ? "在应用里开一个浏览器小窗：浏览网页，或者用「⌖ 选择元素」抓页面上的元素做成设计上下文。" : "内置浏览器只在桌面版可用（手机 App 和普通浏览器里没有这个窗口）。"),
+    h(
+      "div",
+      { class: "row", style: "gap:8px;flex-wrap:wrap" },
+      h("button", {
+        class: "primary sm",
+        disabled: !available,
+        onclick: () => {
+          void (builtinBrowserController == null ? void 0 : builtinBrowserController.open());
+        }
+      }, "打开内置浏览器"),
+      h("button", {
+        class: "ghost sm",
+        disabled: !available,
+        title: "选择页面上的一个元素",
+        onclick: () => {
+          void (builtinBrowserController == null ? void 0 : builtinBrowserController.pick());
+        }
+      }, "⌖ 选择页面元素")
+    )
+  );
 }
 setupBuiltinBrowser();
 boot();

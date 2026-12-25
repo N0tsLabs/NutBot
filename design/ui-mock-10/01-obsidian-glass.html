@@ -1,0 +1,159 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>01 黑曜玻璃 · Obsidian Glass</title>
+<style>
+:root{
+  --bg:#05070a;
+  --glass:rgba(255,255,255,.045);
+  --glass-2:rgba(255,255,255,.07);
+  --line:rgba(255,255,255,.09);
+  --text:#eef2f7;--dim:#9ba5b4;--faint:#5f6a7a;
+  --ice:#8fd3ff;--ok:#5ee6a8;--warn:#ffc46b;
+  --sans:-apple-system,BlinkMacSystemFont,"SF Pro Display","Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+  --mono:ui-monospace,"SF Mono",Menlo,Consolas,monospace;
+}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0}
+body{
+  background:
+    radial-gradient(58% 52% at 50% 44%,rgba(143,211,255,.10),transparent 70%),
+    radial-gradient(40% 42% at 6% 100%,rgba(120,140,255,.08),transparent 70%),
+    radial-gradient(38% 40% at 100% 0%,rgba(120,255,220,.05),transparent 70%),
+    var(--bg);
+  color:var(--text);font-family:var(--sans);-webkit-font-smoothing:antialiased;overflow:hidden;
+}
+.stage{height:100vh;display:grid;grid-template-rows:66px 1fr 44px;padding:0 24px}
+.mono{font-family:var(--mono)}
+
+.topbar{display:flex;align-items:center;gap:18px}
+.brand{display:flex;align-items:center;gap:10px;font-size:14px;font-weight:600;letter-spacing:.02em}
+.brand i{width:26px;height:26px;border-radius:8px;display:grid;place-items:center;font-style:normal;font-size:12px;
+  background:linear-gradient(145deg,rgba(255,255,255,.16),rgba(255,255,255,.03));border:1px solid var(--line)}
+.brand span{color:var(--faint);font-weight:400}
+.top-mid{margin-left:auto;display:flex;align-items:center;gap:8px;font-size:12px;color:var(--dim)}
+.pill{border:1px solid var(--line);background:var(--glass);border-radius:999px;padding:6px 12px}
+.top-right{display:flex;align-items:center;gap:14px;margin-left:24px}
+.clock{font-family:var(--mono);font-size:13px;letter-spacing:.06em;color:var(--dim)}
+.clock b{color:var(--text);font-weight:500}
+
+.deck{display:grid;grid-template-columns:320px minmax(0,1fr) 340px;gap:22px;min-height:0;padding-bottom:20px}
+.panel{background:var(--glass);border:1px solid var(--line);border-radius:26px;backdrop-filter:blur(30px);
+  -webkit-backdrop-filter:blur(30px);padding:20px 20px 18px;display:flex;flex-direction:column;min-height:0}
+.panel-head{display:flex;align-items:baseline;gap:10px;margin-bottom:14px}
+.panel-head h2{font-size:13px;font-weight:600;margin:0;letter-spacing:.04em}
+.panel-head span{font-family:var(--mono);font-size:11px;color:var(--faint);letter-spacing:.12em}
+.panel-head em{margin-left:auto;font-style:normal;font-family:var(--mono);font-size:11px;color:var(--dim)}
+
+.item{padding:13px 14px;border-radius:16px;background:var(--glass-2);border:1px solid rgba(255,255,255,.05);margin-bottom:10px}
+.item b{display:block;font-size:13.5px;font-weight:500;margin-bottom:6px}
+.item small{display:flex;gap:8px;align-items:center;font-size:11.5px;color:var(--dim)}
+.dot{width:6px;height:6px;border-radius:50%;background:var(--ice);box-shadow:0 0 8px var(--ice);flex:none}
+.dot.ok{background:var(--ok);box-shadow:0 0 8px var(--ok)}
+.dot.warn{background:var(--warn);box-shadow:0 0 8px var(--warn)}
+.bar{height:3px;border-radius:3px;background:rgba(255,255,255,.08);margin-top:10px;overflow:hidden}
+.bar i{display:block;height:100%;width:62%;background:linear-gradient(90deg,var(--ice),#c9e9ff);border-radius:3px}
+.note{margin-top:auto;font-size:11.5px;color:var(--faint);line-height:1.7;border-top:1px solid var(--line);padding-top:12px}
+.note b{color:var(--dim);font-weight:500}
+
+.core{display:flex;flex-direction:column;align-items:center;justify-content:center;min-height:0}
+.orb-wrap{position:relative;margin:6px 0 28px}
+.orb{width:236px;height:236px;border-radius:50%;position:relative;
+  background:radial-gradient(circle at 34% 28%,#fff 0,#dbe7f6 12%,#8da2bd 40%,#283241 70%,#0a0e14 100%);
+  box-shadow:0 0 110px rgba(143,211,255,.30),inset 0 -24px 60px rgba(0,0,0,.6),inset 0 14px 34px rgba(255,255,255,.28);
+  animation:breathe 5s ease-in-out infinite}
+.orb::before{content:"";position:absolute;inset:-30px;border-radius:50%;border:1px solid rgba(255,255,255,.13)}
+.orb::after{content:"";position:absolute;inset:-60px;border-radius:50%;border:1px dashed rgba(255,255,255,.08)}
+@keyframes breathe{50%{box-shadow:0 0 150px rgba(143,211,255,.42),inset 0 -24px 60px rgba(0,0,0,.6),inset 0 14px 34px rgba(255,255,255,.28)}}
+.state{display:flex;align-items:center;gap:10px;font-size:12.5px;color:var(--dim);border:1px solid var(--line);
+  background:var(--glass);border-radius:999px;padding:7px 16px}
+.state b{color:var(--text);font-weight:500}
+.say{margin-top:26px;width:min(620px,86%);text-align:center}
+.say .me{font-size:13px;color:var(--faint);margin-bottom:12px}
+.say .ai{font-size:22px;line-height:1.65;letter-spacing:.01em}
+.composer{margin-top:28px;width:min(620px,86%);display:flex;align-items:center;gap:12px;padding:10px 12px 10px 18px;
+  border-radius:999px;background:var(--glass);border:1px solid var(--line);backdrop-filter:blur(30px)}
+.composer span{color:var(--faint);font-size:13.5px;flex:1}
+.composer i{width:34px;height:34px;border-radius:50%;display:grid;place-items:center;font-style:normal;
+  background:rgba(255,255,255,.08);border:1px solid var(--line);font-size:13px}
+.composer i.send{background:linear-gradient(145deg,#f4f8fc,#b9cbe0);color:#0b1017;border-color:transparent}
+.hint{margin-top:14px;font-size:11px;color:var(--faint);display:flex;gap:16px}
+.hint kbd{font-family:var(--mono);border:1px solid var(--line);border-radius:5px;padding:1px 5px;margin-right:5px;color:var(--dim)}
+
+.approve{padding:14px;border-radius:16px;background:var(--glass-2);border:1px solid rgba(255,255,255,.05);margin-bottom:10px}
+.approve b{display:block;font-size:13.5px;font-weight:500;margin-bottom:4px}
+.approve small{font-size:11.5px;color:var(--faint)}
+.acts{display:flex;gap:8px;margin-top:12px}
+.btn{flex:1;text-align:center;font-size:12px;padding:7px 0;border-radius:10px;border:1px solid var(--line);color:var(--dim)}
+.btn.pri{background:rgba(143,211,255,.16);border-color:rgba(143,211,255,.35);color:#d6efff}
+.auto{display:flex;align-items:center;gap:10px;font-size:12.5px;color:var(--dim);padding:9px 0;border-top:1px solid rgba(255,255,255,.06)}
+.auto:first-of-type{border-top:0}
+.auto em{margin-left:auto;font-style:normal;font-family:var(--mono);font-size:11px;color:var(--faint)}
+
+.status{display:flex;align-items:center;gap:10px;font-size:11.5px;color:var(--faint);border-top:1px solid var(--line)}
+.status b{color:var(--dim);font-weight:500}
+.status .sp{flex:1}
+.status .live{color:#bff3dc}
+</style>
+<link rel="stylesheet" href="motion.css">
+<link rel="stylesheet" href="orbs.css">
+<style>
+:root{--m-bg:rgba(255,255,255,.05);--m-bg-2:rgba(255,255,255,.06);--m-bg-solid:#0b0e13;--m-line:rgba(255,255,255,.1);
+  --m-text:#eef2f7;--m-dim:#9ba5b4;--m-faint:#5f6a7a;--m-accent:#8fd3ff;--m-accent-soft:rgba(143,211,255,.14);--m-radius:20px;--m-view:#0a0e14}
+</style>
+<script>window.MOCK={core:'.core'};</script>
+<script src="motion.js" defer></script>
+<script src="orbs.js" defer></script>
+</head>
+<body>
+<div class="stage">
+  <header class="topbar">
+    <div class="brand"><i>N</i>坚果 <span>/ 中控台</span></div>
+    <div class="top-mid">
+      <span class="pill mono">在办 4</span><span class="pill mono">待确认 3</span><span class="pill mono">设备 3/3</span>
+    </div>
+    <div class="top-right"><div class="clock"><b>14:32:07</b> · 12月22日 周二</div></div>
+  </header>
+
+  <main class="deck">
+    <section class="panel">
+      <div class="panel-head"><h2>在办</h2><span>IN PROGRESS</span><em>4 项</em></div>
+      <div class="item"><b>同步检查 · 电脑 ↔ 手机</b><small><i class="dot"></i>运行中 · 14:30 开始</small><div class="bar"><i></i></div></div>
+      <div class="item"><b>备份到 NAS</b><small><i class="dot warn"></i>等待你确认</small></div>
+      <div class="item"><b>整理周报草稿</b><small><i class="dot ok"></i>排队中 · 预计 2 分钟</small></div>
+      <div class="item"><b>抓取竞品更新</b><small><i class="dot"></i>12% · 3 个来源</small><div class="bar"><i style="width:12%"></i></div></div>
+      <div class="note">刚刚 · <b>记忆已同步 128 条</b><br>2 分钟前 · <b>手机已配对</b></div>
+    </section>
+
+    <section class="core">
+      <div class="orb-wrap"><div class="orb" data-orb="01"></div></div>
+      <div class="state"><i class="dot"></i><b>正在聆听</b><span>/ 说「小坚果」或点小球说话</span></div>
+      <div class="say">
+        <div class="me">你 · 今天有什么任务？</div>
+        <div class="ai">两件：下午的同步检查，还有等你确认的备份。</div>
+      </div>
+      <div class="composer"><span>说点什么…</span><i>＋</i><i class="send">↑</i></div>
+      <div class="hint"><span><kbd>空格</kbd>说话</span><span><kbd>/</kbd>命令</span><span><kbd>⏎</kbd>发送</span></div>
+    </section>
+
+    <section class="panel">
+      <div class="panel-head"><h2>待你确认</h2><span>APPROVALS</span><em>3</em></div>
+      <div class="approve"><b>删除 12 个临时文件</b><small>回收站可恢复 · 来自清理任务</small><div class="acts"><div class="btn pri">批准</div><div class="btn">拒绝</div></div></div>
+      <div class="approve"><b>给张三发飞书消息</b><small>「周报已发，请查收」</small><div class="acts"><div class="btn pri">批准</div><div class="btn">拒绝</div></div></div>
+      <div class="approve"><b>执行 npm run dist</b><small>打包 Windows 便携版 · 约 6 分钟</small><div class="acts"><div class="btn pri">批准</div><div class="btn">拒绝</div></div></div>
+      <div class="panel-head" style="margin-top:8px"><h2>自动化</h2><span>AUTOMATIONS</span><em>3</em></div>
+      <div class="auto">每天 08:00 晨间简报<em>08:00</em></div>
+      <div class="auto">周五 18:00 全量备份<em>周五</em></div>
+      <div class="auto">每小时同步记忆<em>每小时</em></div>
+    </section>
+  </main>
+
+  <footer class="status">
+    <span><b>3/3</b> 设备在线</span><span>·</span><span>模型 <b>MiniMax-M3</b></span><span>·</span><span>额度 <b>78%</b></span><span>·</span><span>UPTIME <b>03:12:44</b></span>
+    <span class="sp"></span><span class="live">● 语音链路就绪</span><span>·</span><span>延迟 <b>180ms</b></span>
+  </footer>
+</div>
+</body>
+</html>

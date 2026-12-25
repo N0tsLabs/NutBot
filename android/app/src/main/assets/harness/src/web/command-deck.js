@@ -17,7 +17,10 @@
     try { localStorage.setItem('n0ts.token', urlToken); } catch { /* ignore */ }
     try { history.replaceState(null, '', location.pathname + location.hash); } catch { /* ignore */ }
   }
+  /* 这个中控台窗口的身份：服务端按它登记「在场」，心跳一断就判定窗口没了、释放麦克风。 */
+  var CONSOLE_CLIENT_ID = 'deck-' + Math.random().toString(36).slice(2, 10);
   var desktop = window.n0tsDesktop || null;
+  var APPROVAL_KEY = 'n0ts.approvalMode';
 
   async function api(path, options) {
     options = options || {};
@@ -91,9 +94,15 @@
     displays: [],
     consoleState: null,
     voice: null,
+    /** 首次进入中控台的开机动画只播放一次；语音后台重连不再整屏重播。 */
+    bootDismissed: false,
     voiceMode: 'idle',
     voiceEngaged: false,
     voiceEngagedUntil: 0,
+    /** 用户点了小球 → 界面停在「等待唤醒词」，麦克风只等唤醒词，不会自动发送。 */
+    voiceArmed: false,
+    /** 语音模型还在加载：加载完要把「启动中」提示换成「等待唤醒词」。 */
+    voiceLoading: false,
     voiceIdleTimer: null,
     lastUserText: '',
     lastAiText: '',
@@ -114,11 +123,20 @@
     pendingImages: [],
     pendingFiles: [],
     autoApprove: false,
+    quickModel: '',
+    idleMemory: { count: null, today: null },
     ops: [],
     opsRun: null,
     opsSuppressed: false,
     drawerTab: 'ops'
   };
+  // 与外层输入框共用 localStorage 的同一份「本轮权限」；不再各存一份。
+  state.autoApprove = readSharedApprovalMode();
+  var permissionToggle = make('button', 'permission-toggle');
+  permissionToggle.type = 'button';
+  permissionToggle.id = 'deckPermission';
+  permissionToggle.addEventListener('click', function () { toggleConsolePermission(); });
+  syncPermissionUI();
 
   var DECK = {
     groups: [],
@@ -133,6 +151,47 @@
     selfDevice: '',
     lastTransmission: null
   };
+
+  /* 输入框：和主窗口「对话」页共用 composer.js 的同一个组件。
+     组件负责骨架和基础交互（回车发送、粘贴附件、自动长高），
+     这里接上中控台自己的业务：发送、语音、附件、斜杠命令。 */
+  var deckComposer = window.NutComposer.create({
+    className: 'composer',
+    prompt: 'NUT>',
+    placeholder: '说点什么…',
+    inputId: 'composerInput',
+    sendId: 'sendBtn',
+    sendClass: 'send',
+    sendHTML: '<svg class="ic"><use href="#i-arrow-up"/></svg>',
+    mic: true,
+    micId: 'micBtn',
+    micClass: 'mic',
+    micTitle: '按住空格也可以',
+    micHTML: '<svg class="ic"><use href="#i-mic"/></svg>',
+    attach: true,
+    attachId: 'attachBtn',
+    attachClass: 'attach',
+    attachTitle: '添加图片或文件（也可以直接粘贴/拖进来）',
+    fileId: 'composerFile',
+    onSend: function () { void sendText(); },
+    onMic: function () { onOrb(); },
+    onAttach: function (files) {
+      collectFiles(files);
+      showComposer(true);
+    },
+    onInput: function () { renderSlash(); },
+    // 斜杠命令面板开着的时候回车归它，别顺手把消息发了。
+    canSend: function () { return !slashMenu || slashMenu.classList.contains('hidden'); },
+  });
+  var composerHost = $('#deckComposer');
+  if (composerHost) {
+    /* 组件自己就是 .composer —— 直接换掉占位 div。
+       中间夹一层 div 会打断宽度链：占位 div 是 flex item，宽度按内容收缩，
+       里面的 .composer 的 width:100% 就没有可算的百分比基准了。 */
+    deckComposer.root.id = 'deckComposer';
+    composerHost.replaceWith(deckComposer.root);
+  }
+  deckComposer.addTool(permissionToggle);
 
   var els = {
     stage: $('#orbStage'),
@@ -221,31 +280,109 @@
     } catch { /* 名称同步失败不影响控制台 */ }
   }
 
-  /* ---------------- 主题（复用 n0ts.theme） ---------------- */
+  /* ---------------- 主题：磷光终端 / 北欧冷雾 ----------------
+     主题写进本地 localStorage 与软件配置，主窗口、中控台共用同一个 n0ts.theme。
+     只剩这两套新版主题，老的以太蓝、瑞士浅蓝已经下线。
+     id 仍叫 amber 是为了兼容老配置里的值，实际配色是磷光绿终端。 */
   var THEME_KEY = 'n0ts.theme';
+  var DECK_THEMES = [
+    { id: 'amber', name: '磷光终端', desc: '黑底磷光绿 · 等宽终端与扫描线', icon: 'i-palette' },
+    { id: 'frost', name: '北欧冷雾', desc: '浅色冷灰蓝 · 珍珠小球与白卡', icon: 'i-palette' }
+  ];
+  /* 老版本存过的 id：dark / ether 归到琥珀，light 归到冷雾，保证升级后不留老页面。 */
+  var LEGACY_THEME = { dark: 'amber', ether: 'amber', light: 'frost' };
+  function findTheme(id) {
+    for (var ti = 0; ti < DECK_THEMES.length; ti++) if (DECK_THEMES[ti].id === id) return DECK_THEMES[ti];
+    return null;
+  }
+  function normalizeTheme(id) {
+    if (findTheme(id)) return id;
+    return LEGACY_THEME[id] || DECK_THEMES[0].id;
+  }
+  function themeMetaColor(id) {
+    if (id === 'frost') return '#f5f8fc';
+    return '#030704';
+  }
   function applyTheme(theme, persist) {
-    var next = theme === 'light' ? 'light' : 'dark';
+    var next = normalizeTheme(theme);
     document.documentElement.dataset.theme = next;
     var meta = document.querySelector('meta[name="theme-color"]');
-    if (meta) meta.setAttribute('content', next === 'light' ? '#f3f6fa' : '#050a0f');
+    if (meta) meta.setAttribute('content', themeMetaColor(next));
+    // 标签页图标也跟着主题换：暗色磷光牌，浅色冷雾牌
+    var fav = document.getElementById('favicon-svg');
+    if (fav) fav.setAttribute('href', next === 'frost' ? '/favicon-frost.svg?v=3' : '/favicon.svg?v=3');
+    var def = findTheme(next);
     var icon = document.getElementById('themeIcon');
-    if (icon) icon.innerHTML = '<use href="#' + (next === 'light' ? 'i-sun' : 'i-moon') + '"/>';
+    if (icon && def) icon.innerHTML = '<use href="#' + def.icon + '"/>';
     if (persist) {
       localStorage.setItem(THEME_KEY, next);
       api('/api/config', { method: 'PUT', body: { ui: { theme: next } } }).catch(function () {});
     }
+    // 小球内核与招呼语跟着主题走
+    window.dispatchEvent(new CustomEvent('n0ts:theme', { detail: { theme: next } }));
+    renderThemePicker();
+    updateGreeting();
   }
-  applyTheme(document.documentElement.dataset.theme || localStorage.getItem(THEME_KEY) || 'dark', false);
+  applyTheme(document.documentElement.dataset.theme || localStorage.getItem(THEME_KEY) || 'amber', false);
+
   document.getElementById('themeBtn').addEventListener('click', function () {
-    var next = document.documentElement.dataset.theme === 'light' ? 'dark' : 'light';
+    var cur = document.documentElement.dataset.theme;
+    var next = cur === 'amber' ? 'frost' : 'amber';
     applyTheme(next, true);
-    toast(next === 'light' ? '已切换为浅色主题' : '已切换为深色主题');
+    var def = findTheme(next);
+    toast('已切换主题：' + (def ? def.name : next));
   });
+  var themePickerBtn = document.getElementById('themePickerBtn');
+  if (themePickerBtn) {
+    themePickerBtn.addEventListener('click', function () {
+      openSheet();
+      var grid = document.getElementById('themeGrid');
+      if (grid && grid.scrollIntoView) grid.scrollIntoView({ block: 'center' });
+    });
+  }
   window.addEventListener('storage', function (event) {
-    if (event.key === 'n0ts.theme' && (event.newValue === 'light' || event.newValue === 'dark')) {
-      applyTheme(event.newValue, false);
+    if (event.key === 'n0ts.theme' && event.newValue) applyTheme(event.newValue, false);
+    if (event.key === APPROVAL_KEY) {
+      var auto = event.newValue === 'auto';
+      if (auto !== state.autoApprove) {
+        setApprovalPreference(auto, { announce: true });
+      }
     }
   });
+
+  /* 主题选择器：设置面板里挑主题 */
+  function renderThemePicker() {
+    var box = document.getElementById('themeGrid');
+    if (!box) return;
+    var cur = document.documentElement.dataset.theme;
+    box.textContent = '';
+    DECK_THEMES.forEach(function (def) {
+      var btn = make('button', 'theme-card' + (def.id === cur ? ' selected' : ''));
+      btn.type = 'button';
+      btn.dataset.themeId = def.id;
+      var pv = make('span', 'theme-preview pv-' + def.id);
+      pv.innerHTML = '<i class="pv-side"></i><i class="pv-bar a"></i><i class="pv-bar b"></i><i class="pv-orb"></i>';
+      btn.appendChild(pv);
+      btn.appendChild(make('span', 'theme-name', def.name));
+      btn.appendChild(make('span', 'theme-desc', def.desc));
+      btn.addEventListener('click', function () {
+        applyTheme(def.id, true);
+        toast('主题已切换：' + def.name);
+      });
+      box.appendChild(btn);
+    });
+  }
+
+  /* 招呼语（北欧冷雾主题用）：跟着时间走 */
+  function updateGreeting() {
+    var el = document.getElementById('themeHello');
+    if (!el) return;
+    var h = new Date().getHours();
+    var word = h < 5 ? '夜深了' : h < 11 ? '早上好' : h < 13 ? '中午好' : h < 18 ? '下午好' : '晚上好';
+    var who = document.getElementById('brandName');
+    el.textContent = word + '，' + ((who && who.textContent) || 'N0ts');
+  }
+  setInterval(updateGreeting, 60000);
 
   /* ---------------- 布局（极简 / 信息流） ---------------- */
   var LAYOUT_KEY = 'n0ts.deck.layout.v2';
@@ -301,6 +438,7 @@
       var mins = Math.floor((total % 3600) / 60);
       up.textContent = (days ? days + 'd ' : '') + pad(hours) + ':' + pad(mins) + ':' + pad(total % 60);
     }
+    if (now.getSeconds() === 0) scheduleIdleBriefRender(0);
   }
   tickClock();
   setInterval(tickClock, 1000);
@@ -398,6 +536,7 @@
 
   function renderFeed() {
     renderFocus();
+    scheduleIdleBriefRender(140);
   }
 
   /* ---------------- 开机动画 ---------------- */
@@ -417,12 +556,14 @@
   }
 
   function showBoot(text, tip) {
-    if (!bootEl) return;
+    if (!bootEl || state.bootDismissed) return;
     if (bootHideTimer) {
       clearTimeout(bootHideTimer);
       bootHideTimer = null;
     }
     bootEl.classList.remove('done');
+    // 加载期间小球下方的状态文字和聚焦行不该跟着渲染，否则和开机动画叠在一起看不清。
+    document.body.classList.add('booting');
     setBootText(text, tip);
   }
 
@@ -431,6 +572,8 @@
     if (bootHideTimer) clearTimeout(bootHideTimer);
     bootHideTimer = setTimeout(function () {
       bootEl.classList.add('done');
+      document.body.classList.remove('booting');
+      state.bootDismissed = true;
     }, Math.max(0, delay || 0));
   }
 
@@ -445,6 +588,7 @@
       role: message.role === 'user' ? 'user' : 'assistant',
       text: String(message.text || fallback || ''),
       error: message.kind === 'error',
+      at: message.at || new Date().toISOString(),
     };
     var index = state.feed.findIndex(function (entry) { return entry.id === item.id; });
     if (index >= 0) state.feed[index] = item;
@@ -508,6 +652,7 @@
 
   function endVoiceEngagementVisuals() {
     clearVoiceIdleTimer();
+    state.voiceArmed = false;
     state.voiceEngaged = false;
     state.voiceEngagedUntil = 0;
     resetVoiceMeter();
@@ -546,12 +691,13 @@
     if (rawPhase === 'error') rawPhase = 'idle';
     if (voice.ptt) rawPhase = 'listening';
     var engaged = Boolean(voice.engaged || voice.ptt || rawPhase === 'loading' || rawPhase === 'thinking' || rawPhase === 'speaking');
+    var armed = state.voiceArmed === true;
     var until = engaged ? Date.parse(voice.engagedUntil || '') : NaN;
     state.voiceEngaged = engaged;
     state.voiceEngagedUntil = engaged && Number.isFinite(until) && until > Date.now() ? until : 0;
     clearVoiceIdleTimer();
     if (state.voiceEngagedUntil) scheduleVoiceIdle(state.voiceEngagedUntil);
-    if (!engaged) {
+    if (!engaged && !armed) {
       resetVoiceMeter();
       if (state.phase === 'listening') {
         state.feedLive = '';
@@ -560,7 +706,8 @@
       }
     }
     // 后台引擎就绪时 phase 仍是 listening；待机界面不显示「正在聆听/LIVE」。
-    var phase = engaged || rawPhase !== 'listening' ? rawPhase : 'idle';
+    // 用户自己点了小球（armed）时，保持「等待唤醒词」的界面状态。
+    var phase = engaged || rawPhase !== 'listening' ? rawPhase : (armed ? 'listening' : 'idle');
     if (rawPhase === 'loading') {
       showBoot('正在加载本地语音模型…', '首次启动约 15–20 秒，请稍等');
     } else if (rawPhase === 'listening') {
@@ -588,7 +735,8 @@
         if (!state.feed.length) void loadChat();
       }
       // 语音引擎回到 listening 时，不要打断正在进行的 AI 回合。
-      if (voice.ptt || (state.phase !== 'thinking' && state.phase !== 'speaking' && state.phase !== 'loading')) {
+      // 但必须允许从「loading」切出来：模型加载完还停在「正在启动」是错的。
+      if (voice.ptt || (state.phase !== 'thinking' && state.phase !== 'speaking')) {
         setPhase('listening');
       }
     } else if (state.phase !== 'thinking' && state.phase !== 'speaking' && (state.phase !== 'loading' || !engaged)) {
@@ -597,10 +745,22 @@
     if (!voice.enabled && state.phase !== 'thinking' && state.phase !== 'speaking') {
       setPhase('idle');
       els.sub.textContent = '监听已暂停，点一下小球恢复';
+    } else if (voice.consoleOpen === true && voice.consoleActive !== true) {
+      // 窗口失焦：麦克风还热着，但这一路不接收任何语音，得让用户知道。
+      els.sub.textContent = '窗口失焦，暂不接收语音 · 点一下这里继续';
     } else if (phase === 'listening') {
       els.sub.textContent = voice.ptt
         ? '正在听，说完自动发送；再点一下取消'
-        : '说「小坚果」或点小球说话';
+        : (armed ? '请说唤醒词「' + (voice.wakeWord || '小坚果') + '」' : '说「' + (voice.wakeWord || '小坚果') + '」或点小球说话');
+    }
+    // 模型加载完：之前提示的「启动中」要换成「等待唤醒词」，否则一直停在旧提示上。
+    if (state.voiceLoading && rawPhase !== 'loading') {
+      state.voiceLoading = false;
+      if (armed) {
+        state.feedLive = '请说唤醒词「' + (voice.wakeWord || '小坚果') + '」…';
+        setUserLine('等待唤醒词…', true);
+        renderFeed();
+      }
     }
     var stt = voice.engine && voice.engine !== 'none'
       ? (voice.engine === 'system' ? 'System.Speech' : voice.engine)
@@ -632,6 +792,7 @@
       renderFeed();
     }
     syncVoiceSettings();
+    scheduleIdleBriefRender(80);
     var warmReply = String(voice.wakeReply ?? '在的').trim();
     // 唤醒应答只用本机合成并提前缓存在内存；不把应答文案送到在线 Edge 服务。
     if (warmReply && voice.enabled !== false && TOKEN) warmConsoleSpeech(warmReply, voice, { local: true });
@@ -676,22 +837,50 @@
     try { applyVoiceState(await api('/api/voice/status')); } catch { /* 保持界面可用 */ }
   }
 
+  var presenceTimer = null;
+  /* 中控台页面持续报心跳（12 秒租约，3 秒一次）；桌面版先从主进程同步原生窗口的
+     真实 open/focused 状态，避免最小化/失焦被页面误判，同时不依赖主进程定时器的续租。 */
+  var presenceOwner = true;
+
   function reportConsolePresence(open, focused) {
-    if (!TOKEN) return;
+    if (!TOKEN || !presenceOwner) return;
+    if (desktop?.isDesktop) {
+      if (typeof desktop.consoleWindowPresence !== 'function') return;
+      try {
+        var native = desktop.consoleWindowPresence();
+        if (!native) return;
+        open = native.open === true;
+        focused = native.focused === true;
+      } catch { return; }
+    }
     api('/api/voice/console', {
       method: 'POST',
-      body: { open: open, focused: focused },
+      // keepalive：页面正在卸载时，这个请求也要能发出去，否则只剩心跳超时兜底。
+      keepalive: true,
+      body: { open: open, focused: focused, clientId: CONSOLE_CLIENT_ID },
     }).catch(function () {});
+  }
+
+  /**
+   * 在场心跳：服务端按心跳判定中控台是否还在。
+   * 窗口被关掉、崩溃、进程被杀时没人会来「报我关了」，只能靠心跳超时自己收手。
+   */
+  function startPresenceHeartbeat() {
+    if (!presenceOwner || presenceTimer) return;
+    presenceTimer = setInterval(function () {
+      reportConsolePresence(true, !document.hidden && document.hasFocus());
+    }, 3000);
   }
 
   async function ensureConsoleVoice() {
     try {
       var status = await api('/api/voice/status');
-      // 中控台默认：点小球/按空格说话，或说唤醒词；不自动把背景声发进对话。
-      if (status.chatEnabled !== true || status.directChat === true || status.continuous === true) {
+      // 中控台是唯一语音入口：绝不能开「听到什么发什么」，必须先喊唤醒词。
+      // continuous（唤醒后能不能连续对话）交给设置页，这里不替用户改。
+      if (status.chatEnabled !== true || status.directChat === true) {
         var result = await api('/api/voice/config', {
           method: 'PUT',
-          body: { chatEnabled: true, directChat: false, continuous: false },
+          body: { chatEnabled: true, directChat: false },
         });
         applyVoiceState(result);
       } else {
@@ -733,12 +922,55 @@
     if (state.phase === 'speaking') await stopConversation();
     wakeVoiceVisuals(0);
     resetVoiceMeter();
+    state.voiceArmed = true;
+    try {
+      var status = await api('/api/voice/status');
+      state.voiceLoading = status.phase === 'loading';
+      if (status.phase === 'loading') {
+        // 模型还在加载：加载遮罩已经占着中间那行字，别再叠一行提示上去。
+        applyVoiceState(status);
+        state.feedLive = '';
+        setUserLine('语音模型启动中…', true);
+      } else if (!status.running) {
+        // 常驻监听没跑起来（引擎不支持唤醒词或被禁用）：这时才退回一次按键说话兜底。
+        applyVoiceState(await api('/api/voice/arm', { method: 'POST' }));
+        state.feedLive = '正在听，请说…';
+        setUserLine('正在聆听…', true);
+      } else {
+        applyVoiceState(status);
+        state.feedLive = '请说唤醒词「' + (status.wakeWord || '小坚果') + '」…';
+        setUserLine('等待唤醒词…', true);
+      }
+      renderFeed();
+      setPhase('listening');
+    } catch (err) {
+      endVoiceEngagementVisuals();
+      state.feedLive = '';
+      renderFeed();
+      setPhase('idle');
+      setUserLine(state.lastUserText, false);
+      toast(err.message || '语音识别不可用');
+    }
+  }
+
+  /**
+   * 按住说话（空格键）：按下开始、松开结束。
+   * 这是明确的「按住」手势，所以可以直接说话、不用喊唤醒词；
+   * 小球按钮是另一套语义：进入「等待唤醒词」，绝不自动发送。
+   */
+  async function startPushToTalk() {
+    if (!TOKEN) return toast('请从坚果助手软件内打开中控台');
+    reportConsolePresence(true, true);
+    if (state.voice?.ptt) return;
+    wakeVoiceVisuals(0);
+    resetVoiceMeter();
+    state.voiceArmed = false;
     state.feedLive = '正在听，请说…';
     renderFeed();
     setUserLine('正在聆听…', true);
     setPhase('listening');
     try {
-      applyVoiceState(await api('/api/voice/arm', { method: 'POST' }));
+      applyVoiceState(await api('/api/voice/ptt', { method: 'POST' }));
     } catch (err) {
       endVoiceEngagementVisuals();
       state.feedLive = '';
@@ -750,14 +982,21 @@
   }
 
   async function stopVoice() {
-    // 松开/再点一下后等 VAD 把最后一句收尾，否则最后一句会被截掉。
-    await new Promise(function (resolve) { setTimeout(resolve, 800); });
-    try {
-      applyVoiceState(await api('/api/voice/ptt', { method: 'POST', body: { action: 'stop' } }));
-    } catch {
-      endVoiceEngagementVisuals();
-      setPhase('idle');
+    // 有按键说话在跑时，先等 VAD 把最后一句收尾，否则最后一句会被截掉。
+    if (state.voice?.ptt) {
+      await new Promise(function (resolve) { setTimeout(resolve, 800); });
+      try {
+        applyVoiceState(await api('/api/voice/ptt', { method: 'POST', body: { action: 'stop' } }));
+      } catch {
+        endVoiceEngagementVisuals();
+      }
     }
+    // 退出「我在听」的界面状态；麦克风仍在等唤醒词，不主动关掉。
+    endVoiceEngagementVisuals();
+    state.feedLive = '';
+    renderFeed();
+    setPhase('idle');
+    setUserLine(state.lastUserText, false);
   }
 
   var consoleTtsAudio = null;
@@ -1042,11 +1281,11 @@
       stopConversation();
       return;
     }
-    if (state.voice?.ptt) {
+    if (state.voice?.ptt || state.voiceArmed) {
       stopVoice();
       return;
     }
-    // 默认按键说话：点一下开始听，说完自动发送；再点一下取消。
+    // 点小球 = 进入「等待唤醒词」；真正要送进对话的话必须先喊唤醒词，不会自动发出去。
     startVoice();
   }
   els.orbBtn.addEventListener('click', onOrb);
@@ -1054,10 +1293,10 @@
 
   /* ---------------- 文字输入（默认隐藏；悬停/点击浮出） ---------------- */
   var composerWrap = document.querySelector('.composer-wrap');
+  var composerHotzone = $('#composerHotzone');
   var composerHideTimer = null;
   var composerPinned = false;
   var attachmentsBox = $('#composerAttachments');
-  var filePicker = $('#composerFile');
   var slashMenu = $('#slashMenu');
   var slashItems = [];
   var slashIndex = 0;
@@ -1077,6 +1316,8 @@
       clearTimeout(composerHideTimer);
       composerHideTimer = null;
     }
+    // 输入区一出现，小球能占的高度就变了 —— 重算一次，别让球被挤扁。
+    scheduleResizeOrb();
   }
 
   function hideComposer(force) {
@@ -1087,6 +1328,7 @@
     document.body.classList.remove('composer-open');
     if (force && document.activeElement === els.input) els.input.blur();
     if (slashMenu) slashMenu.classList.add('hidden');
+    scheduleResizeOrb();
   }
 
   function hideComposerSoon(delay) {
@@ -1103,8 +1345,10 @@
 
   window.addEventListener('pointermove', function (event) {
     var overComposer = composerWrap && composerWrap.contains(event.target);
-    if (overComposer || window.innerHeight - event.clientY < 160) showComposer(false);
-    else hideComposerSoon(1100);
+    var overHotzone = composerHotzone && composerHotzone.contains(event.target);
+    // 不再整条底边乱弹，也不点右下角图标：只在滑到左下隐形热区或输入框本身时展开。
+    if (overComposer || overHotzone) showComposer(false);
+    else hideComposerSoon(1200);
   });
   document.addEventListener('mouseleave', function () { hideComposerSoon(500); });
   window.addEventListener('blur', function () { hideComposerSoon(400); });
@@ -1114,26 +1358,19 @@
     if (slashMenu) slashMenu.classList.add('hidden');
   });
   composerWrap?.addEventListener('pointerdown', function () { showComposer(true); });
+  composerHotzone?.addEventListener('pointerenter', function () { showComposer(false); });
+  composerHotzone?.addEventListener('pointermove', function () { showComposer(false); });
+  composerHotzone?.addEventListener('click', function () { showComposer(false); });
   document.addEventListener('pointerdown', function (event) {
-    var toggle = event.target && event.target.closest ? event.target.closest('#composerToggle') : null;
-    if (toggle) return;
+    if (composerHotzone && composerHotzone.contains(event.target)) return;
     if (composerWrap && composerWrap.contains(event.target)) return;
     if (document.activeElement === els.input) els.input.blur();
     if (composerPinned) hideComposer(true);
   }, true);
-  $('#composerToggle')?.addEventListener('click', function () {
-    if (composerPinned && composerWrap?.classList.contains('peek')) {
-      hideComposer(true);
-      return;
-    }
-    showComposer(true);
-    els.input.focus();
-  });
 
   function autosizeComposer() {
-    if (!els.input || els.input.tagName !== 'TEXTAREA') return;
-    els.input.style.height = 'auto';
-    els.input.style.height = Math.min(els.input.scrollHeight, 132) + 'px';
+    // 长高交给共用组件，这里只做一次转发（清空输入框后高度要收回去）。
+    if (deckComposer) deckComposer.refresh();
   }
 
   /* ---- 附件：图片压缩后上传，其他文件直传 ---- */
@@ -1238,13 +1475,7 @@
       .filter(Boolean);
   }
 
-  els.input.addEventListener('paste', function (event) {
-    var files = filesFromClipboard(event);
-    if (!files.length) return;
-    event.preventDefault();
-    files.forEach(function (file) { void addFile(file); });
-    showComposer(true);
-  });
+  // 粘贴附件：共用组件已经处理了输入框上的粘贴，这里只兜住整页粘贴。
   document.addEventListener('paste', function (event) {
     if (event.target === els.input) return;
     var files = filesFromClipboard(event);
@@ -1259,11 +1490,6 @@
     if (!files || !files.length) return;
     event.preventDefault();
     collectFiles(files);
-  });
-  $('#attachBtn')?.addEventListener('click', function () { filePicker?.click(); });
-  filePicker?.addEventListener('change', function () {
-    collectFiles(filePicker.files);
-    filePicker.value = '';
   });
 
   /* ---- 斜杠命令 ---- */
@@ -1296,9 +1522,42 @@
     } catch (err) { toast(err.message || '切换计划模式失败'); }
   }
 
+  function readSharedApprovalMode() {
+    try { return localStorage.getItem(APPROVAL_KEY) === 'auto'; } catch { return false; }
+  }
+
+  function syncPermissionUI() {
+    if (!permissionToggle) return;
+    permissionToggle.classList.toggle('auto', state.autoApprove);
+    permissionToggle.textContent = state.autoApprove ? '完全权限' : '需批准';
+    permissionToggle.setAttribute('aria-pressed', String(state.autoApprove));
+    permissionToggle.title = state.autoApprove
+      ? '当前：完全权限（工具调用自动批准，仅当前这一轮；与主窗口同步）'
+      : '当前：需批准（敏感工具调用会先问；与主窗口同步）';
+  }
+
+  function syncPermissionBackend() {
+    if (!TOKEN) return;
+    api('/api/voice/permission', {
+      method: 'POST',
+      body: { autoApprove: state.autoApprove },
+    }).catch(function () { /* 心跳会重试；语音发送默认仍是需批准，不会误放行 */ });
+  }
+
+  function setApprovalPreference(auto, options) {
+    options = options || {};
+    state.autoApprove = auto === true;
+    if (options.persist) {
+      try { localStorage.setItem(APPROVAL_KEY, state.autoApprove ? 'auto' : 'ask'); } catch { /* ignore */ }
+    }
+    syncPermissionUI();
+    syncPermissionBackend();
+    scheduleIdleBriefRender(0);
+    if (options.announce) toast(state.autoApprove ? '权限已同步：完全权限，本轮工具调用自动批准' : '权限已同步：需批准');
+  }
+
   function toggleConsolePermission() {
-    state.autoApprove = !state.autoApprove;
-    toast(state.autoApprove ? '本轮工具调用将自动批准' : '工具调用会先询问你');
+    setApprovalPreference(!state.autoApprove, { persist: true, announce: true });
   }
 
   function exportConsoleChat() {
@@ -1404,11 +1663,7 @@
     }
   }
 
-  $('#sendBtn').addEventListener('click', sendText);
-  els.input.addEventListener('input', function () {
-    autosizeComposer();
-    renderSlash();
-  });
+  // 发送、粘贴附件、自动长高、斜杠命令的输入联动，都由共用组件（composer.js）接管。
   els.input.addEventListener('keydown', function (e) {
     var slashOpen = slashMenu && !slashMenu.classList.contains('hidden');
     if (slashOpen) {
@@ -1435,10 +1690,6 @@
         slashMenu.classList.add('hidden');
         return;
       }
-    }
-    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
-      e.preventDefault();
-      sendText();
     }
     if (e.key === 'Escape') {
       e.stopPropagation();
@@ -1481,10 +1732,19 @@
   }
 
   window.addEventListener('keydown', function (e) {
+    if (e.key === '/' && !isTypingTarget(document.activeElement) && !state.sheetOpen && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      e.preventDefault();
+      showComposer(true);
+      els.input.value = '/';
+      autosizeComposer();
+      renderSlash();
+      els.input.focus();
+      return;
+    }
     if (e.code === 'Space' && !isTypingTarget(document.activeElement) && !state.sheetOpen) {
       e.preventDefault();
       if (e.repeat) return;
-      if (!state.voice?.ptt) startVoice();
+      if (!state.voice?.ptt) startPushToTalk();
       return;
     }
     if ((e.key === 'f' || e.key === 'F') && !isTypingTarget(document.activeElement) && !state.sheetOpen) {
@@ -1622,6 +1882,7 @@
       topSub.textContent = '执行 ' + running + ' · 事件 ' + (state.requests || 0);
     }
     renderBoard();
+    scheduleIdleBriefRender(60);
   }
 
   function renderFloatingLiveCard(groups) {
@@ -1950,6 +2211,133 @@
     syncCounts();
   }
 
+  /* ---------------- 待命简报：没有在办任务时，右栏显示真正有用的信息 ---------------- */
+  var idleBriefTimer = null;
+
+  function scheduleIdleBriefRender(delay) {
+    if (idleBriefTimer) clearTimeout(idleBriefTimer);
+    idleBriefTimer = setTimeout(function () {
+      idleBriefTimer = null;
+      renderIdleBrief();
+    }, Math.max(0, delay === undefined ? 120 : delay));
+  }
+
+  function briefFuture(iso) {
+    var when = Date.parse(iso || '');
+    if (!Number.isFinite(when)) return '';
+    var minutes = Math.max(1, Math.ceil((when - Date.now()) / 60000));
+    if (minutes < 60) return minutes + ' 分钟后';
+    var hours = Math.floor(minutes / 60);
+    var rest = minutes % 60;
+    if (hours < 24) return hours + ' 小时后' + (rest ? ' ' + rest + ' 分钟' : '');
+    return Math.floor(hours / 24) + ' 天后';
+  }
+
+  function briefWhen(iso) {
+    var date = new Date(iso);
+    if (!Number.isFinite(date.getTime())) return '';
+    var now = new Date();
+    var dayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+    var dayDiff = Math.round((new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime() - dayStart) / 86400000);
+    var prefix = dayDiff === 0 ? '今天' : dayDiff === 1 ? '明天' : (date.getMonth() + 1) + '月' + date.getDate() + '日 周' + '日一二三四五六'[date.getDay()];
+    return prefix + ' ' + pad(date.getHours()) + ':' + pad(date.getMinutes());
+  }
+
+  function briefAgo(iso) {
+    var when = Date.parse(iso || '');
+    if (!Number.isFinite(when)) return '';
+    var seconds = Math.max(0, Math.round((Date.now() - when) / 1000));
+    if (seconds < 60) return '刚刚';
+    if (seconds < 3600) return Math.floor(seconds / 60) + ' 分钟前';
+    if (seconds < 86400) return Math.floor(seconds / 3600) + ' 小时前';
+    return Math.floor(seconds / 86400) + ' 天前';
+  }
+
+  function renderIdleBrief() {
+    var panel = $('#idleBrief');
+    var cards = $('#idleBriefCards');
+    if (!panel || !cards) return;
+    var idle = DECK.groups.length === 0 && DECK.approvals.length === 0;
+    panel.hidden = !idle;
+    document.querySelector('.legacy-panels')?.classList.toggle('has-idle-brief', idle);
+    if (!idle) return;
+    var now = new Date();
+    setText('#idleBriefNow', (now.getMonth() + 1) + '月' + now.getDate() + '日 · 周' + '日一二三四五六'[now.getDay()] + ' · ' + pad(now.getHours()) + ':' + pad(now.getMinutes()));
+    var nodes = [];
+
+    // 1. 下一项真正会发生的自动化 —— 用服务端 nextRunAt，而不是摆设数字。
+    var next = (DECK.automations || [])
+      .filter(function (item) { return item.enabled !== false && Number.isFinite(Date.parse(item.nextRunAt || '')); })
+      .sort(function (a, b) { return Date.parse(a.nextRunAt) - Date.parse(b.nextRunAt); })[0];
+    var nextCard = make('article', 'idle-card next');
+    nextCard.appendChild(make('span', 'idle-kicker', 'NEXT · 接下来'));
+    if (next) {
+      nextCard.appendChild(make('div', 'idle-next-time', briefWhen(next.nextRunAt)));
+      var nextMeta = make('div', 'idle-next-meta');
+      nextMeta.appendChild(make('span', 'idle-next-title', next.name || next.title || '定时提醒'));
+      nextMeta.appendChild(make('span', 'idle-sub', briefFuture(next.nextRunAt) + (next.human ? ' · ' + next.human : '')));
+      nextCard.appendChild(nextMeta);
+      var restCount = DECK.automations.length - 1;
+      nextCard.appendChild(make('div', 'idle-sub', restCount > 0 ? '还有 ' + restCount + ' 项自动化在待命' : '自动化清单里只有这一项'));
+    } else {
+      nextCard.appendChild(make('div', 'idle-main', '接下来没有排程'));
+      nextCard.appendChild(make('div', 'idle-sub', '可以在「自动化」里添加定时提醒或简报'));
+    }
+    nodes.push(nextCard);
+
+    // 2. 最近一轮真实对话 —— 只展示最后一条回复的摘要，不暴露成实时监听。
+    var recent = latestFeedItem('assistant');
+    var recentCard = make('article', 'idle-card recent');
+    recentCard.appendChild(make('span', 'idle-kicker', 'RECENT · 最近对话'));
+    if (recent?.text) {
+      recentCard.appendChild(make('div', 'idle-recent-text', recent.error ? '上一条请求没有完成，可以稍后再试一次。' : recent.text));
+      recentCard.appendChild(make('div', 'idle-sub', (recent.error ? '未完成' : assistantLabel()) + (recent.at ? ' · ' + briefAgo(recent.at) : '') + ' · 历史静态保存'));
+    } else {
+      recentCard.appendChild(make('div', 'idle-main', '还没有聊过'));
+      recentCard.appendChild(make('div', 'idle-sub', '说「小坚果」或点小球，从一句话开始'));
+    }
+    nodes.push(recentCard);
+
+    // 3. 长期记忆概况 —— 只报数量与今天新增，不在待机页展示私密原文。
+    var memoryCard = make('article', 'idle-card memory');
+    memoryCard.appendChild(make('span', 'idle-kicker', 'MEMORY · 长期记忆'));
+    if (state.idleMemory.count === null) {
+      memoryCard.appendChild(make('div', 'idle-main', '正在整理记忆概况…'));
+    } else {
+      var count = make('div', 'idle-count');
+      count.appendChild(document.createTextNode(String(state.idleMemory.count)));
+      count.appendChild(make('small', '', '条记得的事'));
+      memoryCard.appendChild(count);
+      memoryCard.appendChild(make('div', 'idle-sub', state.idleMemory.today === null ? '需要事实时会自动回忆' : '今天新增 ' + state.idleMemory.today + ' 条 · 需要时自动回忆'));
+    }
+    nodes.push(memoryCard);
+
+    // 4. 本机运行状态 —— 模型、语音、权限同屏可见，方便确认当前轮次的边界。
+    var systemCard = make('article', 'idle-card system');
+    systemCard.appendChild(make('span', 'idle-kicker', 'SYSTEM · 本机就绪'));
+    function kv(label, value, good) {
+      var row = make('div', 'idle-kv' + (good ? ' good' : ''));
+      row.appendChild(make('span', '', label));
+      row.appendChild(make('b', '', value));
+      systemCard.appendChild(row);
+    }
+    kv('模型', state.quickModel || '已配置 · 点击对话开始');
+    var voice = state.voice || {};
+    var voiceText = voice.enabled === false ? '已暂停（小球仍可说话）'
+      : voice.asrReady ? '本机识别就绪 · 等待唤醒'
+      : voice.running ? '语音模型加载中…' : '等待中控台连接';
+    kv('语音', voiceText, Boolean(voice.asrReady));
+    kv('权限', state.autoApprove ? '完全权限 · 本轮工具自动批准' : '需批准 · 敏感操作先询问', state.autoApprove);
+    var online = DECK.devices.filter(function (device) { return device.online !== false; }).length;
+    if (online) kv('设备', online + ' 台在线 · 本机 ' + (DECK.devices.find(function (d) { return d.self; })?.name || 'N0ts'));
+    nodes.push(systemCard);
+    cards.replaceChildren.apply(cards, nodes);
+
+    setText('#idleBriefFoot', DECK.automations.length
+      ? '现在没有需要处理的任务。下一项安排会按时执行，其余时间可以直接和坚果说话。'
+      : '现在没有需要处理的任务。直接说句话、点小球，或到「自动化」里安排一件以后要做的事。');
+  }
+
   function renderActivity() {
     var box = $('#deckActivity');
     var recent = $('#footerRecent');
@@ -2070,9 +2458,40 @@
     } catch { /* 配置不是关键路径 */ }
   }
 
+  async function loadModelReadiness() {
+    try {
+      var quick = await api('/api/models/quick');
+      var current = quick?.default;
+      if (current) {
+        var option = (quick.options || []).find(function (item) {
+          return item.provider === current.provider && item.model === current.model;
+        });
+        state.quickModel = option?.name || String(current.model || '').split('/').pop();
+        setText('#footerModel', state.quickModel || current.model);
+      } else {
+        state.quickModel = '还未配置模型';
+      }
+    } catch { /* 待命简报保留占位 */ }
+    scheduleIdleBriefRender(0);
+  }
+
+  async function loadMemorySummary() {
+    try {
+      var results = await Promise.allSettled([api('/api/memory'), api('/api/memory/today')]);
+      state.idleMemory.count = results[0].status === 'fulfilled'
+        ? (results[0].value.items || []).length
+        : null;
+      state.idleMemory.today = results[1].status === 'fulfilled'
+        ? (results[1].value.items || []).length
+        : null;
+    } catch { /* 记忆服务不可用不影响对话 */ }
+    scheduleIdleBriefRender(0);
+  }
+
   async function loadChat() {
     // 加载/思考/流式/打字时，历史刷新不能覆盖屏幕上的实时状态。
-    if (state.phase === 'loading' || state.phase === 'thinking' || state.phase === 'speaking' || state.typing || state.stream) return;
+    // 语音模型冷加载只影响语音，不该让历史对话一直空白；真正正在回复时才保护实时屏幕。
+    if (state.phase === 'thinking' || state.phase === 'speaking' || state.typing || state.stream) return;
     try {
       var data = await api('/api/chat/messages?limit=10');
       var messages = data.messages || [];
@@ -2103,6 +2522,7 @@
             && message.runId && last.runId === message.runId) {
             last.text = (last.text + ' ' + text).trim();
             last.id = message.id || last.id;
+            last.at = message.at || last.at;
             return;
           }
           grouped.push({
@@ -2111,10 +2531,11 @@
             text: text,
             runId: message.runId || '',
             error: message.kind === 'error',
+            at: message.at || '',
           });
         });
       state.feed = grouped.slice(-12).map(function (message) {
-        return { id: message.id, role: message.role, text: message.text };
+        return { id: message.id, role: message.role, text: message.text, error: Boolean(message.error), at: message.at || '' };
       });
       state.feedLive = '';
       state.feedNote = '';
@@ -2487,7 +2908,7 @@
 
   async function refreshAll(initial) {
     if (!TOKEN) return;
-    await Promise.allSettled([loadLive(), loadApprovals(), loadDevices(), loadAutomations(), loadConfig()]);
+    await Promise.allSettled([loadLive(), loadApprovals(), loadDevices(), loadAutomations(), loadConfig(), loadModelReadiness(), loadMemorySummary()]);
     if (initial) {
       setText('#footerLink', '● 实时连接');
       setText('#footerStatus', '中控台');
@@ -3345,10 +3766,13 @@
 
   async function init() {
     setPhase('idle');
+    syncPermissionUI();
+    syncPermissionBackend();
     renderActivity();
     renderOps();
     void ensureConsoleVoice().then(function () { void loadVoiceDevices(); });
     void reportConsolePresence(true, document.hasFocus());
+    startPresenceHeartbeat();
     window.addEventListener('focus', function () { reportConsolePresence(true, true); });
     window.addEventListener('blur', function () { reportConsolePresence(true, false); });
     document.addEventListener('visibilitychange', function () {
@@ -3358,7 +3782,11 @@
       unlockAudio();
       reportConsolePresence(true, true);
     }, true);
-    window.addEventListener('beforeunload', function () { reportConsolePresence(false, false); });
+    window.addEventListener('beforeunload', function () {
+      if (presenceTimer) clearInterval(presenceTimer);
+      presenceTimer = null;
+      reportConsolePresence(false, false);
+    });
     if (TOKEN) {
       connectEvents();
       await refreshAll(true);
@@ -3404,6 +3832,18 @@
 
 /* ---------------- 语音小球 Canvas（默认「经纬点阵球」+ 自由切换内核，无边缘裁切） ---------------- */
   var ORB_KEY = 'n0ts.deck.orb';
+  /* 小球配色跟着主题走：--text / --accent 变了就重取一次 */
+  var dotTheme = { fg: '#eaf4fb', accent: '#38bdf8', at: 0 };
+  function dotThemeRefresh() {
+    var cs = getComputedStyle(document.documentElement);
+    dotTheme.fg = (cs.getPropertyValue('--text') || '').trim() || '#eaf4fb';
+    dotTheme.accent = (cs.getPropertyValue('--accent') || '').trim() || '#38bdf8';
+    dotTheme.at = performance.now();
+  }
+  function dotThemeEnsure() {
+    if (performance.now() - dotTheme.at > 1500) dotThemeRefresh();
+  }
+
   var ORB_STYLES = [
     { id: 'dotgrid', name: '经纬点阵球',   desc: '默认 · 点是唯一的像素' },
     { id: 'swarm',   name: '蜂群动态连线球', desc: '粒子动态结网' },
@@ -3411,6 +3851,8 @@
     { id: 'reactor', name: '方舟反应堆',     desc: '旋转分段能量环' },
     { id: 'globe',   name: '全息经纬扫描球', desc: '激光切片扫描' },
     { id: 'ribbon',  name: '全息声浪丝带',   desc: 'F.R.I.D.A.Y 声纹' },
+    { id: 'crt',     name: '琥珀线框球',     desc: '复古显像管 · 经纬线框' },
+    { id: 'pearl',   name: '珍珠球',         desc: '北欧冷雾 · 磨砂珍珠' },
     { id: 'classic', name: '以太流光球',     desc: '经典流体光球' }
   ];
   var currentOrbStyle = localStorage.getItem(ORB_KEY) || 'dotgrid';
@@ -3438,6 +3880,7 @@
       btn.addEventListener('click', function () {
         currentOrbStyle = item.id;
         localStorage.setItem(ORB_KEY, item.id);
+        localStorage.setItem('n0ts.deck.orb.auto', '0');   // 手动挑过就不再被主题改回去
         if (orbWrapEl) orbWrapEl.dataset.orb = item.id;
         scheduleResizeOrb();
         $$('#orbStyleGrid .orb-opt').forEach(function (opt) {
@@ -3448,6 +3891,23 @@
       box.appendChild(btn);
     });
   }
+
+  /* 主题自带的小球内核：磷光终端 → 磷光线框球，北欧冷雾 → 珍珠球。
+     用户在设置里手动挑过内核（n0ts.deck.orb.auto = 0）就不再自动改。 */
+  var THEME_ORB = { amber: 'crt', frost: 'pearl' };
+  function syncOrbWithTheme(themeId) {
+    if (localStorage.getItem('n0ts.deck.orb.auto') === '0') return;
+    var want = THEME_ORB[themeId] || 'dotgrid';
+    if (currentOrbStyle === want) return;
+    currentOrbStyle = want;
+    localStorage.setItem(ORB_KEY, want);
+    if (orbWrapEl) orbWrapEl.dataset.orb = want;
+    scheduleResizeOrb();
+    renderOrbStylePicker();
+  }
+  window.addEventListener('n0ts:theme', function (e) {
+    syncOrbWithTheme(e.detail && e.detail.theme);
+  });
 
   var eqBox = $('#orbEq');
   var eqBars = [];
@@ -3559,24 +4019,56 @@
   }
 
   /* 小球按舞台实测尺寸画：舞台多高，球就多大，永远不溢出、不压住下面的信息卡。
-     占位框之外的东西（状态字、声纹条、对话）先量出来，剩下的才是球能占的地方。 */
+     占位框之外的东西（招呼语、状态字、声纹条、对话）连同它们的外边距和相互间距
+     一起量出来，剩下的才是球能占的地方。 */
   var orbStageEl = $('#orbStage');
   var fitScheduled = false;
+
+  /* flex 项的 margin-top 可能是 auto —— 浏览器会把解析值变成实际占用的 px，
+     读不出「是不是 auto」。CSS 里用 --mt-top 标出来，这里据此还原：
+     auto 的那部分不吃预算，剩下的空间该给谁给谁。 */
+  function flexMarginTop(node) {
+    var cs = getComputedStyle(node);
+    var raw = (cs.getPropertyValue('--mt-top') || '').trim();
+    if (raw) {
+      var n = parseFloat(raw);
+      return isNaN(n) ? 0 : n;
+    }
+    return parseFloat(cs.marginTop) || 0;
+  }
 
   function fitOrb() {
     if (!orbWrapEl || !orbStageEl) return;
     var stage = orbStageEl.getBoundingClientRect();
     if (!stage.height || !stage.width) return;
-    var used = 0;
-    [$('.voice-line'), $('#orbEq'), $('#speech')].forEach(function (node) {
-      if (!node) return;
-      var r = node.getBoundingClientRect();
-      if (r.height) used += r.height;
-    });
     var cs = getComputedStyle(orbStageEl);
+    var gap = parseFloat(cs.rowGap) || parseFloat(cs.gap) || 0;
     var pad = (parseFloat(cs.paddingTop) || 0) + (parseFloat(cs.paddingBottom) || 0);
-    var avail = stage.height - used - pad - 12;
-    var fit = Math.max(72, Math.min(stage.width, avail) * 0.94);
+    /* 参与布局的子元素：display:none 的不算 flex item，也不占间距 */
+    var items = Array.prototype.slice.call(orbStageEl.children).filter(function (node) {
+      return getComputedStyle(node).display !== 'none';
+    }).sort(function (a, b) {
+      return (parseInt(getComputedStyle(a).order, 10) || 0)
+           - (parseInt(getComputedStyle(b).order, 10) || 0);
+    });
+    var k = items.indexOf(orbWrapEl);
+    if (k < 0) return;
+    /* 小球上方 / 下方的内容各占多少 */
+    var above = 0, below = 0;
+    items.forEach(function (node, i) {
+      if (node === orbWrapEl) return;
+      var ncs = getComputedStyle(node);
+      var space = node.getBoundingClientRect().height
+        + flexMarginTop(node)
+        + (parseFloat(ncs.marginBottom) || 0);
+      if (i < k) above += space; else below += space;
+    });
+    /* 相邻子元素之间的间距 */
+    above += gap * k;
+    below += gap * (items.length - 1 - k);
+    var box = orbStageEl.clientHeight || stage.height;
+    var avail = box - pad - above - below - 4;
+    var fit = Math.max(72, Math.min(stage.width, avail));
     /* 上限照设计稿：球最多占 46vh / 34vw，别在超大屏上长成一个小月亮 */
     fit = Math.min(fit, 520, Math.min(window.innerHeight * 0.46, window.innerWidth * 0.34));
     var next = Math.round(fit) + 'px';
@@ -3618,17 +4110,6 @@
     }
     return pts;
   })();
-
-  var dotTheme = { fg: '#eaf4fb', accent: '#38bdf8', at: 0 };
-  function dotThemeRefresh() {
-    var cs = getComputedStyle(document.documentElement);
-    dotTheme.fg = (cs.getPropertyValue('--text') || '').trim() || '#eaf4fb';
-    dotTheme.accent = (cs.getPropertyValue('--accent') || '').trim() || '#38bdf8';
-    dotTheme.at = performance.now();
-  }
-  function dotThemeEnsure() {
-    if (performance.now() - dotTheme.at > 1500) dotThemeRefresh();
-  }
 
   var dotRot = 0, dotLast = null;
 
@@ -3722,11 +4203,112 @@
     }
   }
 
+  /* ------------------------------------------------------------------
+     状态动效层：待机 / 聆听 / 思考 / 回复，四种状态一眼分得开。
+     这一层画在球体之上，所以不管底下选的是哪种小球样式，
+     状态提示都是同一套语言。
+     ------------------------------------------------------------------ */
+  function drawPhaseFx(ctx, cx, cy, R, t, phase, ampVal, C) {
+    if (phase === 'idle') {
+      /* 待机：一圈很慢的呼吸虚线 —— 亮一点点，说明「醒着，只是在等」 */
+      var k = (t * 0.15) % 1;
+      ctx.save();
+      ctx.setLineDash([3, 10]);
+      ctx.lineDashOffset = -t * 14;
+      ctx.beginPath();
+      ctx.arc(cx, cy, R * (1.22 + k * 0.18), 0, Math.PI * 2);
+      ctx.strokeStyle = rgbaRgb(C.c2, 0.14 + (1 - k) * 0.16);
+      ctx.lineWidth = 1.2;
+      ctx.stroke();
+      ctx.restore();
+      return;
+    }
+    if (phase === 'listening') {
+      /* 聆听：声波一圈圈往外扩，扩多快跟着麦克风音量 */
+      for (var i = 0; i < 3; i++) {
+        var p = (t * (0.5 + ampVal * 0.6) + i / 3) % 1;
+        var r = R * (1.05 + p * (0.44 + ampVal * 0.32));
+        ctx.beginPath();
+        ctx.arc(cx, cy, r, 0, Math.PI * 2);
+        ctx.strokeStyle = rgbaRgb(C.c2, (1 - p) * (0.28 + ampVal * 0.46));
+        ctx.lineWidth = 1.3 + (1 - p) * 1.3;
+        ctx.stroke();
+      }
+      return;
+    }
+    if (phase === 'thinking' || phase === 'loading') {
+      /* 思考：一段转动的弧 + 一条扫过球面的扫描线 */
+      ctx.save();
+      ctx.translate(cx, cy);
+      ctx.rotate(t * 1.6);
+      ctx.beginPath();
+      ctx.arc(0, 0, R * 1.28, 0, Math.PI * 0.8);
+      ctx.strokeStyle = rgbaRgb(C.c3, 0.7);
+      ctx.lineWidth = 2.2;
+      ctx.lineCap = 'round';
+      ctx.stroke();
+      ctx.rotate(-t * 2.4);
+      ctx.beginPath();
+      ctx.arc(0, 0, R * 1.42, Math.PI * 0.25, Math.PI * 0.75);
+      ctx.strokeStyle = rgbaRgb(C.c1, 0.5);
+      ctx.lineWidth = 1.4;
+      ctx.stroke();
+      ctx.restore();
+      var sy = Math.sin(t * 2.2) * R * 0.9;
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(cx, cy, R * 1.02, 0, Math.PI * 2);
+      ctx.clip();
+      var lg = ctx.createLinearGradient(0, cy + sy - 14, 0, cy + sy + 14);
+      lg.addColorStop(0, rgbaRgb(C.c3, 0));
+      lg.addColorStop(0.5, rgbaRgb(C.c3, 0.46));
+      lg.addColorStop(1, rgbaRgb(C.c3, 0));
+      ctx.fillStyle = lg;
+      ctx.fillRect(cx - R * 1.1, cy + sy - 14, R * 2.2, 28);
+      ctx.restore();
+      return;
+    }
+    if (phase === 'speaking') {
+      /* 回复：随朗读节奏一张一合的声压环 */
+      var sp = state.speakPulse || 0;
+      for (var j = 0; j < 2; j++) {
+        var k2 = (t * 0.9 + j * 0.5) % 1;
+        var r2 = R * (1.04 + k2 * 0.36);
+        ctx.beginPath();
+        ctx.arc(cx, cy, r2, 0, Math.PI * 2);
+        ctx.strokeStyle = rgbaRgb(C.c3, (1 - k2) * (0.24 + sp * 0.5));
+        ctx.lineWidth = 1.5 + sp * 1.6;
+        ctx.stroke();
+      }
+      ctx.beginPath();
+      ctx.arc(cx, cy, R * (1.02 + sp * 0.06), 0, Math.PI * 2);
+      ctx.strokeStyle = rgbaRgb(C.c2, 0.28 + sp * 0.5);
+      ctx.lineWidth = 1.6;
+      ctx.stroke();
+    }
+  }
+
+  /* 状态动效层的配色：跟着主题走 —— 琥珀用磷光绿，冷雾用冷蓝。 */
+  function orbFxColors() {
+    var theme = document.documentElement.dataset.theme;
+    if (theme === 'amber') return { c1: [126, 242, 168], c2: [198, 255, 219], c3: [236, 255, 244] };
+    if (theme === 'frost') return { c1: [2, 132, 199], c2: [14, 165, 233], c3: [3, 105, 161] };
+    return { c1: [6, 182, 212], c2: [56, 189, 248], c3: [186, 230, 253] };
+  }
+
   function renderOrbOn(ctx, w, h, styleId, now, phase, ampVal) {
     if (!w || !h) return;
-    if (styleId === 'dotgrid') { renderDotGridOrb(ctx, w, h, now, phase, ampVal); return; }
+    var fxT = now / 1000;
+    var fxBase = Math.min(w, h);
+    var fxR = fxBase * 0.24;
+    var fxC = orbFxColors();
+    if (styleId === 'dotgrid') {
+      renderDotGridOrb(ctx, w, h, now, phase, ampVal);
+      drawPhaseFx(ctx, w / 2, h / 2, fxR, fxT, phase, ampVal, fxC);
+      return;
+    }
     var t = now / 1000;
-    var light = document.documentElement.dataset.theme === 'light';
+    var light = document.documentElement.dataset.theme === 'frost';
     var cx = w / 2, cy = h / 2;
     var base = Math.min(w, h);
     // 球体视觉半径控制在画布的 21.5%，确保最外层辉光在到达画布边界前已平滑归零，绝不裁切。
@@ -3883,6 +4465,93 @@
         ctx.strokeStyle = rgbaRgb(wv === 0 ? P.c3 : P.c2, 0.85 - wv * 0.13); ctx.lineWidth = wv === 0 ? 3 : 1.5; ctx.stroke();
       }
       ctx.restore();
+    } else if (styleId === 'crt') {
+      /* 磷光线框球：显像管经纬线框 + 外圈刻度 + 炽核，磷光绿 */
+      var A1 = [126, 242, 168], A2 = [198, 255, 219], A3 = [236, 255, 244];
+      var ryC = t * 0.42 * speed, rxC = 0.3;
+      var glowC = ctx.createRadialGradient(cx, cy, R * 0.1, cx, cy, R * 1.4);
+      glowC.addColorStop(0, rgbaRgb(A1, 0.16 + ampVal * 0.16));
+      glowC.addColorStop(1, rgbaRgb(A1, 0));
+      ctx.fillStyle = glowC;
+      ctx.beginPath(); ctx.arc(cx, cy, R * 1.4, 0, Math.PI * 2); ctx.fill();
+      for (var mc = 0; mc < 8; mc++) {
+        var lonC = mc / 8 * Math.PI * 2;
+        ctx.beginPath();
+        for (var sc = 0; sc <= 40; sc++) {
+          var ac = (sc / 40) * Math.PI * 2;
+          var pc = proj3(Math.cos(ac) * Math.sin(lonC), Math.sin(ac), Math.cos(ac) * Math.cos(lonC), rxC, ryC, cx, cy, R);
+          if (sc === 0) ctx.moveTo(pc[0], pc[1]); else ctx.lineTo(pc[0], pc[1]);
+        }
+        ctx.strokeStyle = rgbaRgb(A1, mc % 2 ? 0.32 : 0.5);
+        ctx.lineWidth = 1;
+        ctx.stroke();
+      }
+      for (var latC = -60; latC <= 60; latC += 30) {
+        var yyC = Math.sin(latC * Math.PI / 180);
+        var rrC = Math.sqrt(Math.max(0, 1 - yyC * yyC));
+        ctx.beginPath();
+        for (var sc2 = 0; sc2 <= 40; sc2++) {
+          var ac2 = (sc2 / 40) * Math.PI * 2;
+          var pc2 = proj3(Math.cos(ac2) * rrC, yyC, Math.sin(ac2) * rrC, rxC, ryC, cx, cy, R);
+          if (sc2 === 0) ctx.moveTo(pc2[0], pc2[1]); else ctx.lineTo(pc2[0], pc2[1]);
+        }
+        ctx.strokeStyle = rgbaRgb(A2, latC === 0 ? 0.68 : 0.28);
+        ctx.lineWidth = latC === 0 ? 1.6 : 1;
+        ctx.stroke();
+      }
+      ctx.save(); ctx.translate(cx, cy); ctx.rotate(t * 0.18);
+      ctx.strokeStyle = rgbaRgb(A1, 0.4); ctx.lineWidth = 1;
+      ctx.beginPath();
+      for (var tc = 0; tc < 60; tc++) {
+        var at = tc / 60 * Math.PI * 2;
+        var tr1 = R * 1.16, tr2 = R * (tc % 5 === 0 ? 1.27 : 1.21);
+        ctx.moveTo(Math.cos(at) * tr1, Math.sin(at) * tr1);
+        ctx.lineTo(Math.cos(at) * tr2, Math.sin(at) * tr2);
+      }
+      ctx.stroke(); ctx.restore();
+      var coreC = ctx.createRadialGradient(cx, cy, 0, cx, cy, R * 0.42);
+      coreC.addColorStop(0, rgbaRgb(A3, 0.95));
+      coreC.addColorStop(0.35, rgbaRgb(A1, 0.7));
+      coreC.addColorStop(1, rgbaRgb(A1, 0));
+      ctx.fillStyle = coreC;
+      ctx.beginPath(); ctx.arc(cx, cy, R * 0.42 * (1 + ampVal * 0.18), 0, Math.PI * 2); ctx.fill();
+    } else if (styleId === 'pearl') {
+      /* 珍珠球：北欧冷雾，磨砂白球 + 冷蓝薄荷内核 + 细轨道 */
+      var pr = R * (1 + Math.sin(t * 1.15) * 0.012 + ampVal * 0.03);
+      ctx.save();
+      ctx.translate(cx, cy + pr * 1.16); ctx.scale(1, 0.2); ctx.translate(-cx, -(cy + pr * 1.16));
+      var shP = ctx.createRadialGradient(cx, cy + pr * 1.16, 0, cx, cy + pr * 1.16, pr * 0.95);
+      shP.addColorStop(0, 'rgba(60,90,140,0.24)');
+      shP.addColorStop(1, 'rgba(60,90,140,0)');
+      ctx.fillStyle = shP;
+      ctx.beginPath(); ctx.arc(cx, cy + pr * 1.16, pr * 0.95, 0, Math.PI * 2); ctx.fill();
+      ctx.restore();
+      var pg = ctx.createRadialGradient(cx - pr * 0.34, cy - pr * 0.38, pr * 0.05, cx, cy, pr);
+      pg.addColorStop(0, '#ffffff');
+      pg.addColorStop(0.34, '#f1f5fc');
+      pg.addColorStop(0.68, '#d3dff0');
+      pg.addColorStop(1, '#a6bad8');
+      ctx.fillStyle = pg;
+      ctx.beginPath(); ctx.arc(cx, cy, pr, 0, Math.PI * 2); ctx.fill();
+      ctx.globalCompositeOperation = 'source-atop';
+      var ic = ctx.createRadialGradient(cx - pr * 0.1, cy - pr * 0.12, 0, cx, cy, pr * 0.8);
+      ic.addColorStop(0, 'rgba(122,168,255,0.9)');
+      ic.addColorStop(0.45, 'rgba(183,164,255,0.5)');
+      ic.addColorStop(1, 'rgba(143,227,217,0)');
+      ctx.fillStyle = ic;
+      ctx.beginPath(); ctx.arc(cx, cy, pr, 0, Math.PI * 2); ctx.fill();
+      ctx.globalCompositeOperation = 'source-over';
+      ctx.strokeStyle = 'rgba(120,150,200,0.32)'; ctx.lineWidth = 1.2;
+      ctx.beginPath(); ctx.arc(cx, cy, pr - 0.6, 0, Math.PI * 2); ctx.stroke();
+      ctx.save(); ctx.translate(cx, cy); ctx.rotate(-0.32);
+      ctx.beginPath(); ctx.ellipse(0, 0, pr * 1.2, pr * 0.34, 0, 0, Math.PI * 2);
+      ctx.strokeStyle = 'rgba(76,125,255,0.28)'; ctx.lineWidth = 1.2; ctx.stroke();
+      ctx.restore();
+      var hg = ctx.createRadialGradient(cx - pr * 0.36, cy - pr * 0.42, 0, cx - pr * 0.36, cy - pr * 0.42, pr * 0.44);
+      hg.addColorStop(0, 'rgba(255,255,255,0.8)');
+      hg.addColorStop(1, 'rgba(255,255,255,0)');
+      ctx.fillStyle = hg;
+      ctx.beginPath(); ctx.arc(cx - pr * 0.36, cy - pr * 0.42, pr * 0.44, 0, Math.PI * 2); ctx.fill();
     } else {
       // classic 升级为浅蓝流光球
       ctx.save();
@@ -3912,13 +4581,16 @@
       }
       ctx.restore();
     }
+
+    /* 状态动效画在球体之上：待机 / 聆听 / 思考 / 回复，四种状态一眼分得开 */
+    drawPhaseFx(ctx, cx, cy, R, t, phase, ampVal, fxC);
   }
 
   function drawOrb(now) {
     if (!cw || !ch) return;
-    // 待机时定格在一个静态画面：不呼吸、不旋转、不跟环境声音波动。
-    // 只有唤醒命中/PTT/朗读/思考等真实交互阶段才使用推进的时间轴。
-    var renderNow = state.phase === 'idle' ? 0 : now;
+    // 待机也要有呼吸感：小球缓慢自转、光晕起伏，看上去是「醒着的，只是没在忙」。
+    // （以前待机直接定格在 t=0，进中控台第一眼是一张死图。）
+    var renderNow = now;
     var t = renderNow / 1000;
     var mic = clamp(state.micLevel || 0, 0, 1);
     var speak = clamp(state.speakPulse || 0, 0, 1);
@@ -3978,5 +4650,8 @@
     drawOrb(now);
   }
   requestAnimationFrame(loop);
+
+  // 首屏就按主题选好小球内核（放在模块最后：那时点阵等常量都就绪了）
+  syncOrbWithTheme(document.documentElement.dataset.theme);
 
 })();

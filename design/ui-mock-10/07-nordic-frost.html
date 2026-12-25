@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>07 北欧冷雾 · Nordic Frost</title>
+<style>
+:root{
+  --bg1:#f5f8fc;--bg2:#e3eaf3;--ink:#1b2430;--ink-2:#5b6878;--ink-3:#93a0b0;
+  --card:#ffffff;--line:rgba(27,36,48,.07);--blue:#4c7dff;
+  --sans:"SF Pro Display",-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+  --mono:ui-monospace,"SF Mono",Menlo,Consolas,monospace;
+}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0}
+body{background:linear-gradient(155deg,var(--bg1),var(--bg2));color:var(--ink);font-family:var(--sans);-webkit-font-smoothing:antialiased;overflow:hidden}
+.wrap{height:100vh;display:grid;grid-template-columns:46% 54%;gap:40px;padding:40px 48px}
+.left{display:flex;flex-direction:column;justify-content:center;padding-left:5%}
+.hello{font-size:13px;color:var(--ink-3);letter-spacing:.14em}
+h1{font-size:44px;font-weight:600;letter-spacing:-.02em;margin:8px 0 28px}
+.orb{width:250px;height:250px;border-radius:50%;position:relative;
+  background:radial-gradient(circle at 32% 28%,#fff 0,#f2f6fd 28%,#d3dff0 60%,#a6bad8 100%);
+  box-shadow:0 34px 80px rgba(60,90,140,.26),inset 0 -20px 44px rgba(92,122,172,.32),inset 0 12px 30px #fff}
+.orb::before{content:"";position:absolute;inset:56px;border-radius:50%;background:radial-gradient(circle at 40% 35%,#7aa8ff,#b7a4ff 58%,#8fe3d9);filter:blur(16px);opacity:.9}
+.orb::after{content:"";position:absolute;inset:-24px;border-radius:50%;border:1px solid rgba(40,70,120,.10)}
+.pill{align-self:flex-start;margin-top:28px;display:flex;gap:9px;align-items:center;background:#fff;border-radius:999px;padding:9px 16px;font-size:13px;color:var(--ink-2);box-shadow:0 8px 24px rgba(40,70,120,.08)}
+.pill i{width:8px;height:8px;border-radius:50%;background:var(--blue);box-shadow:0 0 0 5px rgba(76,125,255,.16)}
+.pill b{font-weight:600;color:var(--ink)}
+.say{margin-top:22px;max-width:520px}
+.say .me{font-size:13.5px;color:var(--ink-3)}
+.say .ai{font-size:22px;line-height:1.6;margin-top:8px;font-weight:500}
+.composer{margin-top:26px;display:flex;align-items:center;gap:12px;background:#fff;border-radius:999px;padding:9px 10px 9px 20px;box-shadow:0 12px 34px rgba(40,70,120,.10);max-width:520px}
+.composer span{flex:1;color:var(--ink-3);font-size:14px}
+.composer i{width:36px;height:36px;border-radius:50%;display:grid;place-items:center;font-style:normal;background:#f1f5fb;color:var(--ink-2);font-size:14px}
+.composer i.go{background:var(--ink);color:#fff}
+.right{display:flex;flex-direction:column;gap:18px;justify-content:center;padding-right:4%}
+.card{background:var(--card);border-radius:28px;padding:22px 24px;box-shadow:0 18px 50px rgba(40,70,120,.08);border:1px solid rgba(255,255,255,.9)}
+.card-head{display:flex;align-items:baseline;gap:10px;margin-bottom:12px}
+.card-head h2{margin:0;font-size:15px;font-weight:600}
+.card-head span{font-size:12px;color:var(--ink-3)}
+.card-head em{margin-left:auto;font-style:normal;font-size:12px;color:var(--blue)}
+.row{display:flex;align-items:center;gap:14px;padding:11px 0;border-top:1px solid var(--line)}
+.row:first-of-type{border-top:0}
+.row b{font-size:14px;font-weight:500;flex:1}
+.row small{font-size:12px;color:var(--ink-3)}
+.ring{width:26px;height:26px;border-radius:50%;background:conic-gradient(var(--blue) 62%,#e6ecf5 0);
+  -webkit-mask:radial-gradient(circle,transparent 55%,#000 56%);mask:radial-gradient(circle,transparent 55%,#000 56%);flex:none}
+.ring.s{background:conic-gradient(var(--blue) 12%,#e6ecf5 0)}
+.ring.q{border:1.5px dashed #c3ccd8;background:none;-webkit-mask:none;mask:none}
+.btn{font-size:12.5px;padding:6px 14px;border-radius:999px;background:#eef3fb;color:var(--ink-2)}
+.btn.pri{background:var(--ink);color:#fff}
+.dev{display:flex;gap:10px}
+.dev div{flex:1;background:#f4f7fb;border-radius:18px;padding:12px 14px;font-size:12.5px;color:var(--ink-2)}
+.dev b{display:block;color:var(--ink);font-size:14px;margin-bottom:3px}
+</style>
+<link rel="stylesheet" href="motion.css">
+<link rel="stylesheet" href="orbs.css">
+<style>
+:root{--m-bg:#f4f7fb;--m-bg-2:#f4f7fb;--m-bg-solid:#fff;--m-line:rgba(27,36,48,.08);--m-text:#1b2430;--m-dim:#5b6878;--m-faint:#93a0b0;
+  --m-accent:#4c7dff;--m-accent-soft:rgba(76,125,255,.12);--m-radius:24px;--m-view:#e9eef6;--m-shadow:0 20px 60px rgba(40,70,120,.14)}
+body .main{align-items:flex-start}
+</style>
+<script>window.MOCK={core:'.left'};</script>
+<script src="motion.js" defer></script>
+<script src="orbs.js" defer></script>
+</head>
+<body>
+<div class="wrap">
+  <section class="left">
+    <div class="hello">12月22日 · 星期二 · 14:32</div>
+    <h1>下午好，N0ts</h1>
+    <div class="orb" data-orb="07"></div>
+    <div class="pill"><i></i><b>正在聆听</b>说「小坚果」或点小球说话</div>
+    <div class="say">
+      <div class="me">你 · 今天有什么任务？</div>
+      <div class="ai">两件：下午的同步检查，还有等你确认的备份。</div>
+    </div>
+    <div class="composer"><span>说点什么…</span><i>＋</i><i>🎙</i><i class="go">↑</i></div>
+  </section>
+
+  <section class="right">
+    <div class="card">
+      <div class="card-head"><h2>在办</h2><span>4 项</span><em>全部</em></div>
+      <div class="row"><i class="ring"></i><b>同步检查 · 电脑 ↔ 手机</b><small>运行中 62%</small></div>
+      <div class="row"><i class="ring q"></i><b>备份到 NAS</b><small>等待确认</small></div>
+      <div class="row"><i class="ring q"></i><b>整理周报草稿</b><small>排队中</small></div>
+      <div class="row"><i class="ring s"></i><b>抓取竞品更新</b><small>12%</small></div>
+    </div>
+    <div class="card">
+      <div class="card-head"><h2>待你确认</h2><span>3 项</span></div>
+      <div class="row"><b>删除 12 个临时文件</b><span class="btn pri">批准</span><span class="btn">拒绝</span></div>
+      <div class="row"><b>给张三发飞书消息</b><span class="btn pri">批准</span><span class="btn">拒绝</span></div>
+      <div class="row"><b>执行 npm run dist</b><span class="btn pri">批准</span><span class="btn">拒绝</span></div>
+    </div>
+    <div class="card">
+      <div class="card-head"><h2>设备与自动化</h2><span>3/3 在线</span></div>
+      <div class="dev">
+        <div><b>主机</b>MiniMax-M3 · 额度 78%</div>
+        <div><b>笔记本</b>已同步 2 分钟前</div>
+        <div><b>手机</b>语音链路 180ms</div>
+      </div>
+    </div>
+  </section>
+</div>
+</body>
+</html>

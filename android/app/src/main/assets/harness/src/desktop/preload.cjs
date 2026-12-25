@@ -17,6 +17,12 @@ contextBridge.exposeInMainWorld('n0tsDesktop', {
   token,
   platform: process.platform,
   versions: { electron: process.versions.electron, chrome: process.versions.chrome },
+  windowControl: (action) => ipcRenderer.invoke('n0ts:window-control', action),
+  windowState: () => ipcRenderer.invoke('n0ts:window-state'),
+  onWindowState: (callback) => {
+    ipcRenderer.on('n0ts:window-state', (_event, state) => callback(state));
+  },
+  consoleWindowPresence: () => ipcRenderer.sendSync('n0ts:console-window-presence'),
   openExternal: (url) => ipcRenderer.invoke('n0ts:open-external', url),
   selectFolder: () => ipcRenderer.invoke('n0ts:select-folder'),
   setAutoLaunch: (enabled) => ipcRenderer.invoke('n0ts:set-auto-launch', enabled),

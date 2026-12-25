@@ -58,7 +58,6 @@ const SCHEDULE_STATUS = {
 const ROUTES = [
   ['assistant', '对话'],
   ['approvals', '审批'],
-  ['console', '办公室'],
   ['automation', '自动化'],
   ['flows', '流程'],
   ['memory', '记忆'],
@@ -69,7 +68,6 @@ const ROUTES = [
 const PAGE_META = {
   assistant: ['对话', '和它说一句话，它自己决定做什么'],
   approvals: ['审批', '需要你决定的动作，手机和电脑共用同一个收件箱'],
-  console: ['办公室', '所有会话的实时状态'],
   connect: ['连接', '设备与渠道：把手机、电脑和 IM 接进来'],
   memory: ['记忆', '它记住的关于你的事，所有设备同步'],
   automation: ['自动化', '定时任务、技能与 MCP 配置'],
@@ -353,12 +351,9 @@ function toolDigest(name, args) {
 }
 
 /** 展开后的详细信息：参数 + 这次实际做了什么、结果是什么。 */
-const EMBED_CHAT = new URLSearchParams(location.search).get('embed') === 'chat';
-
 const state = {
   token: localStorage.getItem('n0ts.token') || '',
   route: 'assistant',
-  mode: localStorage.getItem('n0ts.mode') === 'console' ? 'console' : 'software',
   bootstrap: null,
   server: null,
   devices: [],
@@ -446,11 +441,23 @@ const state = {
     defs: [],
     runs: [],
     loading: false,
+    // 视图正在加载时为 true：这时 refreshFlows 不许再触发整页重绘，
+    // 否则 render ↔ refreshFlows 会互相调用，页面永远停在骨架屏。
+    loadingView: false,
     updatedAt: '',
     openRunId: '',
     timer: null,
   },
 };
+
+// 中控台和外层输入框共用 n0ts.approvalMode：另一扇窗口切「完全权限」时同步到这里。
+window.addEventListener('storage', (event) => {
+  if (event.key !== 'n0ts.approvalMode') return;
+  const next = event.newValue === 'auto' ? 'auto' : 'ask';
+  if (state.chat.approvalMode === next) return;
+  state.chat.approvalMode = next;
+  window.dispatchEvent(new CustomEvent('n0ts:approval-mode', { detail: next }));
+});
 
 const $ = (selector, root = document) => root.querySelector(selector);
 const view = () => $('#view');
@@ -458,45 +465,178 @@ const view = () => $('#view');
 const UI = window.NutUI || {};
 const Brand = window.NutBrand || {};
 
+/* ------------------------- 桌面一体化标题栏按钮 ------------------------- */
+
+if (window.n0tsDesktop?.isDesktop && typeof window.n0tsDesktop.windowControl === 'function') {
+  const applyWindowState = (snapshot) => {
+    document.documentElement.classList.toggle('window-maximized', Boolean(snapshot?.maximized));
+    const maxButton = $('#window-max');
+    if (!maxButton) return;
+    const maximized = Boolean(snapshot?.maximized);
+    const label = maximized ? '还原' : '最大化';
+    maxButton.title = label;
+    maxButton.setAttribute('aria-label', label);
+  };
+  $('#window-min')?.addEventListener('click', () => { void window.n0tsDesktop.windowControl('minimize'); });
+  $('#window-max')?.addEventListener('click', async () => {
+    try { applyWindowState(await window.n0tsDesktop.windowControl('toggle-maximize')); } catch { /* ignore */ }
+  });
+  $('#window-close')?.addEventListener('click', () => { void window.n0tsDesktop.windowControl('close'); });
+  window.n0tsDesktop.windowState?.().then(applyWindowState).catch(() => {});
+  window.n0tsDesktop.onWindowState?.((snapshot) => applyWindowState(snapshot));
+}
+
 /* --------------------------------- 主题 --------------------------------- */
 
 const THEME_KEY = 'n0ts.theme';
+/* 与中控台共用同一套主题：id 写进 localStorage 与软件配置，跨窗口同步。
+   只剩两套新版主题（磷光终端 / 北欧冷雾），老的以太蓝、瑞士浅蓝已经下线。
+   主题 id 仍叫 amber 是为了兼容老配置里的值，实际配色已经是磷光绿终端。 */
+const THEME_LIST = [
+  { id: 'amber', name: '磷光终端', icon: '◉', meta: '#030704', desc: '深色 · 磷光绿终端' },
+  { id: 'frost', name: '北欧冷雾', icon: '❄', meta: '#f5f8fc', desc: '浅色 · 冷调蓝白' },
+];
+/* 老版本存过的 id：dark / ether 归到琥珀，light 归到冷雾，保证升级后不留老页面。 */
+const LEGACY_THEME = { dark: 'amber', ether: 'amber', light: 'frost' };
+/* 标签页图标跟着主题换：暗色用磷光牌，浅色用冷雾牌（各有独立的一套 SVG / PNG）。 */
+const FAVICON_SETS = {
+  amber: {
+    svg: '/favicon.svg?v=3',
+    png: {
+      'favicon-16': '/favicon-16.png?v=3',
+      'favicon-32': '/favicon-32.png?v=3',
+      'favicon-64': '/favicon.png?v=3',
+    },
+  },
+  frost: {
+    svg: '/favicon-frost.svg?v=3',
+    png: {
+      'favicon-16': '/favicon-frost-16.png?v=3',
+      'favicon-32': '/favicon-frost-32.png?v=3',
+      'favicon-64': '/favicon-frost.png?v=3',
+    },
+  },
+};
+function themeById(id) {
+  return THEME_LIST.find((t) => t.id === id) || null;
+}
+function normalizeTheme(id) {
+  if (themeById(id)) return id;
+  return LEGACY_THEME[id] || THEME_LIST[0].id;
+}
 
 function applyTheme(theme, persist = true) {
-  const next = theme === 'light' ? 'light' : 'dark';
+  const next = normalizeTheme(theme);
   document.documentElement.dataset.theme = next;
-  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', next === 'light' ? '#f3f6fa' : '#050a0f');
-  const icon = $('#theme-icon');
-  const label = $('#theme-label');
-  if (icon) icon.textContent = next === 'light' ? '☀' : '☾';
-  if (label) label.textContent = next === 'light' ? '浅色' : '深色';
-  if (persist) localStorage.setItem(THEME_KEY, next);
-  try {
-    $('.office-frame')?.contentWindow?.postMessage({ type: 'n0ts:theme', theme: next }, location.origin);
-  } catch {
-    /* iframe 未就绪 */
+  const def = themeById(next);
+  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', def?.meta || '#050a0f');
+  const fav = FAVICON_SETS[next];
+  if (fav) {
+    const svgLink = document.getElementById('favicon-svg');
+    if (svgLink) svgLink.setAttribute('href', fav.svg);
+    Object.keys(fav.png).forEach((id) => {
+      const el = document.getElementById(id);
+      if (el) el.setAttribute('href', fav.png[id]);
+    });
   }
+  if (persist) localStorage.setItem(THEME_KEY, next);
+  document.dispatchEvent(new CustomEvent('n0ts:theme', { detail: { theme: next } }));
 }
 
 /** 主题除了本地 localStorage，还写进软件数据，换端口/重装/清缓存也能恢复。 */
 function saveThemeToServer(theme) {
-  if (theme !== 'dark' && theme !== 'light') return;
+  theme = normalizeTheme(theme);
   api('/api/config', { method: 'PUT', body: { ui: { theme } } }).catch(() => {});
 }
 
-function toggleTheme() {
-  const next = document.documentElement.dataset.theme === 'light' ? 'dark' : 'light';
-  applyTheme(next);
-  saveThemeToServer(next);
+/* 主题切换放在「设置 → 外观」：每套主题一张带预览的小卡片，点一下就切。
+   预览图是真的界面截图（scripts/make-theme-previews.cjs 生成），
+   不是手画示意图 —— 一眼就能看出配色、提示符、气泡长什么样。
+   卡片右下角的「预览」会弹窗，弹窗里能看到中控台和对话页两个界面。 */
+function themeCards() {
+  const current = document.documentElement.dataset.theme || 'amber';
+  const switchTo = (id) => {
+    if (document.documentElement.dataset.theme === id) return;
+    applyTheme(id);
+    saveThemeToServer(id);
+    toast(`主题已切换：${themeById(id)?.name || id}`);
+    render({ silent: true });
+  };
+  return h('div', { class: 'theme-grid' },
+    ...THEME_LIST.map((t) => h('div', {
+      class: `theme-card${t.id === current ? ' active' : ''}`,
+      'data-theme': t.id,
+    },
+      h('button', {
+        type: 'button',
+        class: 'theme-card-main',
+        title: `切换到${t.name}`,
+        onclick: () => switchTo(t.id),
+      },
+        h('span', { class: 'theme-card-shot' },
+          h('img', { src: `/theme-preview-${t.id}.png?v=2`, alt: `${t.name} 主题预览`, loading: 'lazy' }),
+        ),
+        h('span', { class: 'theme-card-foot' },
+          h('span', { class: 'theme-card-name' }, t.name),
+          h('span', { class: 'theme-card-desc' }, t.desc || ''),
+        ),
+      ),
+      h('div', { class: 'theme-card-bar' },
+        h('span', { class: 'theme-card-state' }, t.id === current ? '当前使用' : '点卡片切换'),
+        h('button', {
+          type: 'button',
+          class: 'theme-card-preview-btn',
+          title: '看看中控台和对话页长什么样',
+          onclick: () => openThemePreview(t.id),
+        }, '预览'),
+      ),
+    )),
+  );
 }
 
-applyTheme(localStorage.getItem(THEME_KEY) || 'dark', false);
+/** 主题预览弹窗：中控台 + 对话页两个界面的真实截图。 */
+function openThemePreview(themeId) {
+  const theme = themeById(themeId);
+  if (!theme) return;
+  const current = document.documentElement.dataset.theme;
+  const shot = (file, label) => h('figure', { class: 'tp-shot' },
+    h('img', { src: `/theme-preview-${file}?v=1`, alt: `${theme.name} ${label}` }),
+    h('figcaption', {}, label),
+  );
+  openModal(h('div', { class: 'theme-preview' },
+    h('div', { class: 'tp-head' },
+      h('h3', {}, `${theme.name}`),
+      h('span', { class: 'muted small' }, theme.desc || ''),
+    ),
+    h('div', { class: 'tp-grid' },
+      shot(`deck-${theme.id}.png`, '中控台'),
+      shot(`${theme.id}.png`, '对话页'),
+    ),
+    h('div', { class: 'tp-foot' },
+      h('span', { class: 'muted small' }, current === theme.id ? '这套就是当前主题。' : '还不是当前主题。'),
+      h('div', { class: 'row', style: 'gap:8px;flex:none' },
+        h('button', { class: 'ghost', onclick: () => closeModal() }, '关闭'),
+        current === theme.id ? null : h('button', {
+          class: 'primary',
+          onclick: () => {
+            applyTheme(theme.id);
+            saveThemeToServer(theme.id);
+            toast(`主题已切换：${theme.name}`);
+            closeModal();
+            render({ silent: true });
+          },
+        }, '用这套主题'),
+      ),
+    ),
+  ), { dismissable: true, className: 'theme-preview-host' });
+}
+
+applyTheme(localStorage.getItem(THEME_KEY) || 'amber', false);
 window.addEventListener('storage', (event) => {
-  if (event.key === THEME_KEY && (event.newValue === 'light' || event.newValue === 'dark')) {
+  if (event.key === THEME_KEY && event.newValue) {
     applyTheme(event.newValue, false);
   }
 });
-$('#theme-toggle')?.addEventListener('click', toggleTheme);
 $('#command-deck-open')?.addEventListener('click', () => {
   if (window.n0tsDesktop?.openConsole) {
     window.n0tsDesktop.openConsole().catch((err) => toast(`中控台打开失败：${err.message}`, true));
@@ -525,29 +665,8 @@ applySidebarCollapsed(localStorage.getItem(SIDEBAR_KEY) === '1', false);
 
 /* -------------------------------- 模式 --------------------------------- */
 
-const MODE_KEY = 'n0ts.mode';
-
-/** 软件模式 / 办公室模式：办公室模式整页都是办公室，不再有侧边栏。 */
-function applyMode(mode, persist = true) {
-  const next = mode === 'console' ? 'console' : 'software';
-  state.mode = next;
-  document.body.dataset.mode = next;
-  $('#app')?.setAttribute('data-mode', next);
-  if (persist) localStorage.setItem(MODE_KEY, next);
-  closeMobileSidebar();
-  const toggle = $('#console-toggle');
-  if (toggle) {
-    toggle.title = next === 'console' ? '返回软件模式' : '进入办公室模式';
-    toggle.setAttribute('aria-pressed', next === 'console' ? 'true' : 'false');
-  }
-}
-
-function toggleMode() {
-  if (state.route === 'console') navigate('assistant');
-  else navigate('console');
-}
-
-$('#console-toggle')?.addEventListener('click', toggleMode);
+/* 办公室模式已经下线：以前这里在「软件模式 / 办公室模式」之间切，
+   现在只剩软件本身，中控台是独立窗口（command-deck.html），不在主窗口里切路由。 */
 
 /* --------------------------------- DOM --------------------------------- */
 
@@ -709,11 +828,27 @@ function menuSelect({
   const placePopup = () => {
     if (!root.classList.contains('open')) return;
     const rect = button.getBoundingClientRect();
-    const height = Math.min(popup.scrollHeight || 240, 300);
-    const below = window.innerHeight - rect.bottom - 12;
-    const above = rect.top - 12;
-    // 默认向下；只有下面放不下、上面更宽裕时才翻上去。
-    root.classList.toggle('drop-up', below < Math.min(height, 220) && above > below);
+    // 固定到视口层：不再被 .view/.chat-composer/.main 的 overflow 或层叠上下文裁掉。
+    popup.style.position = 'fixed';
+    popup.style.left = '0px';
+    popup.style.top = '0px';
+    popup.style.right = 'auto';
+    popup.style.bottom = 'auto';
+    const width = popup.offsetWidth || 280;
+    const height = popup.offsetHeight || Math.min(popup.scrollHeight || 240, 300);
+    const gap = 8;
+    const edge = 12;
+    let left = root.classList.contains('align-right') ? rect.right - width : rect.left;
+    left = Math.max(edge, Math.min(left, window.innerWidth - width - edge));
+    let top = rect.bottom + gap;
+    // 底部输入框优先向上翻，避免下拉菜单只露出半截或贴在窗沿外。
+    if (window.innerHeight - top - edge < height) {
+      const above = rect.top - gap - height;
+      if (above >= edge || rect.top > window.innerHeight - rect.bottom) top = Math.max(edge, above);
+    }
+    if (top + height > window.innerHeight - edge) top = Math.max(edge, window.innerHeight - height - edge);
+    popup.style.left = Math.round(left) + 'px';
+    popup.style.top = Math.round(top) + 'px';
   };
 
   const open = () => {
@@ -724,6 +859,7 @@ function menuSelect({
     const visible = filtered();
     activeIndex = Math.max(0, visible.findIndex((item) => item.value === current));
     render();
+    placePopup();
     requestAnimationFrame(placePopup);
     if (!onPlace) {
       onPlace = () => placePopup();
@@ -731,7 +867,7 @@ function menuSelect({
       window.addEventListener('scroll', onPlace, true);
     }
     onDoc = (pointer) => {
-      if (!root.contains(pointer.target)) close();
+      if (!root.contains(pointer.target) && !popup.contains(pointer.target)) close();
     };
     document.addEventListener('pointerdown', onDoc, true);
     // 手机上下拉框一打开就聚焦搜索会立刻弹键盘，把模型列表挡掉一半；
@@ -896,6 +1032,8 @@ function commandPalette(input, commands) {
 
   const execute = (command) => {
     input.value = '';
+    // 派发一次 input：输入框高度要跟着收回去（共用组件靠这个事件重算高度）
+    input.dispatchEvent(new Event('input', { bubbles: true }));
     filtered = [];
     render();
     command.run();
@@ -1078,7 +1216,7 @@ async function boot() {
     history.replaceState(null, '', `${location.pathname}${location.search}`);
   }
 
-  // 桌面端的 iframe 里拿不到 preload 注入的 token，办公室会把 token 带在地址上。
+  // 桌面端的 iframe 里拿不到 preload 注入的 token，内嵌页会把 token 带在地址上。
   const queryToken = new URLSearchParams(location.search).get('token');
   if (queryToken) state.token = queryToken;
 
@@ -1113,15 +1251,10 @@ async function boot() {
     showLogin();
     return;
   }
-  if (EMBED_CHAT) {
-    document.body.classList.add('embed-chat');
-    const theme = new URLSearchParams(location.search).get('theme');
-    if (theme === 'dark' || theme === 'light') applyTheme(theme, false);
-  }
   showApp();
   window.NutBotNative?.onReady?.();
   // 先把当前页渲染出来（有骨架屏/缓存），不要让用户先看到“只有侧栏和标题、正文空白”的一帧。
-  if (!EMBED_CHAT) navigate(location.hash.slice(1) || (state.mode === 'console' ? 'console' : 'assistant'), { push: false });
+  navigate(location.hash.slice(1) || 'assistant', { push: false });
   await refreshAll();
   startApprovalsPolling();
   void refreshFlows();
@@ -1136,10 +1269,10 @@ async function boot() {
     renderUpdateBadge();
   });
   window.n0tsDesktop?.onOpenSession?.((sid) => {
-    void openSessionFromOffice(sid || 'main');
+    void openSessionById(sid || 'main');
   });
   window.n0tsDesktop?.onNavigate?.((route) => {
-    if (['assistant', 'console', 'models', 'settings'].includes(route)) navigate(route);
+    if (['assistant', 'models', 'settings'].includes(route)) navigate(route);
   });
   window.n0tsDesktop?.onNotifyChanged?.((enabled) => {
     state.notifyEnabled = Boolean(enabled);
@@ -1161,13 +1294,7 @@ async function boot() {
     })
     .catch(() => {});
   connectEvents();
-  if (EMBED_CHAT) {
-    const sid = new URLSearchParams(location.search).get('sid') || 'main';
-    await openSessionFromOffice(sid);
-    try { window.parent.postMessage({ type: 'n0ts:embed-ready' }, location.origin); } catch { /* 非 iframe */ }
-    return;
-  }
-  navigate(location.hash.slice(1) || (state.mode === 'console' ? 'console' : 'assistant'), { push: false });
+  navigate(location.hash.slice(1) || 'assistant', { push: false });
 }
 
 function storeToken(token) {
@@ -1222,12 +1349,16 @@ async function refreshAll() {
       localStorage.setItem('n0ts.notify', state.notifyEnabled ? '1' : '0');
       localStorage.setItem('n0ts.balanceNotify', state.balanceNotify ? '1' : '0');
       const theme = data?.ui?.theme;
-      if (theme === 'dark' || theme === 'light') {
+      if (theme && themeById(normalizeTheme(theme))) {
         applyTheme(theme);
       } else {
-        // 老版本只存了 localStorage：第一次启动时把已有选择迁移到软件数据里。
+        // 服务端还没存过主题：以本地偏好为准，并把它迁移进软件数据。
+        // 注意别用 normalizeTheme 判空——空值会回落成默认主题，把本地选择顶掉。
         const local = localStorage.getItem(THEME_KEY);
-        if (local === 'dark' || local === 'light') saveThemeToServer(local);
+        if (local && themeById(normalizeTheme(local))) {
+          applyTheme(local);
+          saveThemeToServer(local);
+        }
       }
     }).catch(() => {}),
   ]);
@@ -1442,14 +1573,6 @@ async function refreshOnlineDevices() {
 
 /** 侧边栏角标：只显示需要用户处理的会话。 */
 function renderNavBadges() {
-  const tasks = state.chat.sessions?.tasks || [];
-  const count = tasks.filter((task) => !task.archived && ['waiting', 'blocked', 'review'].includes(task.status)).length;
-  const badge = document.getElementById('nav-badge-office');
-  if (badge) {
-    badge.textContent = count ? String(count) : '';
-    badge.classList.toggle('hidden', !count);
-    badge.title = count ? `${count} 个会话待处理` : '';
-  }
   const approvals = (state.approvals?.items || []).length;
   const approvalBadge = document.getElementById('nav-badge-approvals');
   if (approvalBadge) {
@@ -1525,28 +1648,6 @@ function startMemoryPolling() {
   }, 10_000);
 }
 
-/** 办公室底栏：软件层面的实时状态，不只显示聊天元信息。 */
-function renderOfficeFooter() {
-  const node = $('#app-status');
-  if (!node) return;
-  const tasks = (state.chat.sessions?.tasks || []).filter((task) => !task.archived);
-  const active = tasks.filter((task) => ['running', 'waiting', 'review', 'blocked'].includes(task.status));
-  const pending = tasks.filter((task) => ['waiting', 'blocked'].includes(task.status)).length;
-  const devices = state.devices || [];
-  const online = devices.filter((device) => device.online !== false).length;
-  const syncText = state.server
-    ? (state.server.connected ? '服务器已连接' : '本地可用 · 服务器离线')
-    : (state.conn?.online === false ? '重连中' : '实时同步');
-  const left = h('span', { class: 'app-status-left' },
-    `办公室 · ${syncText} · ${tasks.length} 个会话 · ${active.length} 个活跃 · ${pending} 个待处理`,
-  );
-  const right = h('span', { class: 'app-status-right' },
-    h('span', { class: `dot ${online ? 'on' : 'off'}`, title: online ? '实时同步已连接' : '等待连接' }),
-    h('span', {}, `${online} 台设备在线`),
-  );
-  node.replaceChildren(left, right);
-}
-
 function renderChrome() {
   const harness = state.bootstrap?.harness;
   // 产品名固定「坚果助手」；助手自己的名字（人格）放在副标题里，避免混淆。
@@ -1554,6 +1655,10 @@ function renderChrome() {
   const assistantName = harness?.name || harness?.persona?.name || '坚果';
   $('#brand-name').textContent = assistantName;
   $('#brand-sub').textContent = state.bootstrap?.device?.name || '本机';
+  /* 新版对话页（北欧冷雾）消息上方要标助理名字，跟着这里的助手名走。
+     content 只认字符串，所以额外存一份带引号的，裸中文 ident 是无效值。 */
+  document.documentElement.style.setProperty('--chat-agent', assistantName);
+  document.documentElement.style.setProperty('--chat-agent-label', JSON.stringify(assistantName));
   document.title = `${assistantName} · NutBot`;
   // 左下角：只显示「在线设备」，本机也在其中，不再单独堆地址。
   renderOnlineDevices();
@@ -1569,7 +1674,6 @@ function renderChrome() {
   renderNavBadges();
   renderUpdateBadge();
   renderBalanceWidget();
-  if (state.route === 'console') renderOfficeFooter();
   if (state.route !== 'assistant') document.getElementById('approval-layer')?.classList.add('hidden');
 }
 
@@ -1597,7 +1701,6 @@ function connectEvents() {
   });
   source.addEventListener('state.updated', () => {
     if (['memory', 'automation', 'settings'].includes(state.route)) render({ silent: true });
-    if (state.route === 'console') scheduleSessionRefresh();
   });
   source.addEventListener('schedule.updated', () => {
     if (state.route === 'automation') render({ silent: true });
@@ -1634,6 +1737,7 @@ function connectEvents() {
       queueVoiceSpeech(payload.text || '', {
         local: payload.local === true || payload.ack === true,
         speechId: payload.speechId || '',
+        consoleOpen: payload.consoleOpen,
       });
       return;
     }
@@ -1757,10 +1861,10 @@ function sendSystemNotification({ title, body, sid = 'main', tag = '' }) {
   }
   if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return false;
   try {
-    const note = new Notification(named, { body, tag: tag || undefined, icon: '/icon.png?v=2' });
+    const note = new Notification(named, { body, tag: tag || undefined, icon: '/icon.png?v=3' });
     note.onclick = () => {
       window.focus();
-      if (sid && sid !== 'main') void openSessionFromOffice(sid);
+      if (sid && sid !== 'main') void openSessionById(sid);
       note.close();
     };
     return true;
@@ -1845,7 +1949,6 @@ function trackSessionStatuses(tasks) {
 function setConn(online, text) {
   state.conn = { online: Boolean(online), text: String(text || '') };
   renderOnlineDevices();
-  if (state.route === 'console') renderOfficeFooter();
 }
 
 /**
@@ -1891,31 +1994,18 @@ function normalizeRoute(route) {
     return 'connect';
   }
   if (route === 'models') return 'models';
-  if (route === 'office' || route === 'console') return 'console';
   return ROUTES.some(([id]) => id === route) ? route : 'assistant';
 }
 
 function navigate(route, options = {}) {
   route = normalizeRoute(route);
   state.route = route;
-  applyMode(route === 'console' ? 'console' : 'software', options.push !== false);
   if (options.push !== false) location.hash = route;
   closeMobileSidebar();
   renderChrome();
   // 进入模型/额度相关页面时强制刷新一次，不等 10 秒轮询。
   if (route === 'models') void refreshBalance(true);
   render();
-}
-
-/** 办公室 iframe：把当前登录令牌和主题传进去。 */
-function sendOfficeAuth(frame = $('.office-frame')) {
-  const target = frame?.contentWindow;
-  if (!target) return;
-  target.postMessage({
-    type: 'n0ts:auth',
-    token: state.token,
-    theme: document.documentElement.dataset.theme || 'dark',
-  }, location.origin);
 }
 
 function focusAssistantComposer() {
@@ -1931,8 +2021,8 @@ function focusAssistantComposer() {
   if (shouldAutoFocusInput()) setTimeout(() => $('#chat-input')?.focus(), 120);
 }
 
-/** 从办公室进入某个会话：先切会话，再渲染对话页。 */
-async function openSessionFromOffice(sid) {
+/** 打开某个会话：先切会话，再渲染对话页。 */
+async function openSessionById(sid) {
   const id = String(sid || 'main');
   if (id !== 'main') {
     if (!(state.chat.sessions.tasks || []).some((task) => task.id === id)) {
@@ -2011,7 +2101,6 @@ async function render(options = {}) {
   if (!container) return;
   const route = state.route;
   container.classList.toggle('chat-view', route === 'assistant');
-  container.classList.toggle('office-view', route === 'console');
   const activeId = document.activeElement?.id || '';
   const selection = document.activeElement?.selectionStart ?? null;
   const scroll = container.scrollTop;
@@ -2034,6 +2123,8 @@ async function render(options = {}) {
     if (node) {
       if (route !== 'login') state.pageCache.set(route, { node, at: Date.now() });
       container.replaceChildren(node);
+      /* 页面是动态渲染的，新挂上去的小球要再接管一次。 */
+      window.__orbInit?.();
     }
     if (options.silent) container.scrollTop = scroll;
     if (activeId) {
@@ -2768,11 +2859,12 @@ function runDetailNode(message, tools) {
   return { toggle, panel };
 }
 
-/** 所有消息共用的页脚：时间 / 模型 / token + 详情 + 回复 + 复制。 */
+/** 所有消息共用的页脚：时间 / token + 详情 + 回复 + 复制。
+    页脚里不再挂模型名：每条消息底下都写一遍模型名只是噪音，
+    当前用哪个模型在窗口最下面那行状态栏里写着。 */
 function chatFootNode(message, tools = []) {
   const mine = message.role === 'user';
   const parts = [fmtTime(message.at)];
-  if (message.model) parts.push(message.model);
   const tokens = Number(message.usage?.input || 0) + Number(message.usage?.output || 0);
   if (tokens) parts.push(`${(tokens / 1000).toFixed(1)}k tokens`);
   const detail = !mine && tools.length ? runDetailNode(message, tools) : null;
@@ -3315,11 +3407,6 @@ function currentProviderBalanceText() {
 
 /** 输入框下方的状态行：设备 · 模型 · 服务商余额 · 上一轮步数/工具/token。 */
 function updateChatMeta() {
-  // 办公室有自己的状态栏，不被聊天页的「设备 · 模型 · 工作区」覆盖。
-  if (state.route === 'console') {
-    renderOfficeFooter();
-    return;
-  }
   // 状态信息放在窗口最底部，不挤在输入框里。
   const node = $('#app-status');
   if (!node) return;
@@ -3433,7 +3520,6 @@ async function refreshSessions() {
   renderRunningTasks();
   renderNavBadges();
   renderLiveFlows();
-  if (state.route === 'console') renderOfficeFooter();
   updateThreadHead();
   updateChatMeta();
 }
@@ -3516,7 +3602,10 @@ async function refreshFlows() {
   }
   renderLiveFlows();
   renderNavBadges();
-  if (state.route === 'flows') render({ silent: true });
+  // 流程页里才整页重绘；但视图自己加载时不要重绘：
+  // render() 会再次调用 views.flows() → refreshFlows()，形成互相调用，
+  // 结果是页面永远停在骨架屏，还会以每秒几百次的速度打接口。
+  if (state.route === 'flows' && !state.flows.loadingView) render({ silent: true });
   // 在对话里时，流程消息卡片要跟着进度刷新；按 runId 缓存 body 节点再回填。
   if (state.route === 'assistant' && document.querySelector('.flow-card-body')) {
     refreshFlowCardBodies();
@@ -5632,6 +5721,19 @@ async function uploadChatImage(file) {
   return { sha: data.sha, url: URL.createObjectURL(blob), name: file.name || 'image' };
 }
 
+/** 上传一段纯文本当附件（设计上下文走这条路：卡片挂在输入框上方，不塞进输入框）。 */
+async function uploadChatText(text, name) {
+  const bytes = new TextEncoder().encode(String(text || ''));
+  const response = await fetch('/api/blobs', {
+    method: 'POST',
+    headers: { authorization: `Bearer ${state.token}`, 'content-type': 'text/plain; charset=utf-8' },
+    body: bytes,
+  });
+  const data = await response.json();
+  if (!response.ok || !data?.ok) throw new Error(data?.error?.message || '上传失败');
+  return data.sha;
+}
+
 function renderPendingImages() {
   const box = $('#chat-images');
   if (!box) return;
@@ -5653,18 +5755,35 @@ function renderPendingImages() {
       ),
     ),
     ...state.chat.pendingFiles.map((file, index) =>
-      h('div', { class: 'chat-file-item', title: file.name },
-        h('span', { class: 'chat-file-icon' }, '📎'),
-        h('span', { class: 'chat-file-name' }, file.name),
-        h('button', {
-          type: 'button',
-          title: '移除',
-          onclick: () => {
-            state.chat.pendingFiles.splice(index, 1);
-            renderPendingImages();
-          },
-        }, '×'),
-      ),
+      file.design
+        ? /* 设计上下文：一张卡片，写明抓的是哪个元素、在哪个页面 */
+          h('div', { class: 'chat-design-item', title: file.name },
+            h('span', { class: 'chat-design-icon' }, '⌖'),
+            h('span', { class: 'chat-design-body' },
+              h('span', { class: 'chat-design-title' }, file.title || '设计上下文'),
+              h('span', { class: 'chat-design-sub' }, file.page || ''),
+            ),
+            h('button', {
+              type: 'button',
+              title: '移除',
+              onclick: () => {
+                state.chat.pendingFiles.splice(index, 1);
+                renderPendingImages();
+              },
+            }, '×'),
+          )
+        : h('div', { class: 'chat-file-item', title: file.name },
+          h('span', { class: 'chat-file-icon' }, '📎'),
+          h('span', { class: 'chat-file-name' }, file.name),
+          h('button', {
+            type: 'button',
+            title: '移除',
+            onclick: () => {
+              state.chat.pendingFiles.splice(index, 1);
+              renderPendingImages();
+            },
+          }, '×'),
+        ),
     ),
   );
 }
@@ -5719,7 +5838,9 @@ function queueVoiceSpeech(text, options = {}) {
   const value = String(text || '').trim();
   if (!value || state.voice.muted) return;
   // 中控台打开时由中控台自己播放，主窗口不重复出声。
-  if (state.voice.status?.consoleOpen) return;
+  // 优先用这条事件自带的 consoleOpen：拿上一条状态快照会慢半拍，可能两边同时出声。
+  if (options.consoleOpen === true) return;
+  if (options.consoleOpen === undefined && state.voice.status?.consoleOpen) return;
   const queuedId = String(options.speechId || '');
   state.voice.queue.push({ text: value, local: options.local === true, speechId: queuedId });
   if (queuedId) state.voice.lastQueuedSpeechId = queuedId;
@@ -5986,7 +6107,7 @@ window.NutBotOpenApprovals = () => {
 window.NutBotOpenSession = (sid) => {
   if (!state.bootstrap) return;
   navigate('assistant');
-  void openSessionFromOffice(sid || 'main');
+  void openSessionById(sid || 'main');
 };
 
 /** Android 返回键：先关弹窗 / 抽屉，再交给 WebView 历史。 */
@@ -5999,10 +6120,6 @@ window.NutBotHandleBack = () => {
   if ($('#sidebar')?.classList.contains('open')) {
     closeMobileSidebar();
     return true;
-  }
-  if (state.route === 'console') {
-    const office = document.querySelector('.office-frame')?.contentWindow;
-    if (office && typeof office.NutBotOfficeBack === 'function' && office.NutBotOfficeBack()) return true;
   }
   return false;
 };
@@ -6867,20 +6984,17 @@ function openDetachDialog() {
   ));
 }
 
-const views = {
-  async console() {
-    const theme = document.documentElement.dataset.theme || 'dark';
-    const frame = h('iframe', {
-      class: 'office-frame',
-      src: `/office.html?embed=1&console=1&theme=${encodeURIComponent(theme)}&v=6`,
-      title: '办公室',
-    });
-    frame.addEventListener('load', () => sendOfficeAuth(frame));
-    // iframe 里的脚本可能在 load 前就发 ready；两条路都发一次。
-    setTimeout(() => sendOfficeAuth(frame), 150);
-    return frame;
-  },
+/**
+ * 对话页顶栏右侧的设备信息：新版对话页（琥珀 / 冷雾）在标题后面跟一句在线情况。
+ */
+function chatHeadInfo() {
+  const devices = state.devices || [];
+  const online = devices.filter((device) => device.online !== false).length;
+  if (!online) return '';
+  return `· ${online} 台设备在线`;
+}
 
+const views = {
   async approvals() {
     await refreshApprovals();
     const items = state.approvals?.items || [];
@@ -6929,10 +7043,31 @@ const views = {
     );
   },
 
+  /**
+   * 对话页顶栏右侧的设备信息：新版对话页（琥珀 / 冷雾）在标题后面跟一句在线情况。
+   */
   async assistant() {
     await refreshChat().catch(() => {});
-    const input = h('textarea', { id: 'chat-input', rows: '1', placeholder: '和坚果说点什么…' });
-    const send = h('button', { id: 'chat-send', class: 'primary', title: '发送（Enter）', onclick: () => sendChat() }, '↑');
+    /* 输入框：和中控台共用同一个组件（composer.js）。
+       stack 布局：上面一整行输入，下面一整行选项（左边入口、右边状态/模型/发送）。
+       提示符固定成一列（62px），输入文字的起点和上面消息正文的起点是同一条竖线。 */
+    const composer = window.NutComposer.create({
+      layout: 'stack',
+      prompt: 'NUT>',
+      placeholder: '和坚果说点什么…',
+      inputId: 'chat-input',
+      sendId: 'chat-send',
+      sendClass: 'primary send',
+      sendText: '↑',
+      sendTitle: '发送（Enter）',
+      onSend: () => sendChat(),
+      onAttach: (files) => {
+        for (const file of files) addChatFile(file);
+      },
+      // 斜杠面板开着的时候回车归它，别顺手把消息发了。
+      canSend: () => !document.querySelector('.slash-menu:not(.hidden)'),
+    });
+    const input = composer.input;
     const stop = h('button', { id: 'chat-stop', class: 'ghost sm hidden', onclick: () => stopChat() }, '停止');
     const status = h('span', { id: 'chat-status', class: 'muted small' }, '');
     const fileInput = h('input', { id: 'chat-image-input', type: 'file', multiple: true, class: 'hidden' });
@@ -6957,6 +7092,14 @@ const views = {
         toast(value === 'auto' ? '本轮工具调用将自动批准' : '工具调用会先询问你');
       },
     });
+    const syncApprovalFromOtherWindow = (event) => {
+      if (!approvalMenu.el.isConnected) {
+        window.removeEventListener('n0ts:approval-mode', syncApprovalFromOtherWindow);
+        return;
+      }
+      approvalMenu.set(event.detail);
+    };
+    window.addEventListener('n0ts:approval-mode', syncApprovalFromOtherWindow);
 
     // 模型快切：只列已配置 Key 的供应商。
     const quick = await api('/api/models/quick').catch(() => null);
@@ -7057,34 +7200,10 @@ const views = {
       { name: 'stop', hint: '停止当前回合', run: () => stopChat() },
     ]);
 
-    input.addEventListener('keydown', (event) => {
-      if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
-        // 斜杠面板展开时由它自己处理回车
-        if (!document.querySelector('.slash-menu:not(.hidden)')) {
-          event.preventDefault();
-          sendChat();
-        }
-      }
-    });
-    input.addEventListener('paste', (event) => {
-      const files = [...(event.clipboardData?.items || [])]
-        .filter((item) => item.kind === 'file')
-        .map((item) => item.getAsFile())
-        .filter(Boolean);
-      if (files.length) {
-        event.preventDefault();
-        for (const file of files) addChatFile(file);
-      }
-    });
-    // 默认只占一行，输入多行时再长高；手机上不会一进来就占半个屏幕。
-    const autosizeInput = () => {
-      input.style.height = 'auto';
-      input.style.height = `${Math.min(input.scrollHeight, 132)}px`;
-    };
-    input.addEventListener('input', autosizeInput);
+    // 回车发送、粘贴附件、自动长高都交给共用组件（composer.js）了，这里不再重复挂一遍。
     setTimeout(() => {
       if (shouldAutoFocusInput()) input.focus();
-      autosizeInput();
+      composer.refresh();
       renderPendingImages();
       renderReplyBar();
       updateGoalBar();
@@ -7096,6 +7215,13 @@ const views = {
       if (list) list.scrollTop = list.scrollHeight;
     }, 40);
 
+    // 工具行：左边是入口（＋、权限），右边是状态、停止、模型、发送 —— 发送键由组件自己放在最后。
+    composer.addTool(plusMenu.el, 'left');
+    composer.addTool(approvalMenu.el, 'left');
+    composer.addTool(status, 'right');
+    composer.addTool(stop, 'right');
+    composer.addTool(modelMenu.el, 'right');
+
     return h('div', { class: 'chat-wrap' },
       h('div', { class: 'chat-topline' },
         h('button', {
@@ -7105,6 +7231,9 @@ const views = {
           'aria-label': '打开菜单',
           onclick: openMobileSidebar,
         }, '☰'),
+        /* 磷光终端 / 北欧冷雾两套新版对话页，顶栏带一颗小球 */
+        h('span', { class: 'chat-orb chat-orb-amber', 'data-orb-mini': '06', 'aria-hidden': 'true' }),
+        h('span', { class: 'chat-orb chat-orb-frost', 'data-orb-mini': '07', 'aria-hidden': 'true' }),
         h('button', {
           class: 'session-picker-btn',
           title: '所有会话',
@@ -7115,13 +7244,7 @@ const views = {
         ),
         h('span', { id: 'current-session-tag', class: 'task-tag hidden' }),
         h('span', { class: 'spacer' }),
-        h('button', {
-          class: 'tab-add office-shortcut',
-          type: 'button',
-          title: '办公室模式',
-          'aria-label': '办公室模式',
-          onclick: () => navigate('console'),
-        }, '办公室'),
+        h('span', { class: 'chat-head-info' }, chatHeadInfo()),
         h('button', { class: 'tab-add', title: '全局搜索', onclick: () => openGlobalSearch() }, '⌕'),
         h('button', { class: 'tab-add', title: '开一个任务', onclick: () => openTaskDialog() }, '＋'),
       ),
@@ -7154,16 +7277,8 @@ const views = {
         slash.el,
         imagePreview,
         h('div', { id: 'chat-reply-bar', class: 'chat-reply-bar', hidden: true }),
-        input,
-        h('div', { class: 'composer-row' },
-          plusMenu.el,
-          approvalMenu.el,
-          h('span', { class: 'spacer' }),
-          status,
-          stop,
-          modelMenu.el,
-          send,
-        ),
+        /* 输入区：共用组件，提示符 / 输入框 / 工具行都是同一套 */
+        composer.root,
         h('div', { id: 'goal-bar', class: 'goal-bar hidden' }, ''),
       ),
     );
@@ -8062,8 +8177,13 @@ const views = {
   },
 
   async flows() {
-    await refreshFlows();
-    return flowView();
+    state.flows.loadingView = true;
+    try {
+      await refreshFlows();
+      return flowView();
+    } finally {
+      state.flows.loadingView = false;
+    }
   },
 
   async automation() {
@@ -8751,6 +8871,16 @@ const views = {
       'div',
       {},
       settingsTabBar,
+      only('common', h('div', { class: 'section-title' }, h('h2', {}, '外观'))),
+      only('common', h('div', { class: 'card', style: 'display:grid;gap:12px' },
+        h('div', {},
+          h('div', { style: 'font-weight:650' }, '主题'),
+          h('div', { class: 'muted small', style: 'margin-top:4px' }, '点一下卡片就换，主窗口和中控台一起变。'),
+        ),
+        themeCards(),
+      )),
+      only('common', h('div', { class: 'section-title' }, h('h2', {}, '内置浏览器'))),
+      only('common', builtinBrowserCard()),
       only('common', desktop
         ? h('div', { class: 'section-title' }, h('h2', {}, '启动'))
         : null),
@@ -11322,7 +11452,7 @@ $('#login-form').addEventListener('submit', async (event) => {
     storeToken(token);
     showApp();
     // 立刻渲染当前页面：refreshAll 的请求回来之前先显示骨架/缓存，避免空白的“对话”页。
-    const targetRoute = location.hash.slice(1) || (state.mode === 'console' ? 'console' : 'assistant');
+    const targetRoute = location.hash.slice(1) || 'assistant';
     navigate(targetRoute, { push: false });
     await refreshAll();
     connectEvents();
@@ -11442,7 +11572,7 @@ function modeStep() {
 
   return h('div', { class: 'wizard-body' },
     h('div', { class: 'row', style: 'gap:12px;margin-bottom:4px;align-items:center' },
-      h('img', { class: 'wizard-logo', src: '/icon.png?v=2', alt: '', width: '44', height: '44' }),
+      h('img', { class: 'wizard-logo', src: '/icon.png?v=3', alt: '', width: '44', height: '44' }),
       h('div', {},
         h('h1', { class: 'wizard-title', style: 'font-size:24px' }, '坚果助手'),
         h('p', { class: 'wizard-sub', style: 'margin-top:4px' }, '一个 Harness，所有电脑。先决定这台设备怎么开始。'),
@@ -11959,23 +12089,6 @@ $('#nav').addEventListener('click', (event) => {
 window.addEventListener('message', (event) => {
   if (event.origin !== location.origin) return;
   const data = event.data || {};
-  // 办公室侧栏 → 内嵌的真实对话页
-  if (data.type === 'n0ts:embed-session' && data.sid && EMBED_CHAT) {
-    void openSessionFromOffice(String(data.sid));
-    return;
-  }
-  if (data.type === 'n0ts:embed-theme' && data.theme && EMBED_CHAT) {
-    applyTheme(data.theme, false);
-    return;
-  }
-  if (data.type === 'n0ts:office-ready') {
-    sendOfficeAuth();
-    return;
-  }
-  if (data.type === 'n0ts:open-session') {
-    void openSessionFromOffice(data.sid);
-    return;
-  }
   if (data.type === 'n0ts:open-approvals') {
     navigate('approvals');
     return;
@@ -11990,23 +12103,8 @@ window.addEventListener('message', (event) => {
     focusAssistantComposer();
     return;
   }
-  if (data.type === 'n0ts:theme-change' && data.theme) {
-    applyTheme(data.theme);
-    saveThemeToServer(data.theme);
-    return;
-  }
-  if (data.type === 'n0ts:exit-console') {
-    navigate('assistant');
-    return;
-  }
-  if (data.type === 'n0ts:enter-console') {
-    navigate('console');
-    return;
-  }
   if (data.type === 'n0ts:refresh') {
-    void refreshSessions().then(() => {
-      if (state.route === 'console') renderOfficeFooter();
-    });
+    void refreshSessions();
     void refreshOnlineDevices();
     return;
   }
@@ -12015,15 +12113,15 @@ window.addEventListener('message', (event) => {
   }
 });
 
+/* 内置浏览器的入口：侧栏那套已经搬进「设置」，这里留一个句柄给设置页调用。 */
+let builtinBrowserController = null;
+
 function setupBuiltinBrowser() {
   const panel = $('#builtin-browser');
   if (!panel) return;
   const body = $('#bb-body');
   const address = $('#bb-address');
   const bridge = window.n0tsDesktop?.builtinBrowser;
-  const toggle = $('#builtin-browser-toggle');
-  // 手机 App / 普通浏览器里没有桌面内置浏览器，别把不可用的入口摆出来。
-  if (!bridge) toggle?.classList.add('hidden');
   const pickButton = $('#bb-pick');
   let picking = false;
   const setPicking = (value) => {
@@ -12040,11 +12138,24 @@ function setupBuiltinBrowser() {
     if (!block) return toast('没有抓到元素信息', true);
     navigate('assistant');
     await new Promise((resolve) => setTimeout(resolve, 80));
-    const input = $('#chat-input');
-    if (!input) return toast('已抓到元素，但当前没有对话输入框', true);
-    input.value = input.value.trim() ? `${input.value.trim()}\n\n${block}` : block;
-    input.dispatchEvent(new Event('input', { bubbles: true }));
-    input.focus();
+    /* 设计上下文做成一张附件卡片：和图片、文件一样挂在输入框上面。
+       不要把一堆选择器/样式文字塞进输入框 —— 输入框会被撑变形，看着像一堆乱码。 */
+    try {
+      const name = `设计上下文-${element.tag || 'element'}.txt`;
+      const sha = await uploadChatText(block, name);
+      state.chat.pendingFiles.push({
+        sha,
+        name,
+        design: true,
+        title: element.selector || element.tag || '元素',
+        page: element.page?.title || element.page?.url || '',
+      });
+      renderPendingImages();
+    } catch (err) {
+      toast(`设计上下文附加失败：${err.message}`, true);
+      return;
+    }
+    $('#chat-input')?.focus();
     const dataUrl = String(payload.dataUrl || '');
     const comma = dataUrl.indexOf(',');
     if (comma > 0) {
@@ -12111,7 +12222,7 @@ function setupBuiltinBrowser() {
     const url = normalizeUrl(address.value);
     if (url) bridge?.action('navigate', { url });
   });
-  pickButton?.addEventListener('click', async () => {
+  const startPick = async () => {
     if (!bridge) {
       toast('内置浏览器只在桌面版可用', true);
       return;
@@ -12134,20 +12245,62 @@ function setupBuiltinBrowser() {
     } finally {
       setPicking(false);
     }
-  });
-  toggle?.addEventListener('click', async () => {
+  };
+  pickButton?.addEventListener('click', startPick);
+
+  const open = async () => {
     if (!bridge) {
       toast('内置浏览器只在桌面版可用', true);
       return;
     }
     if (!panel.classList.contains('hidden')) {
-      hide();
+      show();
       return;
     }
     await bridge.action('navigate', { url: 'https://example.com' }).catch((err) => toast(err.message, true));
-  });
+  };
+
+  /* 从设置页点「选择页面元素」：先把浏览器开出来，再进选择模式，
+     否则选择模式会挂在一个刚创建、还空着的页面上。 */
+  const pickFromSettings = async () => {
+    if (!bridge) {
+      toast('内置浏览器只在桌面版可用', true);
+      return;
+    }
+    if (panel.classList.contains('hidden')) {
+      await bridge.action('navigate', { url: 'https://example.com' }).catch((err) => toast(err.message, true));
+      await new Promise((resolve) => setTimeout(resolve, 600));
+    }
+    await startPick();
+  };
+
+  /* 内置浏览器是工具，不是导航：入口挪到「设置」，侧栏不再占位置。 */
+  builtinBrowserController = { available: Boolean(bridge), open, pick: pickFromSettings, hide };
   window.addEventListener('resize', sendBounds);
   document.addEventListener('scroll', sendBounds, true);
+}
+
+/** 设置页里的内置浏览器卡片：能开窗口，也能直接进入「选择页面元素」。 */
+function builtinBrowserCard() {
+  const available = Boolean(builtinBrowserController?.available);
+  return h('div', { class: 'card', style: 'display:grid;gap:10px' },
+    h('div', { class: 'muted small' }, available
+      ? '在应用里开一个浏览器小窗：浏览网页，或者用「⌖ 选择元素」抓页面上的元素做成设计上下文。'
+      : '内置浏览器只在桌面版可用（手机 App 和普通浏览器里没有这个窗口）。'),
+    h('div', { class: 'row', style: 'gap:8px;flex-wrap:wrap' },
+      h('button', {
+        class: 'primary sm',
+        disabled: !available,
+        onclick: () => { void builtinBrowserController?.open(); },
+      }, '打开内置浏览器'),
+      h('button', {
+        class: 'ghost sm',
+        disabled: !available,
+        title: '选择页面上的一个元素',
+        onclick: () => { void builtinBrowserController?.pick(); },
+      }, '⌖ 选择页面元素'),
+    ),
+  );
 }
 
 setupBuiltinBrowser();

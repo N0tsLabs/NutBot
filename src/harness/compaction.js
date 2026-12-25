@@ -90,7 +90,7 @@ export function selectWindow(messages, budget, maxCount = 40) {
  * 决定是否需要压缩，并生成新摘要。
  * @returns {Promise<{ summary: object|null, reason: string }>}
  */
-export async function maybeCompact({ core, chatFn, provider, apiKey, baseURL, model, messages, threshold = DEFAULT_COMPACT_THRESHOLD, keepRecent = DEFAULT_KEEP_RECENT, force = false, summaryKey = SUMMARY_KEY }) {
+export async function maybeCompact({ core, chatFn, provider, apiKey, baseURL, model, messages, threshold = DEFAULT_COMPACT_THRESHOLD, keepRecent = DEFAULT_KEEP_RECENT, force = false, watermarkTokens = 0, summaryKey = SUMMARY_KEY }) {
   const all = (messages || []).filter((message) => message.role === 'user' || message.role === 'assistant');
   const existing = core.state.get(summaryKey, null);
   const pending = existing?.upToId
@@ -103,6 +103,11 @@ export async function maybeCompact({ core, chatFn, provider, apiKey, baseURL, mo
   const window = selectWindow(source, Math.max(500, threshold - summaryTokens), keepRecent);
   if (!force && !window.dropped.length) return { summary: null, reason: 'fits' };
   if (!force && window.dropped.length < 2) return { summary: null, reason: 'too-few' };
+  // 临界状态不要每来一句就重写一遍摘要：请求窗口本身已经保证不超上限，
+  // 等被挤出窗口的旧内容攒到水位线再后台摘要；手动 /compact (force) 不受影响。
+  if (!force && watermarkTokens > 0 && estimateMessages(window.dropped) < watermarkTokens) {
+    return { summary: null, reason: 'below-watermark' };
+  }
   if (!window.dropped.length) return { summary: null, reason: 'too-few' };
 
   const older = window.dropped;

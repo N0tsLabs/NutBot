@@ -218,6 +218,34 @@ export function splitChatText(text, maxChars = 140) {
   return segments;
 }
 
+/**
+ * 纯报时/问日期是确定性本地事实，不值得开一次模型（更不该为了看时钟跑终端工具）。
+ * 只匹配整句就是这几个固定问法；带其他诉求（例如“几点下班”）仍交给模型理解。
+ */
+export function localClockReply(text, now = new Date()) {
+  const raw = String(text || '').trim().toLowerCase();
+  if (!raw || raw.length > 32) return '';
+  const timePattern = /^(现在|当前|请问|告诉我|帮我看下|帮忙看下)*(几点了?|几点钟了?|什么时候了?|什么时间了?|啥时间了?|现在是什么时间|现在什么时间)$/;
+  const datePattern = /^(今天|现在|当前|请问|告诉我)*(是)?(几月几[号日]|几号|几日|什么日期|啥日期|星期几|周几|礼拜几|今天是什么日子)(了|啦|啊|呀)?$/;
+  const en = raw.replace(/[’']/g, '').replace(/[^a-z\s]/g, ' ').replace(/\s+/g, ' ').trim();
+  let askTime = /^(what time is it|whats the time|what is the time|time now|current time|whats the current time|tell me the time|could you tell me the time|time please)$/.test(en);
+  let askDate = /^(whats the date|what is the date|what date is it|what day is it|what day is today|todays date|today date|current date)$/.test(en);
+  // 支持“现在几点，今天星期几”这类用逗号/问号连在一起的纯报时问日期短句。
+  for (const clause of raw.split(/[，。！？、,.!?~～…：:；;]+/).map((item) => item.trim()).filter(Boolean)) {
+    const zh = clause.replace(/\s+/g, '');
+    if (timePattern.test(zh)) askTime = true;
+    if (datePattern.test(zh)) askDate = true;
+  }
+  if (!askTime && !askDate) return '';
+  const hour = now.getHours();
+  const minute = now.getMinutes();
+  const period = hour < 6 ? '凌晨' : hour < 12 ? '上午' : hour < 13 ? '中午' : hour < 18 ? '下午' : '晚上';
+  const time = `现在是${period}${hour % 12 || 12}点${minute ? `${minute}分` : '整'}`;
+  const date = `今天是${now.getMonth() + 1}月${now.getDate()}日，星期${'日一二三四五六'[now.getDay()]}`;
+  if (askTime && askDate) return `${time}，${date}。`;
+  return askTime ? `${time}。` : `${date}。`;
+}
+
 function delay(ms, signal) {
   return new Promise((resolve) => {
     const timer = setTimeout(resolve, ms);
@@ -294,6 +322,8 @@ export class ChatService {
     this.replyDelayMs = options.replyDelayMs ?? 420;
     this.toolTimeouts = options.toolTimeouts || TOOL_TIMEOUTS;
     this.compactThreshold = options.compactThreshold ?? DEFAULT_COMPACT_THRESHOLD;
+    /** 后台摘要任务：不阻塞当前回复，下一轮若已完成会自动带上新摘要。 */
+    this.compactionTask = null;
     this.logger = options.logger || null;
     if (process.platform === 'android') {
       this.logger?.info?.('Android 工具裁剪', { tools: Object.keys(this.tools).sort() });
@@ -561,7 +591,7 @@ export class ChatService {
    * 失败不影响本轮对话（只是不压缩）。
    * @returns {Promise<{ text: string, upToId: string } | null>}
    */
-  async compactIfNeeded({ provider, conf, model, threshold: override = 0 }) {
+  async compactIfNeeded({ provider, conf, model, threshold: override = 0, watermarkTokens = 0 }) {
     const threshold = override || this.compactThreshold || DEFAULT_COMPACT_THRESHOLD;
     const key = summaryKeyFor(this.sessionId);
     if (threshold <= 0) return this.core.state.get(key, null);
@@ -576,6 +606,7 @@ export class ChatService {
         model,
         messages,
         threshold,
+        watermarkTokens,
         summaryKey: key,
       });
       if (result.summary) {
@@ -587,6 +618,26 @@ export class ChatService {
       this.logger?.warn?.('压缩失败，继续用原文', { error: err.message });
       return this.core.state.get(key, null);
     }
+  }
+
+  /** 摘要放到后台：本轮立刻用「已有摘要 + 最近能装下的原文」回答，不压住用户等待。 */
+  scheduleCompaction(args) {
+    if (this.compactionTask) return;
+    const task = this.compactIfNeeded({
+      ...args,
+      watermarkTokens: Math.max(500, Math.floor((args.threshold || 0) * 0.25)),
+    });
+    this.compactionTask = task;
+    void task.then(() => {
+      if (this.compactionTask === task) this.compactionTask = null;
+    }, () => {
+      if (this.compactionTask === task) this.compactionTask = null;
+    });
+  }
+
+  /** 测试或退出前等待后台摘要落盘；正常回复不调用。 */
+  async waitForCompaction() {
+    if (this.compactionTask) await this.compactionTask.catch(() => {});
   }
 
   /** 把最近消息里引用的图片从集群取回本地（最多取 budget 张）。 */
@@ -789,7 +840,10 @@ export class ChatService {
       this.runAutoApprove = false;
       try { this._finishSend?.(outcome); } catch { /* ignore */ }
     };
-    void this.run(runId, promptText, abort.signal, { autoApprove: Boolean(input?.autoApprove) })
+    void this.run(runId, promptText, abort.signal, {
+      autoApprove: Boolean(input?.autoApprove),
+      instantEligible: !images.length && !savedFiles.length && !input?.internal,
+    })
       .catch((err) => {
         const stopped = abort.signal.aborted;
         if (this.runInternal) {
@@ -890,6 +944,39 @@ export class ChatService {
     const autoApprove = Boolean(options.autoApprove);
     let steps = 0;
     let usage = { input: 0, output: 0 };
+    // 报时/问日期是本地确定性事实：不进模型、不压缩上下文、不跑终端，毫秒级回复。
+    // 只对主会话的用户原文生效；工具结果、任务会话和内部续行都走正常模型链路。
+    const instant = this.sessionId === 'main' && options.instantEligible === true ? localClockReply(text) : '';
+    if (instant) {
+      this.runStartedAt = Date.now();
+      await Promise.resolve();
+      if (signal.aborted) {
+        this.lastRunToolCalls = 0;
+        this.emit({ type: 'run.end', runId, ok: false, stopped: true, steps: 0, tools: [], usage });
+        this._finishSend?.({ ok: false, stopped: true, aborted: true, summary: '已停止' });
+        return;
+      }
+      const assistantMessage = this.append({
+        id: randomId('msg', 12),
+        role: 'assistant',
+        kind: 'text',
+        text: instant,
+        at: new Date().toISOString(),
+        runId,
+        deviceId: this.core.deviceId,
+        runMs: Date.now() - this.runStartedAt,
+        steps: 0,
+        toolCount: 0,
+        model: 'local-clock',
+        local: true,
+      });
+      this.runAutoApprove = false;
+      this.lastRunToolCalls = 0;
+      this.emit({ type: 'message', message: assistantMessage });
+      this.emit({ type: 'run.end', runId, ok: true, steps: 0, tools: [], usage, summary: instant, local: true });
+      this._finishSend?.({ ok: true, summary: instant, steps: 0, tools: [], usage, local: true });
+      return;
+    }
     const candidates = await resolveModelCandidates(this.core, {
       binding: this.employee?.model || null,
       fallback: this.employee?.fallback || 'none',
@@ -1013,8 +1100,12 @@ export class ChatService {
     // 别的电脑发的图片先拉到本地，否则换设备就「看不到图」。
     await this.ensureImages();
 
-    // 长对话：先压缩较早的历史，再取最近的原文。
-    const summary = await this.compactIfNeeded({ provider, conf, model, threshold: contextThreshold });
+    // 长对话：已有摘要直接复用；需要新摘要时后台生成，不与当前回复争抢关键路径。
+    // selectWindow 始终把这一轮发送的原文限制在预算内，所以上下文不会超上限；
+    // 后台摘要完成后的下一轮会自然带上它，临时少带的是最早被挤出预算的旧内容。
+    const summaryKey = summaryKeyFor(this.sessionId);
+    const summary = this.core.state.get(summaryKey, null);
+    this.scheduleCompaction({ provider, conf, model, threshold: contextThreshold });
     const allMessages = this.messages(200).messages
       .filter((message) => message.role === 'user' || (message.role === 'assistant' && message.kind === 'text'))
       .slice(-300);

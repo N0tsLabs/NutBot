@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>04 极光流体 · Aurora Liquid</title>
+<style>
+:root{
+  --bg:#060818;--text:#f1f3ff;--dim:#b3b9e6;--faint:#7c83b8;
+  --glass:rgba(255,255,255,.07);--line:rgba(255,255,255,.14);
+  --cyan:#22d3ee;--violet:#7c5cff;--pink:#f472b6;
+  --sans:-apple-system,BlinkMacSystemFont,"SF Pro Display","Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+  --mono:ui-monospace,"SF Mono",Menlo,Consolas,monospace;
+}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0}
+body{background:var(--bg);color:var(--text);font-family:var(--sans);-webkit-font-smoothing:antialiased;overflow:hidden}
+.sky i{position:absolute;border-radius:50%;filter:blur(110px);opacity:.55;animation:float 16s ease-in-out infinite}
+.sky i:nth-child(1){width:520px;height:520px;left:-120px;top:-160px;background:#7c5cff}
+.sky i:nth-child(2){width:460px;height:460px;right:-100px;top:8%;background:#22d3ee;animation-delay:-5s;opacity:.4}
+.sky i:nth-child(3){width:540px;height:420px;left:35%;bottom:-230px;background:#f472b6;animation-delay:-9s;opacity:.4}
+@keyframes float{50%{transform:translate(40px,30px) scale(1.08)}}
+.app{position:relative;height:100vh;display:flex;flex-direction:column;align-items:center;padding:26px 34px 28px}
+.glass{background:var(--glass);border:1px solid var(--line);backdrop-filter:blur(26px);-webkit-backdrop-filter:blur(26px);border-radius:22px}
+.top{width:100%;display:flex;align-items:center;gap:12px}
+.brand{font-weight:600;letter-spacing:.04em;font-size:14px;margin-right:auto}
+.chip{padding:6px 13px;border-radius:999px;font-size:12px;color:var(--dim);font-family:var(--mono)}
+.center{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center}
+.orb{width:264px;height:264px;position:relative;filter:drop-shadow(0 0 70px rgba(124,92,255,.65))}
+.orb i{position:absolute;inset:0;background:conic-gradient(from 200deg,#22d3ee,#7c5cff,#f472b6,#fb923c,#22d3ee);animation:morph 9s ease-in-out infinite}
+.orb i:nth-child(2){inset:22px;background:conic-gradient(from 20deg,#f472b6,#7c5cff,#22d3ee,#f472b6);animation:morph 7s ease-in-out infinite reverse;opacity:.9}
+.orb i:nth-child(3){inset:56px;border-radius:50%;background:radial-gradient(circle at 36% 30%,rgba(255,255,255,.95),rgba(255,255,255,.2) 45%,transparent 70%);animation:none}
+@keyframes morph{
+  0%,100%{border-radius:42% 58% 63% 37%/45% 42% 58% 55%}
+  33%{border-radius:58% 42% 44% 56%/55% 60% 40% 45%}
+  66%{border-radius:38% 62% 55% 45%/60% 38% 62% 40%}
+}
+.state{margin-top:28px;font-size:13px;color:var(--dim)}
+.state b{color:var(--text);font-weight:500}
+.say{margin-top:20px;text-align:center;width:min(600px,56%)}
+.say .me{font-size:13px;color:var(--faint)}
+.say .ai{font-size:23px;line-height:1.6;margin-top:10px;font-weight:500}
+.side{position:absolute;top:50%;transform:translateY(-50%);width:300px;display:flex;flex-direction:column;gap:12px}
+.side.l{left:34px}
+.side.r{right:34px}
+.card{padding:14px 16px}
+.card b{font-size:13.5px;font-weight:500}
+.card small{display:block;margin-top:5px;font-size:11.5px;color:var(--dim)}
+.track{height:4px;border-radius:4px;background:rgba(255,255,255,.12);margin-top:10px;overflow:hidden}
+.track i{display:block;height:100%;background:linear-gradient(90deg,#22d3ee,#7c5cff);border-radius:4px}
+.acts{display:flex;gap:8px;margin-top:11px}
+.btn{flex:1;text-align:center;font-size:12px;padding:6px 0;border-radius:10px;background:rgba(255,255,255,.08);color:var(--dim)}
+.btn.pri{background:linear-gradient(135deg,rgba(34,211,238,.35),rgba(124,92,255,.45));color:#fff}
+.side h3{margin:6px 0 0;font-size:11px;font-weight:500;letter-spacing:.2em;color:var(--faint)}
+.dock{width:min(680px,90%);display:flex;align-items:center;gap:12px;padding:10px 12px 10px 20px;border-radius:999px}
+.dock span{flex:1;color:var(--faint);font-size:14px}
+.dock i{width:38px;height:38px;border-radius:50%;display:grid;place-items:center;font-style:normal;background:rgba(255,255,255,.1);font-size:14px}
+.dock i.go{background:linear-gradient(135deg,#22d3ee,#7c5cff);color:#fff}
+</style>
+<link rel="stylesheet" href="motion.css">
+<link rel="stylesheet" href="orbs.css">
+<style>
+:root{--m-bg:rgba(255,255,255,.07);--m-bg-2:rgba(255,255,255,.06);--m-bg-solid:rgba(9,11,32,.88);--m-line:rgba(255,255,255,.14);
+  --m-text:#f1f3ff;--m-dim:#b3b9e6;--m-faint:#7c83b8;--m-accent:#22d3ee;--m-accent-soft:rgba(34,211,238,.16);--m-radius:22px;--m-view:rgba(0,0,0,.35);
+  --demo-top:10px;--demo-bottom:auto}
+.side.r{transition:transform .7s cubic-bezier(.2,.8,.2,1),opacity .5s ease}
+body.mk-live .side.r{transform:translate(130%,-50%);opacity:0}
+</style>
+<script>window.MOCK={core:'.center'};</script>
+<script src="motion.js" defer></script>
+<script src="orbs.js" defer></script>
+</head>
+<body>
+<div class="sky"><i></i><i></i><i></i></div>
+<div class="app">
+  <div class="top">
+    <div class="brand">坚果 · 中控台</div>
+    <span class="chip glass">在办 4</span><span class="chip glass">待确认 3</span><span class="chip glass">设备 3/3</span><span class="chip glass">14:32:07</span>
+  </div>
+
+  <div class="side l">
+    <h3>在办</h3>
+    <div class="card glass"><b>同步检查 · 电脑 ↔ 手机</b><small>运行中 · 14:30 开始</small><div class="track"><i style="width:62%"></i></div></div>
+    <div class="card glass"><b>备份到 NAS</b><small>等待你确认</small></div>
+    <div class="card glass"><b>整理周报草稿</b><small>排队中 · 预计 2 分钟</small></div>
+    <div class="card glass"><b>抓取竞品更新</b><small>12% · 3 个来源</small><div class="track"><i style="width:12%"></i></div></div>
+  </div>
+
+  <div class="center">
+    <div class="orb" data-orb="04"><i></i><i></i><i></i></div>
+    <div class="state"><b>正在聆听</b> · 说「小坚果」或点小球说话</div>
+    <div class="say">
+      <div class="me">你 · 今天有什么任务？</div>
+      <div class="ai">两件：下午的同步检查，还有等你确认的备份。</div>
+    </div>
+  </div>
+
+  <div class="side r">
+    <h3>待你确认</h3>
+    <div class="card glass"><b>删除 12 个临时文件</b><small>回收站可恢复</small><div class="acts"><div class="btn pri">批准</div><div class="btn">拒绝</div></div></div>
+    <div class="card glass"><b>给张三发飞书消息</b><small>「周报已发，请查收」</small><div class="acts"><div class="btn pri">批准</div><div class="btn">拒绝</div></div></div>
+    <div class="card glass"><b>执行 npm run dist</b><small>打包便携版 · 约 6 分钟</small><div class="acts"><div class="btn pri">批准</div><div class="btn">拒绝</div></div></div>
+    <h3>自动化</h3>
+    <div class="card glass"><b>每天 08:00 晨间简报</b><small>周五 18:00 全量备份 · 每小时同步记忆</small></div>
+  </div>
+
+  <div class="dock glass"><span>说点什么…</span><i>＋</i><i>🎙</i><i class="go">↑</i></div>
+</div>
+</body>
+</html>

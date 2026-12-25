@@ -483,7 +483,7 @@ export class TeamService {
     return filtered;
   }
 
-  /** 当前员工正在跑的任务，给 API / 办公室用。 */
+  /** 当前员工正在跑的任务，给 API 用。 */
   workload(employeeId, sessions = null) {
     const source = Array.isArray(sessions)
       ? sessions

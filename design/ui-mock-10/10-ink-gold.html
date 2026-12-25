@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>10 墨金 · Ink &amp; Gold</title>
+<style>
+:root{
+  --bg:#0a0908;--ivory:#ece5d8;--ivory-2:#a89f8f;--ivory-3:#6b6458;--gold:#c9a45c;--rule:rgba(201,164,92,.28);
+  --serif:Georgia,"Times New Roman","Songti SC","STSong","SimSun","Noto Serif CJK SC",serif;
+  --mono:"Cascadia Mono",Consolas,"SF Mono",ui-monospace,monospace;
+}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0}
+body{background:radial-gradient(60% 50% at 50% 36%,rgba(201,164,92,.07),transparent 70%),var(--bg);
+  color:var(--ivory);font-family:var(--serif);-webkit-font-smoothing:antialiased;overflow:hidden}
+.page{height:100vh;max-width:1180px;margin:0 auto;padding:38px 40px 24px;display:flex;flex-direction:column}
+header{display:flex;align-items:center;gap:18px;font-size:12px;letter-spacing:.32em;color:var(--ivory-2)}
+header .sp{flex:1}
+header .line{width:120px;height:1px;background:var(--rule)}
+.hero{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;min-height:0}
+.orb{width:204px;height:204px;border-radius:50%;position:relative;background:radial-gradient(circle,#0a0908 0 60%,#17130d 100%);
+  box-shadow:0 0 0 1px rgba(201,164,92,.85),0 0 70px rgba(201,164,92,.32),0 0 160px rgba(201,164,92,.16)}
+.orb::before{content:"";position:absolute;inset:-2px;border-radius:50%;
+  background:conic-gradient(from 190deg,transparent 0deg,rgba(255,238,196,.95) 70deg,rgba(201,164,92,.3) 150deg,transparent 230deg);
+  -webkit-mask:radial-gradient(circle,transparent 62%,#000 64%);mask:radial-gradient(circle,transparent 62%,#000 64%)}
+.state{margin-top:30px;font-size:11px;letter-spacing:.44em;color:var(--gold)}
+.me{margin-top:26px;font-size:13px;color:var(--ivory-3);letter-spacing:.08em}
+.ai{margin-top:12px;font-size:30px;line-height:1.6;letter-spacing:.02em;max-width:22em}
+.cols{display:grid;grid-template-columns:1fr 1fr;gap:64px;border-top:1px solid var(--rule);padding-top:20px}
+.cols h2{margin:0 0 4px;font-size:11px;font-weight:400;letter-spacing:.44em;color:var(--gold)}
+.row{display:flex;align-items:baseline;gap:16px;padding:10px 0;border-bottom:1px solid rgba(255,255,255,.06)}
+.row i{font-style:normal;font-family:var(--mono);font-size:10.5px;color:var(--gold);letter-spacing:.1em}
+.row b{font-weight:400;font-size:15px;flex:1}
+.row span{font-size:11px;color:var(--ivory-3);letter-spacing:.14em}
+footer{margin-top:18px;display:flex;gap:14px;font-size:11px;letter-spacing:.2em;color:var(--ivory-3)}
+footer .sp{flex:1}
+footer b{color:var(--ivory-2);font-weight:400}
+</style>
+<link rel="stylesheet" href="motion.css">
+<link rel="stylesheet" href="orbs.css">
+<style>
+:root{--m-bg:transparent;--m-bg-2:transparent;--m-bg-solid:#0d0c0a;--m-line:rgba(201,164,92,.28);--m-text:#ece5d8;--m-dim:#a89f8f;--m-faint:#6b6458;
+  --m-accent:#c9a45c;--m-accent-soft:rgba(201,164,92,.12);--m-radius:0px;--m-font:var(--serif);--m-view:#12100c;--m-shadow:none}
+html body.mk-drawer .page{width:auto;transform:translateX(-210px)}
+</style>
+<script>window.MOCK={core:'.hero'};</script>
+<script src="motion.js" defer></script>
+<script src="orbs.js" defer></script>
+</head>
+<body>
+<div class="page">
+  <header>
+    <span>N0TS · 坚果</span><span class="line"></span><span>中控台</span>
+    <span class="sp"></span>
+    <span>在办 四</span><span>待确认 三</span><span class="line"></span><span>14:32</span>
+  </header>
+
+  <section class="hero">
+    <div class="orb" data-orb="10"></div>
+    <div class="state">聆听中 · LISTENING</div>
+    <div class="me">你 —— 今天有什么任务？</div>
+    <div class="ai">两件：下午的同步检查，还有等你确认的备份。</div>
+  </section>
+
+  <section class="cols">
+    <div>
+      <h2>在办</h2>
+      <div class="row"><i>01</i><b>同步检查 · 电脑 ↔ 手机</b><span>运行中 62%</span></div>
+      <div class="row"><i>02</i><b>备份到 NAS</b><span>待确认</span></div>
+      <div class="row"><i>03</i><b>整理周报草稿</b><span>排队中</span></div>
+      <div class="row"><i>04</i><b>抓取竞品更新</b><span>12%</span></div>
+    </div>
+    <div>
+      <h2>待你确认</h2>
+      <div class="row"><i>Ⅰ</i><b>删除 12 个临时文件</b><span>批准 · 拒绝</span></div>
+      <div class="row"><i>Ⅱ</i><b>给张三发飞书消息</b><span>批准 · 拒绝</span></div>
+      <div class="row"><i>Ⅲ</i><b>执行 npm run dist</b><span>批准 · 拒绝</span></div>
+      <div class="row"><i>·</i><b>自动化 · 每天 08:00 晨间简报</b><span>3 条</span></div>
+    </div>
+  </section>
+
+  <footer>
+    <span>设备 <b>3 / 3</b></span><span>模型 <b>MiniMax-M3</b></span><span>额度 <b>78%</b></span><span>运行时长 <b>03:12:44</b></span>
+    <span class="sp"></span><span>语音链路就绪 · 延迟 <b>180ms</b></span>
+  </footer>
+</div>
+</body>
+</html>

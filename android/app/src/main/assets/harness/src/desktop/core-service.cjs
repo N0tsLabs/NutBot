@@ -87,6 +87,7 @@ async function main() {
       pendingConsolePresence = {
         open: Boolean(data.open),
         focused: Boolean(data.focused),
+        clientId: data.clientId || 'desktop',
       };
       try {
         handle?.core?.voice?.setConsolePresence?.(pendingConsolePresence);

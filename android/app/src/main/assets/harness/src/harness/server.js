@@ -155,9 +155,9 @@ async function handleRequest(req, res, url, core, api) {
   }
 
   if (!isPeer && !isApi && !isJoin && !isLink) {
-    // 部署后的固定入口：/office 直接进入中控台（登录仍由软件处理）。
+    // 部署后的固定入口：老地址 /office、/console 直接进中控台（登录仍由软件处理）。
     if ((req.method === 'GET' || req.method === 'HEAD') && (url.pathname === '/office' || url.pathname === '/console')) {
-      res.writeHead(302, { location: '/#console' });
+      res.writeHead(302, { location: '/command-deck.html' });
       res.end();
       return;
     }

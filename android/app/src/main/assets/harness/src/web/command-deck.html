@@ -1,17 +1,18 @@
 <!doctype html>
-<html lang="zh-CN" data-theme="dark">
+<html lang="zh-CN" data-theme="amber">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="dark light">
 <meta name="theme-color" content="#050a0f">
 <title>中控台 — N0TS Command Deck</title>
-<link rel="icon" href="favicon.svg?v=2">
+<link rel="icon" href="favicon.svg?v=3" id="favicon-svg">
 <!-- 消费统一设计系统 tokens.css + style.css + ui-components.css -->
-<link rel="stylesheet" href="tokens.css?v=2">
-<link rel="stylesheet" href="style.css?v=46">
-<link rel="stylesheet" href="ui-components.css?v=13">
-<script src="command-deck-boot.js?v=2"></script>
+<link rel="stylesheet" href="tokens.css?v=5">
+<link rel="stylesheet" href="style.css?v=60">
+<link rel="stylesheet" href="ui-components.css?v=14">
+<link rel="stylesheet" href="composer.css?v=3">
+<script src="command-deck-boot.js?v=4"></script>
 <style>
 /* ==========================================================================
    N0TS Command Deck — 中控台原型
@@ -332,11 +333,18 @@ button.chip:hover{border-color:var(--line);color:var(--text);background:var(--su
 .hud .spin,.hud .spin-rev{transform-box:view-box;transform-origin:50% 50%}
 .hud .spin{animation:spin 64s linear infinite}
 .hud .spin-rev{animation:spin 38s linear infinite reverse}
-.orb-wrap[data-phase="listening"] .hud,
-.orb-wrap[data-phase="speaking"] .hud{opacity:.95}
-.orb-wrap[data-phase="listening"] .orb-glow{opacity:.9;transform:translate(-50%,-50%) scale(1.06)}
-.orb-wrap[data-phase="speaking"] .orb-glow{opacity:.82;transform:translate(-50%,-50%) scale(1.03)}
-.orb-wrap[data-phase="thinking"] .orb-glow{opacity:.5;transform:translate(-50%,-50%) scale(.96)}
+/* ---- 小球四态：待机 / 聆听 / 思考 / 回复 ----
+   待机也要有呼吸感：球是活的，只是在等你说话，不是死图。 */
+.orb-wrap .orb-glow{transition:opacity .45s ease,transform .45s ease}
+.orb-wrap[data-phase="idle"] .orb-glow{animation:orbIdle 4.6s ease-in-out infinite}
+.orb-wrap[data-phase="listening"] .orb-glow{animation:orbListen 1.5s ease-in-out infinite}
+.orb-wrap[data-phase="thinking"] .orb-glow,
+.orb-wrap[data-phase="loading"] .orb-glow{animation:orbThink 2.1s ease-in-out infinite}
+.orb-wrap[data-phase="speaking"] .orb-glow{animation:orbSpeak 1.05s ease-in-out infinite}
+@keyframes orbIdle{0%,100%{opacity:.42;transform:translate(-50%,-50%) scale(.96)}50%{opacity:.72;transform:translate(-50%,-50%) scale(1.05)}}
+@keyframes orbListen{0%,100%{opacity:.72;transform:translate(-50%,-50%) scale(1.02)}50%{opacity:1;transform:translate(-50%,-50%) scale(1.1)}}
+@keyframes orbThink{0%,100%{opacity:.36;transform:translate(-50%,-50%) scale(.92)}50%{opacity:.68;transform:translate(-50%,-50%) scale(1.02)}}
+@keyframes orbSpeak{0%,100%{opacity:.62;transform:translate(-50%,-50%) scale(.98)}50%{opacity:.96;transform:translate(-50%,-50%) scale(1.09)}}
 .orb-hit{
   position:absolute;left:16%;top:16%;width:68%;height:68%;padding:0;border:0;z-index:5;border-radius:50%;
   background:transparent;-webkit-tap-highlight-color:transparent;
@@ -421,11 +429,11 @@ button.orb-hit:hover,button.orb-hit:active{background:transparent;border-color:t
   animation:micPulse 1.4s infinite;
 }
 .mic .ic{width:18px;height:18px}
-.composer input{
-  flex:1;min-width:0;height:34px;padding:0 5px;border:0;outline:0;background:transparent;
-  font-size:14px;letter-spacing:-.006em;
+.composer .nut-input{
+  flex:1 1 0;min-width:0;min-height:34px;padding:0 5px;border:0;outline:0;background:transparent;
+  font-size:14px;letter-spacing:-.006em;font-family:inherit;resize:none;
 }
-.composer input::placeholder{color:var(--text-faint)}
+.composer .nut-input::placeholder{color:var(--text-faint)}
 .send{
   width:38px;height:38px;border-radius:50%;flex:none;display:grid;place-items:center;
   border:1px solid var(--line);background:var(--surface-2);color:var(--text);transition:.18s;
@@ -433,6 +441,17 @@ button.orb-hit:hover,button.orb-hit:active{background:transparent;border-color:t
 .send:hover{background:var(--accent);border-color:transparent;color:var(--on-accent)}
 .send:active{transform:scale(.95)}
 .send .ic{width:17px;height:17px}
+.permission-toggle{
+  flex:none;height:30px;padding:0 11px;border-radius:999px;white-space:nowrap;
+  border:1px solid var(--line);background:transparent;color:var(--text-dim);
+  font:inherit;font-size:11.5px;letter-spacing:.01em;cursor:pointer;
+  transition:border-color .18s,color .18s,background .18s;
+}
+.permission-toggle:hover{border-color:var(--accent);color:var(--text)}
+.permission-toggle.auto{
+  color:var(--accent);border-color:color-mix(in srgb,var(--accent) 48%,transparent);
+  background:color-mix(in srgb,var(--accent) 10%,transparent);
+}
 .hint{
   display:flex;align-items:center;gap:12px;flex-wrap:wrap;justify-content:center;
   font-family:var(--mono);font-size:9px;color:var(--text-faint);letter-spacing:.07em;
@@ -932,8 +951,8 @@ html[data-layout="minimal"] .minimal-meta{
   *,*::before,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important}
 }
 
-html[data-theme="light"] .hud{opacity:.9}
-html[data-theme="light"] .orb-glow{
+html[data-theme="frost"] .hud{opacity:.9}
+html[data-theme="frost"] .orb-glow{
   opacity:.45;
   background:radial-gradient(circle,color-mix(in srgb,var(--accent) 20%,transparent),transparent 70%);
 }
@@ -961,8 +980,9 @@ html[data-layout="minimal"] .layout-switch:hover{opacity:1}
 html[data-layout="minimal"] .orb-wrap{--orb-size:clamp(256px,38vh,410px)}
 html[data-layout="minimal"] .orb-caption{display:none}
 html[data-layout="minimal"] .speech{
+  --mt-top:8px;
   width:min(680px,86%);min-height:0;padding:0;border-color:transparent;border-radius:0;
-  background:none;box-shadow:none;backdrop-filter:none;text-align:center;margin-top:8px;
+  background:none;box-shadow:none;backdrop-filter:none;text-align:center;
 }
 html[data-layout="minimal"] .speech::before{display:none}
 html[data-layout="minimal"] .speech.active{box-shadow:none;border:0}
@@ -1054,15 +1074,48 @@ html[data-layout="minimal"].drawer-open .floating-live-card{max-width:236px}
 
 .composer-wrap{opacity:0;visibility:hidden;transform:translateY(18px);pointer-events:none;transition:opacity .22s ease,transform .22s ease}
 .composer-wrap.peek,.composer-wrap:focus-within{opacity:1;visibility:visible;transform:none;pointer-events:auto}
-.composer-toggle{
-  position:fixed;left:50%;bottom:44px;transform:translateX(-50%);
-  width:34px;height:34px;border-radius:50%;border:1px solid var(--line);
-  background:color-mix(in srgb,var(--surface) 82%,transparent);color:var(--text-dim);
-  display:flex;align-items:center;justify-content:center;font-size:15px;z-index:40;
-  opacity:.55;transition:opacity .2s,background .2s;
+/* 可见的键盘按钮已移除：左下边缘只留透明悬停感应区，不显示图标或边框。 */
+.composer-hotzone{
+  position:fixed;left:0;bottom:9vh;width:46px;height:150px;z-index:40;
+  background:transparent;border:0;outline:0;pointer-events:auto;
 }
-.composer-toggle:hover{opacity:1;background:var(--surface-2)}
-body.composer-open .composer-toggle{opacity:0;pointer-events:none}
+body.composer-open .composer-hotzone{pointer-events:none}
+
+.idle-brief[hidden]{display:none!important}
+.idle-brief .panel-head{margin-bottom:14px}
+.idle-brief-now{margin-left:auto;color:var(--text-faint);font-size:10.5px;letter-spacing:.04em}
+.idle-cards{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.idle-card{
+  position:relative;display:flex;flex-direction:column;gap:8px;min-width:0;min-height:118px;
+  padding:14px 15px;border:1px solid var(--line-soft);border-radius:16px;
+  background:color-mix(in srgb,var(--surface-2) 76%,transparent);
+  text-align:left;overflow:hidden;
+}
+.idle-card::before{content:"";position:absolute;left:0;top:14px;bottom:14px;width:2px;border-radius:9px;background:var(--accent);opacity:.55}
+.idle-card.recent::before{background:var(--green)}
+.idle-card.memory::before{background:var(--yellow)}
+.idle-card.system::before{background:var(--text-faint)}
+.idle-kicker{font-family:var(--mono);font-size:9px;letter-spacing:.13em;color:var(--text-faint);font-weight:600}
+.idle-main{font-size:15px;font-weight:600;line-height:1.42;color:var(--text);overflow-wrap:anywhere}
+.idle-recent-text{font-size:13px;line-height:1.55;color:var(--text-dim);overflow-wrap:anywhere;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+.idle-sub{margin-top:auto;padding-top:5px;font-size:10.5px;line-height:1.45;color:var(--text-faint)}
+.idle-next-time{color:var(--accent);font-family:var(--mono);font-size:19px;letter-spacing:-.02em}
+.idle-next-meta{display:flex;align-items:baseline;gap:7px;flex-wrap:wrap}
+.idle-next-title{font-size:13px;font-weight:600;color:var(--text)}
+.idle-count{display:flex;align-items:baseline;gap:6px;color:var(--accent);font-family:var(--mono);font-size:24px;letter-spacing:-.04em}
+.idle-count small{font-family:var(--font);font-size:12px;font-weight:500;color:var(--text-dim);letter-spacing:0}
+.idle-kv{display:flex;align-items:baseline;gap:10px;font-size:11.5px;line-height:1.55}
+.idle-kv span{flex:none;width:34px;color:var(--text-faint);font-size:10px}
+.idle-kv b{min-width:0;font-weight:500;color:var(--text-dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.idle-kv.good b{color:var(--accent)}
+.idle-brief-foot{margin-top:13px;padding-top:10px;border-top:1px solid var(--line-soft);font-size:10.5px;line-height:1.55;color:var(--text-faint)}
+.legacy-panels.has-idle-brief > .tasks-panel,
+.legacy-panels.has-idle-brief > .approvals-panel{display:none!important}
+html[data-layout="minimal"] .idle-brief{display:none!important}
+html[data-theme="amber"] .idle-cards{grid-template-columns:minmax(0,1fr)}
+html[data-theme="amber"] .idle-card{border-radius:0;background:none;border-color:var(--line-soft)}
+html[data-theme="amber"] .idle-card::before{display:none}
+@media (max-width:720px){.idle-cards{grid-template-columns:minmax(0,1fr)}}
 
 .orb-picker-section{margin-top:18px;padding-top:14px;border-top:1px solid var(--line-soft)}
 .orb-pick-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin-top:10px}
@@ -1133,6 +1186,9 @@ body.composer-open .composer-toggle{opacity:0;pointer-events:none}
 /* ---------- 开机动画 ---------- */
 .boot-screen{position:fixed;inset:0;z-index:220;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:26px;background:radial-gradient(800px 520px at 50% 38%,var(--accent-soft),transparent 62%),var(--bg);transition:opacity .55s ease,visibility .55s ease}
 .boot-screen.done{opacity:0;visibility:hidden;pointer-events:none}
+/* 开机加载期间：小球下方的状态行与聚焦行先让位，别和开机动画叠在一起。 */
+.voice-line,.focus-stage{transition:opacity .3s ease}
+body.booting .voice-line,body.booting .focus-stage{opacity:0}
 .boot-core{position:relative;width:260px;height:260px;display:grid;place-items:center}
 .boot-orb{width:116px;height:116px;border-radius:50%;background:radial-gradient(circle at 37% 31%,#ffffff 0,var(--accent) 34%,var(--accent-deep) 74%,var(--bg) 100%);box-shadow:0 0 80px var(--accent-soft),inset 0 0 26px rgba(255,255,255,.35);animation:boot-breathe 2.6s ease-in-out infinite}
 .boot-ring{position:absolute;inset:26px;border-radius:50%;border:1px solid var(--line);border-top-color:var(--accent);animation:boot-spin 3.4s linear infinite}
@@ -1451,7 +1507,10 @@ html[data-layout="minimal"] .minimal-meta{left:5.4vw;bottom:3.4vh}
 .orb-caption{display:none}
 .orb-eq{order:3;flex:none}
 .speech{
-  order:4;margin-top:auto;width:100%;max-width:560px;min-height:0;padding:0 0 6px;
+  /* margin-top:auto 会把剩余空间全吃掉，浏览器只给出解析后的 px，读不出「是不是 auto」。
+     用 --mt-top 标出来，JS 算小球尺寸时才知道这块是弹性空隙还是固定间距。 */
+  --mt-top:auto;
+  order:4;margin-top:var(--mt-top);width:100%;max-width:560px;min-height:0;padding:0 0 6px;
   flex:none;border:0;background:none;backdrop-filter:none;box-shadow:none;animation:none;gap:6px;
 }
 .speech::before{display:none}
@@ -1593,10 +1652,6 @@ html[data-layout="minimal"] .minimal-meta{left:5.4vw;bottom:3.4vh}
 .composer .send{border-radius:0}
 .hint{font-size:calc(var(--u)*.62)}
 .hint kbd{border-radius:0}
-.composer-toggle{
-  left:auto;right:5.4vw;transform:none;
-  bottom:calc(3.4vh + 2.4vh);border-radius:0;
-}
 
 /* ---------- 浏览器直开时的登录 ---------- */
 .deck-login{
@@ -1676,7 +1731,7 @@ html[data-layout="minimal"] .live-report h4{font-size:calc(var(--u)*1.16)}
   .orb-stage{flex:none;height:min(44vh,72vw);min-height:240px}
   .live-card{left:0;width:100%;max-height:none;overflow:visible;margin-top:16px}
   .notes-feed{max-height:none}
-  .speech{margin-top:14px}
+  .speech{--mt-top:14px}
   /* 窄屏底栏变成一条实心条：内容从它下面滚过去，不会穿字 */
   .statusbar{
     left:0;right:0;bottom:0;z-index:7;
@@ -1694,6 +1749,7 @@ html[data-layout="minimal"] .live-report h4{font-size:calc(var(--u)*1.16)}
   .live-card{padding:12px 13px 13px}
 }
 </style>
+<link rel="stylesheet" href="deck-themes.css?v=6">
 </head>
 <body>
 <svg class="svg-sprite" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -1715,6 +1771,7 @@ html[data-layout="minimal"] .live-report h4{font-size:calc(var(--u)*1.16)}
   <symbol id="i-terminal" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 9l3 3-3 3M13 15h4"/></symbol>
   <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
   <symbol id="i-dots" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="19" cy="12" r="1.7"/></symbol>
+  <symbol id="i-palette" viewBox="0 0 24 24"><path d="M12 3a9 9 0 0 0 0 18c1.1 0 1.7-.7 1.7-1.6 0-.5-.2-.9-.2-1.3 0-.7.5-1.2 1.2-1.2h1.4A4.9 4.9 0 0 0 21 12a9 9 0 0 0-9-9Z"/><circle cx="7.6" cy="11" r="1.1" fill="currentColor" stroke="none"/><circle cx="11.6" cy="7.6" r="1.1" fill="currentColor" stroke="none"/><circle cx="16" cy="10.4" r="1.1" fill="currentColor" stroke="none"/></symbol>
 </svg>
 
 <div class="boot-screen" id="bootScreen">
@@ -1752,6 +1809,7 @@ html[data-layout="minimal"] .live-report h4{font-size:calc(var(--u)*1.16)}
   <header class="topbar">
     <div class="brand">
       <div class="brand-text">
+        <span class="theme-title">N0TS · COMMAND DECK</span>
         <b id="brandName">坚果</b>
         <i><em>//</em> 中控台</i>
       </div>
@@ -1800,6 +1858,7 @@ html[data-layout="minimal"] .live-report h4{font-size:calc(var(--u)*1.16)}
     </div>
     <div class="tm-sep"></div>
     <div class="tm-row tm-col">
+      <button class="tm-item" id="themePickerBtn" type="button"><svg class="ic"><use href="#i-palette"/></svg><span>主题…</span></button>
       <button class="tm-item" id="themeBtn" type="button"><svg class="ic" id="themeIcon"><use href="#i-moon"/></svg><span>深浅色</span></button>
       <button class="tm-item" id="fsBtn" type="button"><svg class="ic" id="fsIcon"><use href="#i-expand"/></svg><span>全屏</span></button>
       <button class="tm-item" id="settingsBtn" type="button"><svg class="ic"><use href="#i-sliders"/></svg><span>屏幕与启动</span></button>
@@ -1824,6 +1883,9 @@ html[data-layout="minimal"] .live-report h4{font-size:calc(var(--u)*1.16)}
     <!-- ================= 右栏：坚果自己 ================= -->
     <section class="core">
       <div class="orb-stage" id="orbStage" data-phase="idle">
+        <div class="theme-hero" id="themeHero">
+          <p class="theme-hello" id="themeHello">下午好，N0ts</p>
+        </div>
         <div class="orb-wrap" id="orbWrap" data-phase="idle">
           <div class="orb-glow"></div>
           <svg class="hud" viewBox="0 0 400 400" aria-hidden="true">
@@ -1904,17 +1966,9 @@ html[data-layout="minimal"] .live-report h4{font-size:calc(var(--u)*1.16)}
         <div class="slash-root">
           <div class="slash-menu hidden" id="slashMenu"></div>
         </div>
-        <div class="composer">
-          <button class="mic" id="micBtn" aria-label="按住说话" title="按住空格也可以">
-            <svg class="ic"><use href="#i-mic"/></svg>
-          </button>
-          <button class="attach" id="attachBtn" type="button" title="添加图片或文件（也可以直接粘贴/拖进来）" aria-label="添加附件">＋</button>
-          <textarea id="composerInput" rows="1" placeholder="说点什么…" autocomplete="off" spellcheck="false"></textarea>
-          <button class="send" id="sendBtn" aria-label="发送">
-            <svg class="ic"><use href="#i-arrow-up"/></svg>
-          </button>
-          <input type="file" id="composerFile" multiple hidden>
-        </div>
+        <!-- 输入区：和主窗口「对话」页共用 composer.js 的同一个组件，
+             JS 启动时挂进这个容器（提示符 / 输入框 / 麦克风 / 附件 / 发送）。 -->
+        <div id="deckComposer"></div>
         <div class="hint">
           <span><kbd>空格</kbd>说话</span>
           <span><kbd>/</kbd>命令</span>
@@ -1923,15 +1977,23 @@ html[data-layout="minimal"] .live-report h4{font-size:calc(var(--u)*1.16)}
           <span><kbd>Esc</kbd>退出</span>
         </div>
       </div>
-      <button class="composer-toggle" id="composerToggle" type="button" title="输入文字" aria-label="输入文字">⌨</button>
+      <!-- 不画可见按钮：左下边缘留一个透明悬停热区，滑到那里输入框自己浮出。 -->
+      <div class="composer-hotzone" id="composerHotzone" aria-hidden="true"></div>
     </section>
 
-    <!-- ================= 左栏底部：旁注（统计 / 设备 / 事件 / 语音） ================= -->
-  </main>
-
-  <!-- 旧的三块面板：JS 仍按原路径渲染它们（计数、汇报触发都挂在这里），
-       值班台自己有一套统一的卡片流，这里只是不再显示。 -->
-  <div class="legacy-panels" hidden aria-hidden="true">
+    <!-- 旧的三块面板：JS 仍按原路径渲染它们（计数、汇报触发都挂在这里），
+         值班台版式里不显示；琥珀显像管 / 北欧冷雾主题会把它排成第三栏。 -->
+  <div class="legacy-panels">
+    <!-- 没有在办任务/待审批时显示具体可用的信息，而不是一排 00 和空白。 -->
+    <section class="panel idle-brief" id="idleBrief" hidden>
+      <div class="panel-head">
+        <span class="eyebrow">STANDBY</span>
+        <h2>待命简报</h2>
+        <span class="idle-brief-now mono" id="idleBriefNow">—</span>
+      </div>
+      <div class="idle-cards" id="idleBriefCards"></div>
+      <div class="idle-brief-foot" id="idleBriefFoot">现在没有需要处理的任务。可以继续说话，或先看下一项安排。</div>
+    </section>
     <!-- 旧的旁注统计与语音链路：值班台版式里不再占版面，
          JS 仍按原 id 更新它们（极简模式、设置面板会读） -->
     <div class="legacy-notes">
@@ -2006,6 +2068,7 @@ html[data-layout="minimal"] .live-report h4{font-size:calc(var(--u)*1.16)}
       <div class="approvals-empty" id="autoEmpty" hidden>暂无自动化</div>
     </section>
   </div>
+  </main>
 
   <footer class="statusbar">
     <div class="left">
@@ -2142,6 +2205,15 @@ html[data-layout="minimal"] .live-report h4{font-size:calc(var(--u)*1.16)}
       </label>
     </div>
 
+    <div class="theme-picker">
+      <div class="sheet-subhead">
+        <span class="eyebrow">APPEARANCE</span>
+        <h3>主题</h3>
+      </div>
+      <div class="theme-grid" id="themeGrid"></div>
+      <p class="theme-note">主题会同时套用到主窗口和中控台，这里换完立刻生效。</p>
+    </div>
+
     <div class="orb-picker-section">
       <div class="sheet-subhead">
         <span class="eyebrow">ORB STYLE</span>
@@ -2235,6 +2307,7 @@ html[data-layout="minimal"] .live-report h4{font-size:calc(var(--u)*1.16)}
 
 <div class="toast" id="toast" role="status"></div>
 
-<script src="command-deck.js?v=52"></script>
+<script src="composer.js?v=3"></script>
+<script src="command-deck.js?v=67"></script>
 </body>
 </html>
