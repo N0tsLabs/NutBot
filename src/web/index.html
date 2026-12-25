@@ -20,6 +20,7 @@
     <link rel="stylesheet" href="/orbs.css?v=2" />
     <link rel="stylesheet" href="/composer.css?v=3" />
     <link rel="stylesheet" href="/chat-themes.css?v=13" />
+    <link rel="stylesheet" href="/unified.css?v=15" />
     <!-- 首帧主题：样式生效前先按本地偏好切好，避免深浅色闪一下。
          必须是外部脚本：harness 的 CSP 是 script-src 'self'，内联脚本会被拦。 -->
     <script src="/theme-boot.js?v=4"></script>
@@ -28,7 +29,8 @@
     <!-- Electron 桌面外壳的一体化标题栏：去掉系统顶栏后仍保留最小化/最大化(还原)/关闭。 -->
     <header class="window-bar" id="windowBar" aria-label="窗口标题栏">
       <div class="window-bar-title">
-        <img class="window-bar-icon" src="/icon.png?v=3" alt="" draggable="false" />
+        <img class="window-bar-icon window-bar-icon-phosphor" src="/icon.png?v=3" alt="" draggable="false" />
+        <img class="window-bar-icon window-bar-icon-frost" src="/icon-frost.svg?v=1" alt="" draggable="false" />
         <strong>坚果助手</strong>
         <span>NUTBOT</span>
       </div>
@@ -228,6 +230,6 @@
     <script src="/ui-components.js?v=10"></script>
     <script src="/orbs.js?v=3"></script>
     <script src="/composer.js?v=3"></script>
-    <script type="module" src="/app.js?v=88"></script>
+    <script type="module" src="/app.js?v=93"></script>
   </body>
 </html>

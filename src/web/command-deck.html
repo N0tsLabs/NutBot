@@ -1750,6 +1750,7 @@ html[data-layout="minimal"] .live-report h4{font-size:calc(var(--u)*1.16)}
 }
 </style>
 <link rel="stylesheet" href="deck-themes.css?v=6">
+<link rel="stylesheet" href="unified.css?v=15">
 </head>
 <body>
 <svg class="svg-sprite" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -1917,6 +1918,10 @@ html[data-layout="minimal"] .live-report h4{font-size:calc(var(--u)*1.16)}
 
         <div class="orb-caption"><i></i><span id="orbCaptionText">VOICE LINK</span><i></i></div>
         <div class="orb-eq" id="orbEq" aria-hidden="true"></div>
+        <div class="voice-meter-label" aria-live="off">
+          <span id="micMeterLabel">MIC IDLE</span>
+          <span id="micMeterHint">等待唤醒</span>
+        </div>
 
         <div class="speech" id="speech" aria-live="polite">
           <div class="speech-user" id="userRow">
@@ -2163,6 +2168,8 @@ html[data-layout="minimal"] .live-report h4{font-size:calc(var(--u)*1.16)}
             <p>AI 还没有打开浏览器</p>
           </div>
           <span class="fake-scan"></span>
+          <div class="live-cursor" id="liveCursor" aria-hidden="true"></div>
+          <div class="live-typing" id="liveTyping" aria-hidden="true"></div>
         </div>
       </div>
     </div>
@@ -2308,6 +2315,6 @@ html[data-layout="minimal"] .live-report h4{font-size:calc(var(--u)*1.16)}
 <div class="toast" id="toast" role="status"></div>
 
 <script src="composer.js?v=3"></script>
-<script src="command-deck.js?v=67"></script>
+<script src="command-deck.js?v=69"></script>
 </body>
 </html>

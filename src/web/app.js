@@ -394,6 +394,7 @@ const state = {
     approvals: [],
     activity: '',
     streaming: '',
+    liveRun: null,
     pendingImages: [],
     pendingFiles: [],
     replyTo: null,
@@ -1768,6 +1769,12 @@ function connectEvents() {
       // 别的设备发起的一轮对话也要在本机显示「正在回复」，否则只有发起设备能看到动画。
       state.chat.pending = true;
       state.chat.runId = payload.runId || state.chat.runId;
+      state.chat.liveRun = {
+        runId: state.chat.runId,
+        startedAt: Date.now(),
+        steps: [],
+        done: false,
+      };
       if (!state.chat.activity) state.chat.activity = '正在思考…';
       updateChatChrome();
       scheduleChatRender({ scroll: true });
@@ -1776,6 +1783,7 @@ function connectEvents() {
     if (payload.type === 'delta') {
       state.chat.streaming += payload.text || '';
       state.chat.pending = true;
+      if (state.chat.liveRun) state.chat.liveRun.thinking = false;
       updateStreamingBubble();
       updateChatChrome();
       return;
@@ -1783,17 +1791,66 @@ function connectEvents() {
     if (payload.type === 'tool.start') {
       state.chat.activity = toolActivity(payload.name, payload.args);
       state.chat.pending = true;
+      if (!state.chat.liveRun) {
+        state.chat.liveRun = { runId: payload.runId || state.chat.runId, startedAt: Date.now(), steps: [], done: false };
+      }
+      const existingStep = state.chat.liveRun.steps.find((item) => item.kind === 'tool' && item.name === payload.name && item.status === 'running');
+      if (existingStep) {
+        existingStep.args = payload.args || existingStep.args;
+        existingStep.startedAt = Date.now();
+      } else {
+        state.chat.liveRun.steps.push({
+          id: `tool-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          kind: 'tool',
+          name: payload.name,
+          args: payload.args || {},
+          status: 'running',
+          startedAt: Date.now(),
+        });
+      }
       updateChatChrome();
+      scheduleChatRender();
+      return;
+    }
+    if (payload.type === 'tool') {
+      const run = state.chat.liveRun;
+      if (run) {
+        const step = run.steps.find((item) => item.kind === 'tool' && item.name === payload.name && item.status === 'running');
+        if (step) {
+          step.status = payload.ok === false ? 'failed' : 'done';
+          step.ok = payload.ok !== false;
+          step.ms = Number(payload.ms) || Math.max(0, Date.now() - (step.startedAt || Date.now()));
+          step.result = payload.result;
+        }
+      }
+      state.chat.activity = '';
       scheduleChatRender();
       return;
     }
     if (payload.type === 'approval') {
       state.chat.activity = '';
       state.chat.approvals.push({ id: payload.id, tool: payload.tool, args: payload.args });
+      if (state.chat.liveRun) {
+        state.chat.liveRun.steps.push({
+          id: `approval-${payload.id}`,
+          kind: 'approval',
+          name: payload.tool,
+          args: payload.args || {},
+          status: 'waiting',
+          startedAt: Date.now(),
+        });
+      }
       scheduleChatRender();
     }
     if (payload.type === 'approval.resolved') {
       state.chat.approvals = state.chat.approvals.filter((approval) => approval.id !== payload.id);
+      if (state.chat.liveRun) {
+        const step = state.chat.liveRun.steps.find((item) => item.id === `approval-${payload.id}`);
+        if (step) {
+          step.status = payload.approved ? 'approved' : 'denied';
+          step.ok = Boolean(payload.approved);
+        }
+      }
       scheduleChatRender();
     }
     if (payload.type === 'message' && payload.message) {
@@ -1802,6 +1859,7 @@ function connectEvents() {
       if (payload.message.role === 'assistant') {
         state.chat.streaming = '';
         state.chat.activity = '';
+        if (state.chat.liveRun) state.chat.liveRun.thinking = false;
       }
       scheduleChatRender({ scroll: true });
       updateChatMeta();
@@ -1821,8 +1879,19 @@ function connectEvents() {
       state.chat.streaming = '';
       state.chat.activity = '';
       state.chat.lastRun = payload;
+      if (state.chat.liveRun) {
+        state.chat.liveRun.done = true;
+        const endedRunId = state.chat.liveRun.runId;
+        setTimeout(() => {
+          if (state.chat.liveRun?.runId === endedRunId) {
+            state.chat.liveRun = null;
+            scheduleChatRender();
+          }
+        }, 1400);
+      }
       updateChatChrome();
       updateChatMeta();
+      scheduleChatRender({ scroll: true });
       // 只在回合结束时从服务端对齐一次；稍等一拍，避免刷新早于服务端落库。
       if (state.route === 'assistant') {
         setTimeout(() => refreshChat().catch(() => {}), 650);
@@ -2039,6 +2108,7 @@ async function openSessionById(sid) {
   state.chat.pending = false;
   state.chat.activity = '';
   state.chat.approvals = [];
+  state.chat.liveRun = null;
   state.chat.replyTo = null;
   state.chat.loaded = false;
   navigate('assistant');
@@ -2096,6 +2166,80 @@ function pageErrorView(err, { retry } = {}) {
   );
 }
 
+function pageShell(route) {
+  const tabs = (items, active = 0) => h('div', { class: 'tabs' },
+    ...items.map((label, index) => h('button', { class: index === active ? 'active' : '' }, label)));
+  const card = (...children) => UI.skeletonCard ? UI.skeletonCard(...children) : h('div', { class: 'card' }, ...children);
+  const line = (width, height, extra = '') => UI.skeletonLine ? UI.skeletonLine(width, height, extra) : h('div', { class: 'nut-skeleton', style: `width:${width};height:${height}px;${extra}` });
+  const spinner = h('span', { class: 'nut-inline-spinner', 'aria-label': '加载中' });
+  if (route === 'approvals') {
+    return h('div', { class: 'page-shell' },
+      h('div', { class: 'toolbar' }, h('span', { class: 'muted small' }, '正在读取审批…'), h('span', { class: 'spacer' }), spinner),
+      card(line('100%', 120, 'border-radius:14px')),
+    );
+  }
+  if (route === 'automation') {
+    return h('div', { class: 'page-shell' },
+      tabs(['定时任务', '事件触发', '技能', 'MCP']),
+      h('div', { class: 'section-title' }, h('h2', {}, '简报与复盘')),
+      card(line('36%', 14), line('100%', 120, 'border-radius:14px')),
+      h('div', { class: 'section-title' }, h('h2', {}, '定时任务')),
+      card(line('100%', 120, 'border-radius:14px')),
+    );
+  }
+  if (route === 'flows') {
+    return h('div', { class: 'page-shell' },
+      h('div', { class: 'toolbar' }, h('span', { class: 'muted small' }, '正在读取流程…'), h('span', { class: 'spacer' }), spinner),
+      h('div', { class: 'section-title' }, h('h2', {}, '流程模板')),
+      card(line('100%', 120, 'border-radius:14px')),
+      h('div', { class: 'section-title' }, h('h2', {}, '运行记录')),
+      card(line('100%', 80, 'border-radius:14px')),
+    );
+  }
+  if (route === 'memory') {
+    return h('div', { class: 'page-shell' },
+      tabs(['关于你', '助理', '规矩', '事实与记录']),
+      card(line('34%', 14), line('100%', 90, 'border-radius:14px')),
+      h('div', { class: 'section-title' }, h('h2', {}, '关于你')),
+      card(line('100%', 160, 'border-radius:14px')),
+    );
+  }
+  if (route === 'models') {
+    return h('div', { class: 'page-shell' },
+      tabs(['模型', '员工', '决策圆桌']),
+      card(line('30%', 12), line('52%', 22), line('100%', 80, 'border-radius:14px')),
+      h('div', { class: 'section-title' }, h('h2', {}, '供应商')),
+      card(line('100%', 160, 'border-radius:14px')),
+    );
+  }
+  if (route === 'connect') {
+    return h('div', { class: 'page-shell' },
+      tabs(['设备', '渠道']),
+      h('div', { class: 'section-title' }, h('h2', {}, '运行方式')),
+      card(line('100%', 120, 'border-radius:14px')),
+      h('div', { class: 'section-title' }, h('h2', {}, '设备列表')),
+      card(line('100%', 120, 'border-radius:14px')),
+    );
+  }
+  if (route === 'settings') {
+    return h('div', { class: 'page-shell' },
+      tabs(['常用', '助理', '连接与引擎', '语音', '安全', '备份与诊断', '关于']),
+      h('div', { class: 'section-title' }, h('h2', {}, '外观')),
+      card(line('100%', 160, 'border-radius:14px')),
+      h('div', { class: 'section-title' }, h('h2', {}, '内置浏览器')),
+      card(line('100%', 80, 'border-radius:14px')),
+    );
+  }
+  if (route === 'assistant') {
+    return h('div', { class: 'page-shell' },
+      h('div', { class: 'chat-list' },
+        ...Array.from({ length: 4 }, () => card(line('60%', 36, 'border-radius:14px'))),
+      ),
+    );
+  }
+  return UI.skeletonPage ? UI.skeletonPage(route) : h('div', { class: 'empty' }, '加载中…');
+}
+
 async function render(options = {}) {
   const container = view();
   if (!container) return;
@@ -2111,7 +2255,7 @@ async function render(options = {}) {
   if (hasCache) {
     if (!options.silent || !container.contains(cached.node)) container.replaceChildren(cached.node);
   } else if (!options.silent) {
-    container.replaceChildren(UI.skeletonPage ? UI.skeletonPage(route) : h('div', { class: 'empty' }, '加载中…'));
+    container.replaceChildren(pageShell(route));
   }
   clearPageError();
   setPageProgress(true);
@@ -2968,6 +3112,51 @@ function approvalNode(approval) {
   );
 }
 
+function liveRunNode() {
+  const run = state.chat.liveRun;
+  if (!run) return null;
+  const steps = Array.isArray(run.steps) ? run.steps : [];
+  const running = steps.some((step) => step.status === 'running' || step.status === 'waiting');
+  const done = Boolean(run.done);
+  const title = done ? '本轮已完成' : (state.chat.streaming ? '正在回复' : (running ? '正在执行' : '正在思考'));
+  const elapsed = run.startedAt ? fmtElapsed(Date.now() - run.startedAt) : '';
+  const head = h('div', { class: 'chat-live-head' },
+    done
+      ? h('span', { class: 'chat-live-step-state', style: 'color:var(--green)' }, '✓')
+      : h('span', { class: 'chat-live-dots' }, h('i'), h('i'), h('i')),
+    h('b', {}, title),
+    h('span', { class: 'chat-live-elapsed' }, elapsed),
+  );
+  const list = h('div', { class: 'chat-live-steps' },
+    ...steps.map((step) => {
+      const status = step.status || 'running';
+      const icon = step.kind === 'approval' ? '🔐' : toolIcon(step.name);
+      const label = step.kind === 'approval' ? '等待确认' : toolLabel(step.name);
+      const digest = step.kind === 'approval'
+        ? approvalDetailText({ tool: step.name, args: step.args })
+        : toolDigest(step.name, step.args);
+      const stateText = status === 'running' ? '执行中'
+        : status === 'done' ? '完成'
+          : status === 'failed' ? '失败'
+            : status === 'waiting' ? '等待确认'
+              : status === 'approved' ? '已允许'
+                : status === 'denied' ? '已拒绝' : '';
+      return h('div', { class: `chat-live-step ${status}` },
+        h('span', { class: 'chat-live-step-icon' }, status === 'running' ? h('span', { class: 'spinner' }) : icon),
+        h('span', { class: 'chat-live-step-name' }, label),
+        h('span', { class: 'chat-live-step-arg' }, digest || ''),
+        h('span', { class: 'chat-live-step-state' }, stateText),
+      );
+    }),
+  );
+  const thinking = !done && !steps.length
+    ? h('div', { class: 'chat-live-thinking' },
+      h('span', { class: 'chat-live-dots' }, h('i'), h('i'), h('i')),
+      h('span', {}, state.chat.streaming ? '正在组织回复…' : '正在理解你的问题…'))
+    : null;
+  return h('div', { class: 'chat-live-run' }, head, steps.length ? list : null, thinking);
+}
+
 function chatNodes() {
   const nodes = [];
   const keyed = (node, key, signature) => {
@@ -3048,6 +3237,18 @@ function chatNodes() {
       h('span', { class: 'chat-activity-dot' }),
       h('span', { class: 'chat-activity-text' }, state.chat.activity),
     ), 'state:activity', state.chat.activity));
+  }
+  const liveNode = liveRunNode();
+  if (liveNode) {
+    const run = state.chat.liveRun;
+    const sig = JSON.stringify([
+      run?.runId || '',
+      run?.done ? 1 : 0,
+      run?.startedAt || 0,
+      state.chat.streaming.length,
+      (run?.steps || []).map((step) => [step.id, step.status, step.ms || 0, step.ok]),
+    ]);
+    nodes.push(keyed(liveNode, 'state:live-run', sig));
   }
   if (state.chat.streaming) {
     const streamBubble = h('div', { class: 'chat-bubble streaming' });
@@ -3505,6 +3706,7 @@ async function refreshSessions() {
       state.chat.streaming = '';
       state.chat.activity = '';
       state.chat.approvals = [];
+      state.chat.liveRun = null;
       updateChatChrome();
     }
   } else {
@@ -5286,6 +5488,7 @@ async function switchSession(sid) {
   state.chat.pending = false;
   state.chat.activity = '';
   state.chat.approvals = [];
+  state.chat.liveRun = null;
   state.chat.replyTo = null;
   renderReplyBar();
   updateChatChrome();
@@ -6034,6 +6237,7 @@ async function sendChat() {
   state.chat.streaming = '';
   state.chat.pending = true;
   state.chat.lastRun = null;
+  state.chat.liveRun = { runId: null, startedAt: Date.now(), steps: [], done: false };
   input.value = '';
   input.dispatchEvent(new Event('input', { bubbles: true }));
   updateChatChrome();
@@ -6060,6 +6264,7 @@ async function sendChat() {
     if (result.queued) {
       state.chat.pending = false;
       state.chat.runId = null;
+      state.chat.liveRun = null;
       state.chat.outboxCount = result.count || 1;
       updateChatChrome();
       renderChatList();
@@ -6067,6 +6272,7 @@ async function sendChat() {
       return;
     }
     state.chat.runId = result.runId;
+    if (state.chat.liveRun) state.chat.liveRun.runId = result.runId;
     if (state.chat.sessionId !== 'main') {
       state.chat.pending = false;
       state.chat.runId = null;
@@ -6076,6 +6282,7 @@ async function sendChat() {
   } catch (err) {
     state.chat.pending = false;
     state.chat.runId = null;
+    state.chat.liveRun = null;
     updateChatChrome();
     renderChatList();
     toast(err.message, true);
@@ -8432,6 +8639,11 @@ const views = {
   },
 
   async settings() {
+    const voiceStatusPromise = api('/api/voice/status').catch(() => ({
+      supported: false, enabled: false, wakeWord: '小坚果', wakeReply: '在的', autoSpeak: true,
+      ttsProvider: 'edge', edgeVoice: 'zh-CN-XiaoxiaoNeural', continuous: true, bargeIn: true,
+    }));
+    const browserPromise = api('/api/browse/status').catch(() => ({ connected: false, installed: false, configured: false }));
     const [harness, config, permissions] = await Promise.all([
       api('/api/harness'),
       api('/api/config'),
@@ -8442,11 +8654,8 @@ const views = {
     const name = h('input', { id: 'set-name', value: harness.harness.profile.name });
     const personaName = h('input', { id: 'set-persona-name', value: persona.name });
     const userName = h('input', { id: 'set-user-name', value: identity.userName || '', placeholder: '它该怎么称呼你' });
-    const voiceStatus = await api('/api/voice/status').catch(() => ({
-      supported: false, enabled: false, wakeWord: '小坚果', wakeReply: '在的', autoSpeak: true,
-      ttsProvider: 'edge', edgeVoice: 'zh-CN-XiaoxiaoNeural', continuous: true, bargeIn: true,
-    }));
-    const browser = await api('/api/browse/status').catch(() => ({ connected: false, installed: false, configured: false }));
+    const voiceStatus = await voiceStatusPromise;
+    const browser = await browserPromise;
     const voiceEnabled = switchInput({ checked: voiceStatus.enabled });
     const voiceWake = h('input', { value: voiceStatus.wakeWord || '小坚果', placeholder: '唤醒词，例如 小坚果、贾维斯' });
     const voiceWakeReply = h('input', {
@@ -9306,7 +9515,7 @@ const views = {
             },
           }, '保存语音设置'),
         ),
-        h('div', { class: 'card', style: 'display:grid;gap:10px;background:var(--surface-2)' },
+        h('div', { class: 'nut-subcard' },
           h('div', { style: 'font-weight:650' }, '文字相似度（实验，非声纹）'),
           h('div', { class: 'muted small' }, '只比较两段文字的词面相似度，不能识别说话人，也不会过滤唤醒或命令；仅用于手动校验。真正的说话人验证需要声学模型，任何情况下都不是安全边界。'),
           h('div', { class: 'muted small' }, voiceStatus?.voiceprintEnrolled
@@ -10085,7 +10294,7 @@ function modelsProvidersView(data, catalog) {
                   provider.recommended ? h('span', { class: 'chip' }, '推荐') : null,
                   provider.costHint ? h('span', { class: 'chip' }, `成本 ${provider.costHint}`) : null,
                 ),
-                h('div', { class: 'muted small' }, `${provider.modelCount} 个模型${provider.custom ? ' · 自定义' : ''}`),
+                h('div', { class: 'muted small' }, `${provider.models?.length ?? provider.modelCount} 个模型${provider.custom ? ' · 自定义' : ''}`),
               ),
               h('div', { class: 'provider-meta' },
                 provider.configured ? h('span', { class: 'badge succeeded' }, '已配置') : null,
@@ -11754,7 +11963,7 @@ function modelStep() {
           onclick: () => { selectProvider(provider.id).catch((err) => toast(err.message, true)); },
         },
           h('span', { class: 'wizard-provider-name' }, provider.name),
-          h('span', { class: 'meta' }, `${provider.modelCount} 个模型`),
+          h('span', { class: 'meta' }, `${provider.models?.length ?? provider.modelCount} 个模型`),
         ),
       ),
     );

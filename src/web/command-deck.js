@@ -128,7 +128,8 @@
     ops: [],
     opsRun: null,
     opsSuppressed: false,
-    drawerTab: 'ops'
+    drawerTab: 'ops',
+    browserCursor: { x: 50, y: 50, typing: '', visible: false }
   };
   // 与外层输入框共用 localStorage 的同一份「本轮权限」；不再各存一份。
   state.autoApprove = readSharedApprovalMode();
@@ -156,6 +157,7 @@
      组件负责骨架和基础交互（回车发送、粘贴附件、自动长高），
      这里接上中控台自己的业务：发送、语音、附件、斜杠命令。 */
   var deckComposer = window.NutComposer.create({
+    layout: 'stack',
     className: 'composer',
     prompt: 'NUT>',
     placeholder: '说点什么…',
@@ -458,11 +460,24 @@
     state.phase = phase;
     els.stage.dataset.phase = phase;
     els.orbWrap.dataset.phase = phase;
+    document.body.dataset.phase = phase;
     els.label.textContent = PHASES[phase].label;
     els.sub.textContent = PHASES[phase].sub;
     els.mic.classList.toggle('listening', phase === 'listening');
     els.mic.setAttribute('aria-pressed', phase === 'listening' ? 'true' : 'false');
     els.speech.classList.toggle('active', phase === 'speaking' || phase === 'thinking');
+    var meterLabel = $('#micMeterLabel');
+    var meterHint = $('#micMeterHint');
+    if (meterLabel) {
+      meterLabel.textContent = phase === 'listening' ? 'MIC LIVE'
+        : phase === 'thinking' || phase === 'loading' ? 'THINKING'
+          : phase === 'speaking' ? 'OUTPUT' : 'MIC IDLE';
+    }
+    if (meterHint) {
+      meterHint.textContent = phase === 'listening' ? '正在收音'
+        : phase === 'thinking' || phase === 'loading' ? '思考中'
+          : phase === 'speaking' ? '正在回复' : '等待唤醒';
+    }
   }
 
   function setUserLine(text, ghost) {
@@ -2614,6 +2629,10 @@
     state.micLevel = Math.min(1, (level.rms || 0) * 6);
     state.micPeak = level.peak || 0;
     state.lastMicAt = Date.now();
+    var meterHint = $('#micMeterHint');
+    if (meterHint && state.phase === 'listening') {
+      meterHint.textContent = (level.peak || 0) > 0.02 ? '正在收音' : '等待说话';
+    }
     var bar = $('#voiceLevelBar');
     if (bar) {
       var percent = Math.max(0, Math.min(100, Math.round((level.peak || 0) * 100)));
@@ -2640,6 +2659,11 @@
       return Math.max(0, Math.min(1, Number(value) || 0));
     });
     state.lastMicAt = Date.now();
+    var meterHint = $('#micMeterHint');
+    if (meterHint && state.phase === 'listening') {
+      var peak = state.micSpectrum.reduce(function (max, value) { return Math.max(max, value); }, 0);
+      meterHint.textContent = peak > 0.04 ? '正在收音' : '等待说话';
+    }
   }
 
   function handleChatEvent(payload) {
@@ -2719,6 +2743,8 @@
       state.feedNoteSince = Date.now();
       state.opsRun = { runId: payload.runId || 'run', startedAt: Date.now(), steps: 0, done: false };
       state.opsSuppressed = false;
+      setBrowserCursor(50, 50, { visible: false });
+      setBrowserTyping('');
       setText('#orbCaptionText', 'VOICE LINK');
       els.aiLine.textContent = '正在思考…';
       els.speech.classList.add('typing');
@@ -2753,6 +2779,8 @@
       pushOpStart(payload);
       if (/browser|navigate|web|click|scroll|snapshot/i.test(String(payload.name || ''))) {
         pushBrowserLog('TOOL', String(payload.name || 'browser'));
+        browserToolCursor(payload);
+        if (!state.opsSuppressed) openDrawer('browser');
       }
       return;
     }
@@ -2761,6 +2789,9 @@
       addActivity((payload.ok === false ? '操作失败 · ' : '操作完成 · ') + (payload.name || 'tool'), payload.ms ? payload.ms + 'ms' : '', payload.ok === false ? 'warn' : 'on');
       if (/browser|navigate|web|click|scroll|snapshot/i.test(String(payload.name || ''))) {
         pushBrowserLog(payload.ok === false ? 'ERROR' : 'DONE', String(payload.name || 'browser'));
+        if (/type|input|fill|paste/i.test(String(payload.name || ''))) {
+          setTimeout(function () { setBrowserTyping(''); }, 900);
+        }
       }
       updateDrawerLabel();
       return;
@@ -2854,6 +2885,7 @@
         state.opsRun.endedAt = Date.now();
         state.opsRun.steps = Number(payload.steps) || state.opsRun.steps || state.ops.length;
       }
+      setBrowserTyping('');
       state.ops.forEach(function (op) {
         if (op.status !== 'running') return;
         op.status = payload.ok === false ? 'failed' : 'done';
@@ -3133,9 +3165,68 @@
   /* ---------------- AI 浏览器 ---------------- */
   var browserDrawer = $('#browserDrawer');
 
+  function setBrowserCursor(x, y, opts) {
+    opts = opts || {};
+    var cur = state.browserCursor || (state.browserCursor = { x: 50, y: 50, typing: '', visible: false });
+    if (Number.isFinite(x)) cur.x = clamp(x, 4, 96);
+    if (Number.isFinite(y)) cur.y = clamp(y, 4, 96);
+    cur.visible = opts.visible !== false;
+    var node = $('#liveCursor');
+    if (node) {
+      node.style.left = cur.x + '%';
+      node.style.top = cur.y + '%';
+      node.classList.toggle('show', cur.visible);
+      if (opts.click) {
+        node.classList.remove('clicking');
+        void node.offsetWidth;
+        node.classList.add('clicking');
+      }
+    }
+    var typing = $('#liveTyping');
+    if (typing) {
+      typing.style.left = cur.x + '%';
+      typing.style.top = cur.y + '%';
+    }
+  }
+
+  function setBrowserTyping(text) {
+    var cur = state.browserCursor || (state.browserCursor = { x: 50, y: 50, typing: '', visible: false });
+    cur.typing = String(text || '');
+    var node = $('#liveTyping');
+    if (!node) return;
+    node.textContent = cur.typing ? '输入：' + cur.typing : '';
+    node.classList.toggle('show', Boolean(cur.typing));
+  }
+
+  function browserToolCursor(payload) {
+    var name = String(payload?.name || '').toLowerCase();
+    var args = payload?.args || {};
+    var x = Number(args.x);
+    var y = Number(args.y);
+    var hasXY = Number.isFinite(x) && Number.isFinite(y);
+    if (hasXY) {
+      setBrowserCursor(x > 1 ? (x / 1280) * 100 : x * 100, y > 1 ? (y / 800) * 100 : y * 100, { click: /click|tap|press/.test(name) });
+    } else if (/click|tap|press/.test(name)) {
+      var seed = 0;
+      try { seed = JSON.stringify(args).length * 17 + name.length * 7; } catch { seed = 42; }
+      setBrowserCursor(18 + (seed % 64), 18 + ((seed * 7) % 58), { click: true });
+    } else if (/type|input|fill|paste/.test(name)) {
+      setBrowserTyping(args.text || args.value || args.selector || '');
+      setBrowserCursor(42, 46, { visible: true });
+    } else if (/scroll/.test(name)) {
+      setBrowserCursor(50, 50 + (String(args.direction || '').includes('up') ? -12 : 12), { visible: true });
+    } else if (/navigate|open|goto|browser/.test(name)) {
+      setBrowserCursor(50, 50, { visible: true });
+    }
+  }
+
   function renderBrowser(status) {
     DECK.browser = status || {};
     var active = Boolean(status?.url) && status.url !== 'about:blank';
+    if (active) {
+      var cur = state.browserCursor || { x: 50, y: 50 };
+      setBrowserCursor(cur.x, cur.y, { visible: true });
+    }
     if (state.drawerTab === 'browser') {
       setText('#browserLiveLabel', active ? (status.loading ? 'LOADING' : 'LIVE') : 'IDLE');
     }
@@ -3913,7 +4004,7 @@
   var eqBars = [];
   if (eqBox) {
     eqBox.textContent = '';
-    for (var eqIdx = 0; eqIdx < 24; eqIdx++) {
+    for (var eqIdx = 0; eqIdx < 48; eqIdx++) {
       var b = document.createElement('i');
       eqBox.appendChild(b);
       eqBars.push(b);
@@ -4607,19 +4698,18 @@
 
     // 24 段实时语音 EQ 动效
     if (eqBars.length) {
-      var useMic = state.phase === 'listening' && state.micSpectrum.length && (Date.now() - state.lastMicAt < 700);
+      var micFresh = state.micSpectrum.length && (Date.now() - state.lastMicAt < 700);
       for (var i = 0; i < eqBars.length; i++) {
         var h = 4;
         if (state.phase === 'listening') {
-          var v = useMic ? (state.micSpectrum[i % state.micSpectrum.length] || 0) : (0.25 + mic * 0.75) * Math.abs(Math.sin(t * 9 + i * 0.5));
-          h = 4 + clamp(v, 0, 1) * 18;
-        } else if (state.phase === 'speaking') {
-          var center = 1 - Math.abs(i - eqBars.length / 2) / (eqBars.length / 2);
-          h = 4 + Math.abs(Math.sin(t * 7.2 + i * 0.42)) * 18 * (0.4 + center * 0.7) * (0.45 + state.amp * 0.7);
-        } else if (state.phase === 'thinking' || state.phase === 'loading') {
-          h = 4 + Math.abs(Math.sin(t * 4 - i * 0.35)) * 7;
+          // 只用真实麦克风频谱；没有新数据时退回真实 RMS，绝不用假动画冒充收音。
+          var v = micFresh
+            ? (state.micSpectrum[i % state.micSpectrum.length] || 0)
+            : (mic * (0.35 + 0.65 * Math.abs(Math.sin(t * 3.2 + i * 0.35))));
+          h = 4 + clamp(v, 0, 1) * 28;
         }
         eqBars[i].style.height = h.toFixed(1) + 'px';
+        eqBars[i].style.opacity = state.phase === 'listening' ? '1' : '0.45';
       }
     }
 
