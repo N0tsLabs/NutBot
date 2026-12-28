@@ -2,7 +2,7 @@
   <header v-if="isDesktop" class="window-bar" aria-label="窗口标题栏">
     <div class="window-bar-title">
       <BrandLogo :size="18" />
-      <strong>坚果助手</strong>
+      <strong>{{ assistantTitle }}</strong>
       <span class="mono">NUTBOT</span>
     </div>
     <div class="window-bar-drag" aria-hidden="true"></div>
@@ -28,12 +28,14 @@
 </template>
 
 <script setup>
-import { ref, onMounted } from 'vue';
+import { ref, computed, onMounted } from 'vue';
 import { Minus, Square, Copy, X } from 'lucide-vue-next';
 import BrandLogo from './BrandLogo.vue';
 import { desktop, isDesktop } from '../services/desktop.js';
+import { store } from '../composables/useAppStore.js';
 
 const maximized = ref(false);
+const assistantTitle = computed(() => store.harness?.profile?.name || '坚果助手');
 
 onMounted(() => {
   if (!isDesktop) return;

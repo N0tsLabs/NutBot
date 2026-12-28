@@ -1348,6 +1348,7 @@ export function createAssistantTools({ core, sessionId = 'main', workspace = '' 
           },
           engine: { type: 'string', description: 'worker 的别名，二者传一个即可' },
           employee: { type: 'string', description: '执行员工的名字、岗位或 ID；不传就交给通用执行。派活前可用 list_team 看谁合适。' },
+          projectId: { type: 'string', description: '关联的项目 ID 或项目名（可选）；传了会自动把任务挂到该项目下，并继承项目工作目录' },
           device: { type: 'string', description: '绑定一台设备（名称或 ID）' },
           devices: { type: 'array', items: { type: 'string' }, description: '一次绑定多台设备，每台开一个任务并行做' },
           parallel: { type: 'boolean', description: '多设备时是否并行，默认 true；false 表示排队串行' },
@@ -1378,11 +1379,12 @@ export function createAssistantTools({ core, sessionId = 'main', workspace = '' 
         const note = requestedWorker && !useWorker
           ? `${requestedStatus?.name || requestedWorker} 不可用${requestedStatus?.error ? `：${requestedStatus.error}` : ''}，已自动改用内置执行器`
           : '';
+        const project = args.projectId ? core.projects?.findByNameOrId?.(args.projectId) : null;
         const makeInput = (device) => ({
           title: devices.length > 1 ? `${args.title} · ${device}`.slice(0, 40) : args.title,
           objective: args.objective,
           acceptance: args.acceptance,
-          workdir: args.workdir || core.state?.get?.('config/workspace', '') || join(core.appDir || process.cwd(), 'work'),
+          workdir: args.workdir || project?.workdir || core.state?.get?.('config/workspace', '') || join(core.appDir || process.cwd(), 'work'),
           worker: useWorker || (requestedWorker ? 'builtin' : ''),
           workerRequested: requestedWorker,
           employee: args.employee,
@@ -1397,10 +1399,104 @@ export function createAssistantTools({ core, sessionId = 'main', workspace = '' 
         });
         if (devices.length > 1 && args.parallel === false) {
           const serial = core.sessions.createSerialTasks(devices.map(makeInput));
+          if (project) {
+            for (const t of serial) core.projects.linkSession(project.id, t.id, { worker: t.worker || 'builtin' });
+          }
           return { ok: true, tasks: serial, task: serial[0], serial: true, ...(note ? { note } : {}) };
         }
         const tasks = devices.map((device) => core.sessions.createTask(makeInput(device)));
+        if (project) {
+          for (const t of tasks) core.projects.linkSession(project.id, t.id, { worker: t.worker || 'builtin' });
+        }
         return { ok: true, tasks, task: tasks[0], ...(note ? { note } : {}) };
+      },
+    },
+
+    manage_project: {
+      description:
+        '管理「项目」：列出、查看、新建、编辑、置顶/取消置顶、给项目分配多个 Agent（不同模型/CLI 负责不同角色）、归档或删除项目。'
+        + '长期开发或需要多个 Agent 协同的任务，建议先建项目并置顶，再把不同职责的 Agent 分配进去。',
+      parameters: {
+        type: 'object',
+        properties: {
+          action: {
+            type: 'string',
+            enum: ['list', 'get', 'create', 'update', 'pin', 'unpin', 'assign_agent', 'remove_agent', 'archive', 'delete'],
+            description: '操作类型',
+          },
+          projectId: { type: 'string', description: '项目 ID 或项目名称（除 list / create 外必填）' },
+          name: { type: 'string', description: '项目名称（create / update 时使用）' },
+          description: { type: 'string', description: '项目目标或描述' },
+          workdir: { type: 'string', description: '项目工作目录（可选）' },
+          pinned: { type: 'boolean', description: '是否置顶（create / update 时使用）' },
+          status: { type: 'string', enum: ['active', 'paused', 'done', 'archived'], description: '项目状态' },
+          worker: { type: 'string', description: '要分配或移除的外部 Agent 引擎 ID（如 claude-code / codex / gemini / qwen / kimi / deepseek / opencode / builtin）' },
+          role: { type: 'string', description: '该 Agent 在项目中的职责（如 架构决策 / 前端开发 / 后端开发 / 测试验收）' },
+          instructions: { type: 'string', description: '给该 Agent 的专属分工说明（可选）' },
+          agentId: { type: 'string', description: '移除或更新特定 Agent 分配记录时的 ID（可选）' },
+          tags: { type: 'array', items: { type: 'string' }, description: '项目标签（可选）' },
+          includeArchived: { type: 'boolean', description: 'list 时是否包含已归档项目' },
+        },
+        required: ['action'],
+        additionalProperties: false,
+      },
+      async run(args = {}) {
+        if (!core.projects) throw new N0tsError('项目服务还没准备好', { code: 'projects_missing', status: 500 });
+        const action = String(args.action || '').trim();
+        if (action === 'list') {
+          const projects = core.projects.list({ includeArchived: Boolean(args.includeArchived) })
+            .map((p) => core.projects.enrich(p));
+          return { ok: true, count: projects.length, projects };
+        }
+        if (action === 'create') {
+          const agents = [];
+          if (args.worker) {
+            agents.push({ worker: args.worker, role: args.role || '主责', instructions: args.instructions || '' });
+          }
+          const created = core.projects.create({
+            name: args.name,
+            description: args.description,
+            workdir: args.workdir,
+            pinned: Boolean(args.pinned),
+            status: args.status || 'active',
+            tags: args.tags,
+            agents,
+            createdBy: 'assistant',
+          });
+          return { ok: true, project: core.projects.enrich(created) };
+        }
+        const target = core.projects.findByNameOrId(args.projectId || args.name);
+        if (!target) throw new N0tsError(`没有找到项目：${args.projectId || args.name || '(空)'}`, { code: 'project_not_found', status: 404 });
+        if (action === 'get') return { ok: true, project: core.projects.enrich(target) };
+        if (action === 'pin') return { ok: true, project: core.projects.enrich(core.projects.setPinned(target.id, true)) };
+        if (action === 'unpin') return { ok: true, project: core.projects.enrich(core.projects.setPinned(target.id, false)) };
+        if (action === 'archive') return { ok: true, project: core.projects.enrich(core.projects.update(target.id, { status: 'archived', pinned: false })) };
+        if (action === 'delete') return core.projects.delete(target.id);
+        if (action === 'assign_agent') {
+          const updated = core.projects.assignAgent(target.id, {
+            id: args.agentId,
+            worker: args.worker,
+            role: args.role || '执行',
+            instructions: args.instructions || '',
+          });
+          return { ok: true, project: core.projects.enrich(updated) };
+        }
+        if (action === 'remove_agent') {
+          const updated = core.projects.removeAgent(target.id, args.agentId || args.worker);
+          return { ok: true, project: core.projects.enrich(updated) };
+        }
+        if (action === 'update') {
+          const patch = {};
+          if (args.name !== undefined) patch.name = args.name;
+          if (args.description !== undefined) patch.description = args.description;
+          if (args.workdir !== undefined) patch.workdir = args.workdir;
+          if (args.pinned !== undefined) patch.pinned = Boolean(args.pinned);
+          if (args.status !== undefined) patch.status = args.status;
+          if (args.tags !== undefined) patch.tags = args.tags;
+          const updated = core.projects.update(target.id, patch);
+          return { ok: true, project: core.projects.enrich(updated) };
+        }
+        throw new N0tsError(`不支持的 manage_project 操作：${action}`, { code: 'bad_action', status: 400 });
       },
     },
 

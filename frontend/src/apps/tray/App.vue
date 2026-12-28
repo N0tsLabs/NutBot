@@ -38,10 +38,7 @@
     </div>
 
     <footer class="tray-foot">
-      <label class="notify-toggle small">
-        <input type="checkbox" :checked="notifyEnabled" @change="toggleNotify" />
-        <span>桌面通知</span>
-      </label>
+      <UiSwitch :model-value="notifyEnabled" size="sm" label="桌面通知" @change="toggleNotify" />
       <span class="faint small">{{ statusText }}</span>
     </footer>
   </div>
@@ -51,6 +48,7 @@
 import { ref, computed, onMounted, onUnmounted } from 'vue';
 import { RefreshCw, MessageSquare, Orbit, Settings, Power } from 'lucide-vue-next';
 import BrandLogo from '../../components/BrandLogo.vue';
+import UiSwitch from '../../components/ui/UiSwitch.vue';
 import { desktop } from '../../services/desktop.js';
 
 const data = ref({ name: '坚果助手', sessions: [], config: { notify: true } });

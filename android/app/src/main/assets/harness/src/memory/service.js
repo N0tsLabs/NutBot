@@ -16,10 +16,11 @@ const EPISODE_PREFIX = 'memory/episode/';
 
 export class MemoryService {
   /**
-   * @param {{ paths: any, logger?: any, maxValueBytes?: number, deviceId?: string, keys?: Buffer[], settings?: any }} options
+   * @param {{ paths: any, logger?: any, maxValueBytes?: number, deviceId?: string, keys?: Buffer[], settings?: any, onIngest?: () => void }} options
    */
   constructor(options) {
     this.paths = options.paths;
+    this.onIngest = options.onIngest;
     this.logger = options.logger;
     this.deviceId = options.deviceId || 'hub';
     this.maxValueBytes = options.maxValueBytes || 65_536;
@@ -170,7 +171,10 @@ export class MemoryService {
       accepted += 1;
     }
 
-    if (accepted) this.maybeCompact();
+    if (accepted) {
+      this.maybeCompact();
+      this.onIngest?.();
+    }
     return { accepted, rejected, latestSeq: this.oplog.latestSeq };
   }
 
@@ -281,6 +285,7 @@ export class MemoryService {
     }
     // forceAbove=0：即使当前日志为空，也把合并后的状态落成快照。
     this.oplog.compactIfNeeded(() => this.store.export(), 0);
+    if (accepted) this.onIngest?.();
     return {
       accepted,
       entries: entries.length,

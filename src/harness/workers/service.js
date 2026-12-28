@@ -5,7 +5,8 @@
  * 记忆和多设备模型。任务会话仍然由 SessionService 管理。
  */
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { spawn, spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { N0tsError } from '../../core/errors.js';
@@ -169,6 +170,7 @@ export class WorkerService {
       id: def.id,
       name: def.name,
       vendor: def.vendor,
+      region: def.region || 'international',
       icon: def.icon,
       color: def.color,
       adapter: def.adapter,
@@ -176,6 +178,59 @@ export class WorkerService {
       description: def.description || '',
       experimental: Boolean(def.experimental),
       capabilities: def.capabilities || {},
+    };
+  }
+
+  /** 检测本地登录/凭证状态：环境变量 → 本地凭证文件 → NutBot 本地网关。 */
+  detectAuth(def, installed = false) {
+    if (!def || def.builtin) {
+      return { status: 'ready', label: '内置就绪', detail: '使用 NutBot 已配置模型', loginCommand: '', canLogin: false };
+    }
+    const spec = def.auth || {};
+    const loginArgs = Array.isArray(spec.loginArgs) ? spec.loginArgs : [];
+    const loginCommand = def.command
+      ? [def.command, ...loginArgs].join(' ').trim()
+      : '';
+    const canLogin = Boolean(installed && def.command);
+
+    if (!installed) {
+      return { status: 'not_installed', label: '未安装', detail: '请先安装后再登录', loginCommand, canLogin: false };
+    }
+
+    // 1. 环境变量
+    for (const key of spec.env || []) {
+      if (process.env[key]) {
+        return { status: 'api_key', label: '已配置 Key', detail: `环境变量 ${key}`, loginCommand, canLogin };
+      }
+    }
+
+    // 2. 本地登录凭证 / 配置文件
+    const home = homedir();
+    for (const rel of spec.files || []) {
+      const full = join(home, rel);
+      try {
+        if (existsSync(full)) {
+          const st = statSync(full);
+          if (st.isDirectory() || st.size > 2) {
+            return { status: 'logged_in', label: '已登录/已配置', detail: `检测到 ~/${rel}`, loginCommand, canLogin };
+          }
+        }
+      } catch {
+        /* ignore */
+      }
+    }
+
+    // 3. 本地模型网关兜底
+    if (spec.gatewaySupported && this.core.state?.models?.()?.default) {
+      return { status: 'gateway', label: '走本地网关', detail: '复用 NutBot 默认模型（:15722）', loginCommand, canLogin };
+    }
+
+    return {
+      status: 'not_logged_in',
+      label: '未检测到登录',
+      detail: loginCommand ? `请运行 ${loginCommand} 完成登录` : '请按文档完成登录或配置 API Key',
+      loginCommand,
+      canLogin,
     };
   }
 
@@ -234,6 +289,7 @@ export class WorkerService {
       : (config.enabled[def.id] !== false)
         && (def.id !== 'opencode' || this.core.state?.get?.('config/opencode/enabled', true) !== false);
     const available = def.builtin || (detected.installed && enabled);
+    const auth = this.detectAuth(def, Boolean(detected.installed));
     return {
       ...this.capsule(def.id),
       installed: Boolean(detected.installed),
@@ -242,6 +298,8 @@ export class WorkerService {
       version: String(detected.version || ''),
       binary: String(detected.binary || ''),
       error: String(detected.error || ''),
+      auth,
+      canInstall: Boolean(!detected.installed && (def.install?.npm || def.install?.pip || def.install?.script)),
       defaultModel: configDefaultModel(def.id)
         || (['gemini', 'qwen'].includes(def.id) && this.core.state?.models?.()?.default
           ? `${this.core.state.models().default.provider}/${this.core.state.models().default.model}`
@@ -250,6 +308,105 @@ export class WorkerService {
       installHint: workerInstallHint(def.id),
       isDefault: config.default === def.id,
     };
+  }
+
+  /** 在本机执行 CLI 安装（npm / pip / script）。 */
+  async install(id) {
+    const def = workerDefinition(id);
+    if (!def || def.builtin) throw new N0tsError('内置执行器无需安装', { code: 'bad_worker', status: 400 });
+    const spec = def.install || {};
+    const isWin = process.platform === 'win32';
+    let command = '';
+    let args = [];
+    let shell = false;
+
+    if (spec.npm) {
+      command = isWin ? 'npm.cmd' : 'npm';
+      args = ['install', '-g', spec.npm];
+      shell = isWin;
+    } else if (spec.pip) {
+      command = isWin ? 'pip' : 'pip3';
+      args = ['install', '-U', spec.pip];
+      shell = isWin;
+    } else if (spec.script) {
+      if (isWin && /irm\s+/i.test(spec.script)) {
+        command = 'powershell.exe';
+        args = ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', spec.script];
+      } else {
+        command = isWin ? 'cmd.exe' : 'sh';
+        args = isWin ? ['/c', spec.script] : ['-c', spec.script];
+      }
+    } else {
+      throw new N0tsError(`${def.name} 暂不支持自动安装，请前往官网手动安装：${spec.url || ''}`, {
+        code: 'install_unsupported',
+        status: 400,
+      });
+    }
+
+    const result = await new Promise((resolvePromise) => {
+      let stdout = '';
+      let stderr = '';
+      const child = spawn(command, args, { windowsHide: true, shell });
+      const timer = setTimeout(() => {
+        try { child.kill(); } catch { /* ignore */ }
+        resolvePromise({ ok: false, code: -1, stdout, stderr: `${stderr}\n安装超时（180s）`.trim() });
+      }, 180_000);
+      child.stdout?.on('data', (chunk) => { stdout += String(chunk); });
+      child.stderr?.on('data', (chunk) => { stderr += String(chunk); });
+      child.on('error', (err) => {
+        clearTimeout(timer);
+        resolvePromise({ ok: false, code: -1, stdout, stderr: err.message });
+      });
+      child.on('close', (code) => {
+        clearTimeout(timer);
+        resolvePromise({ ok: code === 0, code: code ?? -1, stdout, stderr });
+      });
+    });
+
+    this.cache.delete(def.id);
+    const worker = this.status(def.id, true);
+    return {
+      ok: Boolean(result.ok && worker?.installed),
+      code: result.code,
+      output: `${result.stdout}\n${result.stderr}`.trim().slice(-2000),
+      worker,
+    };
+  }
+
+  /** 拉起交互式终端窗口执行 CLI 登录流程，方便用户完成浏览器 OAuth。 */
+  launchLogin(id) {
+    const def = workerDefinition(id);
+    if (!def || def.builtin) throw new N0tsError('内置执行器无需登录', { code: 'bad_worker', status: 400 });
+    const status = this.status(def.id, true);
+    if (!status?.installed) throw new N0tsError(`${def.name} 尚未安装，请先安装`, { code: 'worker_not_installed', status: 400 });
+
+    const loginArgs = Array.isArray(def.auth?.loginArgs) ? def.auth.loginArgs : [];
+    const cmdLine = [def.command, ...loginArgs].join(' ').trim();
+    try {
+      if (process.platform === 'win32') {
+        const child = spawn('cmd.exe', ['/c', 'start', `"${def.name} 登录"`, 'cmd.exe', '/k', cmdLine], {
+          detached: true,
+          stdio: 'ignore',
+          windowsHide: false,
+        });
+        child.unref();
+      } else if (process.platform === 'darwin') {
+        const child = spawn('osascript', ['-e', `tell application "Terminal" to do script "${cmdLine.replace(/"/g, '\\"')}"`], {
+          detached: true,
+          stdio: 'ignore',
+        });
+        child.unref();
+      } else {
+        const child = spawn('x-terminal-emulator', ['-e', cmdLine], {
+          detached: true,
+          stdio: 'ignore',
+        });
+        child.unref();
+      }
+      return { ok: true, launched: true, command: cmdLine, worker: status };
+    } catch (err) {
+      return { ok: false, launched: false, command: cmdLine, error: err.message, worker: status };
+    }
   }
 
   list({ force = false } = {}) {

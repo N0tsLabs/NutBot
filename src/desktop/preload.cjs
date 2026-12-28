@@ -34,6 +34,7 @@ contextBridge.exposeInMainWorld('n0tsDesktop', {
   downloadUpdate: () => ipcRenderer.invoke('n0ts:update-download'),
   installUpdate: () => ipcRenderer.invoke('n0ts:update-install'),
   notify: (payload) => ipcRenderer.invoke('n0ts:notify', payload),
+  setThemeIcon: (theme, dataUrl) => ipcRenderer.invoke('n0ts:set-theme-icon', { theme, dataUrl }),
   getTrayState: () => ipcRenderer.invoke('n0ts:tray-state'),
   trayAction: (action, payload) => ipcRenderer.invoke('n0ts:tray-action', action, payload),
   onTrayRefresh: (callback) => {

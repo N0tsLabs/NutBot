@@ -77,7 +77,7 @@
 <script setup>
 import { computed } from 'vue';
 import {
-  PanelLeftClose, PanelLeftOpen, MessageSquare, ShieldAlert, Workflow,
+  PanelLeftClose, PanelLeftOpen, MessageSquare, FolderKanban, ShieldAlert, Workflow,
   Brain, Cpu, Clock, Link2, Settings, Orbit, ChevronRight, Sun, Moon,
 } from 'lucide-vue-next';
 import { store } from '../../composables/useAppStore.js';
@@ -105,6 +105,7 @@ const deviceSummary = computed(() =>
 
 const navItems = computed(() => [
   { id: 'assistant', label: '对话', icon: MessageSquare },
+  { id: 'projects', label: '项目', icon: FolderKanban },
   {
     id: 'approvals',
     label: '审批',

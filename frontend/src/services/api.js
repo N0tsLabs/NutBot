@@ -3,12 +3,19 @@ import { desktop } from './desktop.js';
 const TOKEN_KEY = 'n0ts.token';
 
 export function getToken() {
-  if (desktop?.token) return desktop.token;
+  if (desktop?.token && !sessionStorage.getItem('n0ts.signedOut')) return desktop.token;
   try {
-    const urlToken = new URLSearchParams(location.search).get('token');
+    const url = new URL(location.href);
+    const hash = new URLSearchParams(url.hash.slice(1));
+    const urlToken = hash.get('t') || url.searchParams.get('token');
     if (urlToken) {
       localStorage.setItem(TOKEN_KEY, urlToken);
-      history.replaceState(null, '', location.pathname + location.hash);
+      url.searchParams.delete('token');
+      if (hash.has('t')) {
+        hash.delete('t');
+        url.hash = hash.toString();
+      }
+      history.replaceState(null, '', url);
       return urlToken;
     }
     return localStorage.getItem(TOKEN_KEY) || '';
@@ -20,7 +27,10 @@ export function getToken() {
 export function setToken(token) {
   try {
     if (token) localStorage.setItem(TOKEN_KEY, token);
-    else localStorage.removeItem(TOKEN_KEY);
+    else {
+      localStorage.removeItem(TOKEN_KEY);
+      if (desktop?.token) sessionStorage.setItem('n0ts.signedOut', '1');
+    }
   } catch {
     /* ignore */
   }
@@ -30,6 +40,9 @@ async function request(path, options = {}, { withAuth = true } = {}) {
   const method = String(options.method || 'GET').toUpperCase();
   const timeoutMs = Number(options.timeoutMs) || (method === 'GET' ? 8_000 : 30_000);
   const controller = new AbortController();
+  const cancel = () => controller.abort();
+  if (options.signal?.aborted) cancel();
+  else options.signal?.addEventListener('abort', cancel, { once: true });
   const timer = setTimeout(() => controller.abort(new Error('请求超时')), timeoutMs);
 
   const headers = { ...(options.headers || {}) };
@@ -39,7 +52,7 @@ async function request(path, options = {}, { withAuth = true } = {}) {
   }
 
   let body = options.body;
-  if (body !== undefined && typeof body !== 'string' && !(body instanceof FormData)) {
+  if (body !== undefined && typeof body !== 'string' && !(body instanceof FormData) && !(body instanceof Blob)) {
     headers['content-type'] = 'application/json';
     body = JSON.stringify(body);
   }
@@ -50,8 +63,9 @@ async function request(path, options = {}, { withAuth = true } = {}) {
       method,
       headers,
       body,
-      signal: options.signal || controller.signal,
+      signal: controller.signal,
     });
+    if (options.binary && response.ok) return await response.blob();
     const text = await response.text();
     let data = {};
     try {
@@ -78,6 +92,7 @@ async function request(path, options = {}, { withAuth = true } = {}) {
     throw err;
   } finally {
     clearTimeout(timer);
+    options.signal?.removeEventListener('abort', cancel);
   }
 }
 

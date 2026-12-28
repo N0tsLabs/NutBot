@@ -383,13 +383,17 @@ export class ChatService {
   /**
    * 最近的消息。`before` 用于向上翻页：只取早于该时间的消息。
    * @param {number} [limit]
-   * @param {{ before?: string }} [options]
+   * @param {{ before?: string, beforeId?: string, visibleOnly?: boolean }} [options]
    */
   messages(limit = 80, options = {}) {
     const clearedAt = this.clearedAt();
     const before = options.before || '';
-    const all = this.rawMessages(2000).filter((message) => !clearedAt || String(message.at || '') > clearedAt);
-    const filtered = before ? all.filter((message) => String(message.at || '') < before) : all;
+    const all = this.rawMessages(2000).filter((message) =>
+      (!options.visibleOnly || !message.internal) && (!clearedAt || String(message.at || '') > clearedAt));
+    // 同一毫秒可有多条消息，先按唯一游标定位。旧客户端仍可单独传时间。
+    const index = options.beforeId ? all.findIndex((message) => message.id === options.beforeId) : -1;
+    const filtered = index >= 0 ? all.slice(0, index)
+      : before ? all.filter((message) => String(message.at || '') < before) : all;
     return { messages: filtered.slice(-limit), hasMore: filtered.length > limit, clearedAt };
   }
 
@@ -795,7 +799,7 @@ export class ChatService {
 
   /* ------------------------------- 发送 ------------------------------- */
 
-  async send(input) {
+  async send(input, onAccepted = undefined) {
     if (this.active) throw conflict('上一条还在执行，等它完成或先停止');
     const text = String(input?.text || '').trim();
     const images = (Array.isArray(input?.images) ? input.images : [])
@@ -856,6 +860,8 @@ export class ChatService {
     this.failed = false;
     this.runAutoApprove = Boolean(input?.autoApprove);
     this.runInternal = Boolean(input?.internal);
+    // 本地快捷回答可能先于 send 的 Promise 完成，语音必须在首条消息前绑定本轮。
+    onAccepted?.({ runId });
     this.emit({ type: 'run.start', runId });
 
     const done = (outcome) => {

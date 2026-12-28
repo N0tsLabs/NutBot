@@ -170,8 +170,8 @@ function clamp(text, max = MAX_TOOL_CHARS) {
   return value.length > max ? `${value.slice(0, max)}\n…（已截断）` : value;
 }
 
-/** 把一段回复切成「一句一个气泡」；代码块整体保留，不拆行。 */
-export function splitChatText(text, maxChars = 140) {
+/** 把一段回复切成「一句一个气泡」；代码块与结构化清单整体保留，不机械硬切。 */
+export function splitChatText(text, maxChars = 360) {
   const input = String(text || '').trim();
   if (!input) return [];
   const codeBlocks = [];
@@ -184,13 +184,30 @@ export function splitChatText(text, maxChars = 140) {
     const item = String(value || '').trim();
     if (item) segments.push(item);
   };
+  const isStructuredParagraph = (para) => {
+    const lines = para.split(/\n+/).map((l) => l.trim()).filter(Boolean);
+    if (lines.length <= 1) return false;
+    return lines.some((l) =>
+      /^(#{1,6}\s|[-*•]\s|\d+\.\s|\|.*\||>\s)/.test(l) ||
+      /^\*\*[^*]+\*\*[：:]/.test(l)
+    );
+  };
   const splitLong = (value) => {
     let rest = String(value);
     while (rest.length > maxChars) {
-      let cut = rest.lastIndexOf('，', maxChars);
-      if (cut < maxChars * 0.45) cut = rest.lastIndexOf(',', maxChars);
+      let cut = Math.max(
+        rest.lastIndexOf('，', maxChars),
+        rest.lastIndexOf('、', maxChars),
+        rest.lastIndexOf(',', maxChars),
+      );
       if (cut < maxChars * 0.45) cut = rest.lastIndexOf(' ', maxChars);
-      if (cut < maxChars * 0.3) cut = maxChars;
+      if (cut < maxChars * 0.3) {
+        cut = maxChars;
+        // 避免在英文单词/文件名（如 release-package-test）中间硬切
+        while (cut > maxChars * 0.2 && /[A-Za-z0-9_.-]/.test(rest[cut] || '') && /[A-Za-z0-9_.-]/.test(rest[cut - 1] || '')) {
+          cut -= 1;
+        }
+      }
       push(rest.slice(0, cut + 1));
       rest = rest.slice(cut + 1);
     }
@@ -198,8 +215,14 @@ export function splitChatText(text, maxChars = 140) {
   };
 
   for (const paragraph of protectedText.split(/\n{2,}/)) {
-    if (!paragraph.trim()) continue;
-    for (const line of paragraph.split(/\n+/)) {
+    const trimmed = paragraph.trim();
+    if (!trimmed) continue;
+    if (isStructuredParagraph(trimmed) && trimmed.length <= maxChars * 2) {
+      const restored = trimmed.replace(/\u0000(\d+)\u0000/g, (_m, idx) => codeBlocks[Number(idx)] || '');
+      push(restored);
+      continue;
+    }
+    for (const line of trimmed.split(/\n+/)) {
       const code = line.match(/^\u0000(\d+)\u0000$/);
       if (code) {
         push(codeBlocks[Number(code[1])]);
@@ -360,13 +383,17 @@ export class ChatService {
   /**
    * 最近的消息。`before` 用于向上翻页：只取早于该时间的消息。
    * @param {number} [limit]
-   * @param {{ before?: string }} [options]
+   * @param {{ before?: string, beforeId?: string, visibleOnly?: boolean }} [options]
    */
   messages(limit = 80, options = {}) {
     const clearedAt = this.clearedAt();
     const before = options.before || '';
-    const all = this.rawMessages(2000).filter((message) => !clearedAt || String(message.at || '') > clearedAt);
-    const filtered = before ? all.filter((message) => String(message.at || '') < before) : all;
+    const all = this.rawMessages(2000).filter((message) =>
+      (!options.visibleOnly || !message.internal) && (!clearedAt || String(message.at || '') > clearedAt));
+    // 同一毫秒可有多条消息，先按唯一游标定位。旧客户端仍可单独传时间。
+    const index = options.beforeId ? all.findIndex((message) => message.id === options.beforeId) : -1;
+    const filtered = index >= 0 ? all.slice(0, index)
+      : before ? all.filter((message) => String(message.at || '') < before) : all;
     return { messages: filtered.slice(-limit), hasMore: filtered.length > limit, clearedAt };
   }
 
@@ -772,7 +799,7 @@ export class ChatService {
 
   /* ------------------------------- 发送 ------------------------------- */
 
-  async send(input) {
+  async send(input, onAccepted = undefined) {
     if (this.active) throw conflict('上一条还在执行，等它完成或先停止');
     const text = String(input?.text || '').trim();
     const images = (Array.isArray(input?.images) ? input.images : [])
@@ -833,6 +860,8 @@ export class ChatService {
     this.failed = false;
     this.runAutoApprove = Boolean(input?.autoApprove);
     this.runInternal = Boolean(input?.internal);
+    // 本地快捷回答可能先于 send 的 Promise 完成，语音必须在首条消息前绑定本轮。
+    onAccepted?.({ runId });
     this.emit({ type: 'run.start', runId });
 
     const done = (outcome) => {

@@ -1,7 +1,10 @@
 <template>
   <ToastContainer />
+  <UiConfirm />
 
-  <div class="deck-shell">
+  <LoginView v-if="store.bootState === 'login'" />
+  <WizardView v-else-if="store.bootState === 'wizard'" />
+  <div v-else-if="store.bootState === 'ready'" class="deck-shell">
     <!-- 极简科幻网格与中心光晕 -->
     <div class="deck-bg" aria-hidden="true" />
 
@@ -10,7 +13,7 @@
       <div class="deck-brand">
         <BrandLogo :size="30" />
         <div>
-          <strong>坚果中控台</strong>
+          <strong>{{ deckTitle }}</strong>
           <span class="mono">N0TS COMMAND DECK</span>
         </div>
       </div>
@@ -121,7 +124,8 @@
       <!-- 正中央：J.A.R.V.I.S. 语音能量球 + 浮动实时遥测 -->
       <main class="center-hero">
         <VoiceOrb
-          :phase="store.voice.phase"
+          :phase="voicePhase"
+          :engaged="Boolean(store.voice.engaged)"
           :tool-active="isToolRunning"
           :wake-word="store.voice.wakeWord"
           :level="store.voice.level"
@@ -131,16 +135,35 @@
           @toggle="toggleVoicePtt"
         />
 
-        <!-- 仅在 AI 思考、调用工具或流式回复时才浮现，平时不留大块空白 -->
+        <div class="voice-control">
+          <button v-if="!store.voice.enabled" type="button" class="btn primary sm" @click="toggleVoicePtt">开启语音对话</button>
+          <button v-else-if="store.voice.engaged" class="btn ghost sm" type="button" @click="toggleVoicePtt">结束对话</button>
+          <span v-if="store.voice.lastError || store.voice.lastWarning" class="small" role="alert">{{ store.voice.lastError || store.voice.lastWarning }}</span>
+        </div>
+
+        <!-- 统一丝滑对话与执行流舞台：实时展示“你说的话 -> 思考/工具调用 -> 助理流式回复”，无突变跳动 -->
         <Transition name="telemetry-pop">
-          <div v-if="hasTelemetry" class="floating-telemetry card">
-            <ThinkingBlock
-              v-if="store.chat.thinkingText"
-              :text="store.chat.thinkingText"
-              :streaming="Boolean(store.chat.pending && !store.chat.streaming)"
-              :default-open="true"
-            />
-            <div v-if="liveSteps.length" class="telemetry-steps">
+          <div v-if="showFlowStage" class="deck-flow-stage card" :class="{ active: hasTelemetry }" aria-live="polite">
+            <Transition name="flow-item">
+              <div v-if="activeUserUtterance" class="flow-user-row">
+                <span class="flow-role user">你</span>
+                <span class="flow-user-text">
+                  {{ activeUserUtterance }}
+                  <span v-if="isUserSpeakingLive" class="stream-cursor" aria-hidden="true" />
+                </span>
+              </div>
+            </Transition>
+
+            <Transition name="flow-item">
+              <ThinkingBlock
+                v-if="store.chat.thinkingText"
+                :text="store.chat.thinkingText"
+                :streaming="Boolean(store.chat.pending && !store.chat.streaming)"
+                :default-open="true"
+              />
+            </Transition>
+
+            <TransitionGroup v-if="liveSteps.length" name="step-flow" tag="div" class="telemetry-steps">
               <ToolCallCard
                 v-for="step in liveSteps"
                 :key="step.id"
@@ -151,10 +174,27 @@
                 :ok="step.ok !== false"
                 :ms="step.ms"
               />
-            </div>
-            <div v-if="store.chat.streaming" class="telemetry-reply">
-              {{ store.chat.streaming }}
-            </div>
+            </TransitionGroup>
+
+            <Transition name="flow-item">
+              <div
+                v-if="store.chat.pending && !displayAnswerText && !store.chat.thinkingText && !liveSteps.length"
+                class="telemetry-thinking"
+              >
+                <span class="thinking-pulse" />
+                <span>正在思考与组织回复…</span>
+              </div>
+            </Transition>
+
+            <Transition name="flow-item">
+              <div v-if="displayAnswerText" class="flow-assistant-row">
+                <span class="flow-role ai">{{ assistantShortName }}</span>
+                <div class="telemetry-reply">
+                  <span>{{ displayAnswerText }}</span>
+                  <span v-if="store.chat.pending" class="stream-cursor" aria-hidden="true" />
+                </div>
+              </div>
+            </Transition>
           </div>
         </Transition>
       </main>
@@ -230,18 +270,16 @@
       <div class="deck-composer-inner">
         <ChatComposer
           :pending="store.chat.pending"
-          :plan-mode="store.chat.planMode"
           :approval-mode="store.chat.approvalMode"
           :quick-models="store.chat.quickModels"
           :reply-to="store.chat.replyTo"
           :pending-files="store.chat.pendingFiles"
           placeholder="输入指令直接调度坚果，或按住空格说话…"
-          @send="sendQuick"
+          @send="sendMessage"
           @stop="stopChat"
           @add-files="addFiles"
           @remove-file="(i) => store.chat.pendingFiles.splice(i, 1)"
           @clear-reply="store.chat.replyTo = null"
-          @toggle-plan="togglePlanMode"
           @toggle-approval-mode="toggleApprovalMode"
           @change-model="changeModel"
           @command="handleCommand"
@@ -277,16 +315,22 @@ import { ref, reactive, computed, watch, onMounted, onUnmounted } from 'vue';
 import { Activity, ShieldAlert, MonitorPlay, Sun, Moon, X, Settings } from 'lucide-vue-next';
 import BrandLogo from '../../components/BrandLogo.vue';
 import ToastContainer from '../../components/ToastContainer.vue';
+import UiConfirm from '../../components/ui/UiConfirm.vue';
 import ThinkingBlock from '../../components/chat/ThinkingBlock.vue';
 import ToolCallCard from '../../components/chat/ToolCallCard.vue';
 import ChatComposer from '../../components/chat/ChatComposer.vue';
+import LoginView from '../main/LoginView.vue';
+import WizardView from '../main/WizardView.vue';
+import { createVoicePlayback } from '../../services/voicePlayback.js';
+import { createAecMicCapture } from '../../services/aecMic.js';
+import { addFiles, sendMessage, stopChat, toggleApprovalMode, changeModel, handleCommand } from '../../composables/useChatActions.js';
 import VoiceOrb from './VoiceOrb.vue';
 import DeckApprovalSlide from './DeckApprovalSlide.vue';
 import DeckBrowserSlide from './DeckBrowserSlide.vue';
 import DeckVoiceSettingsSlide from './DeckVoiceSettingsSlide.vue';
 
 import {
-  store, bootApp, refreshApprovals, setApprovalMode,
+  store, bootApp, refreshApprovals, subscribeSpeech, setApprovalMode,
 } from '../../composables/useAppStore.js';
 import { useTheme } from '../../composables/useTheme.js';
 import { api } from '../../services/api.js';
@@ -296,6 +340,14 @@ import { fmtClock, sessionStatusLabel, toolLabel } from '../../utils/format.js';
 
 const { theme, toggleTheme } = useTheme();
 const clockText = ref(fmtClock());
+const deckTitle = computed(() => {
+  const name = store.harness?.profile?.name;
+  return name && name !== '坚果助手' ? `${name} · 中控台` : '坚果中控台';
+});
+const assistantShortName = computed(() => {
+  const name = store.harness?.profile?.name || '坚果';
+  return name.replace(/助手$/, '') || '坚果';
+});
 const approvalDismissed = ref(false);
 const browserOpen = ref(false);
 const voiceSettingsOpen = ref(false);
@@ -305,8 +357,89 @@ let clockTimer = null;
 let frameTimer = null;
 let leaseTimer = null;
 let pttActive = false;
-const consoleClientId = `deck-${Math.random().toString(36).slice(2, 10)}`;
+const consoleClientId = desktop?.consoleWindowPresence ? 'desktop' : `deck-${Math.random().toString(36).slice(2, 10)}`;
 
+const playback = createVoicePlayback(consoleClientId, store.voice, (msg) => toast(msg, true));
+const aecMic = createAecMicCapture({
+  noiseLevel: store.voice.noiseSuppression || 'standard',
+  onSpectrum: (bins) => {
+    store.voice.spectrum = bins;
+  },
+});
+const unsubscribe = subscribeSpeech(playback.receive);
+const voicePhase = computed(() => {
+  const voice = store.voice;
+  if (store.chat.pending) return 'thinking';
+  if (voice.speaking || voice.phase === 'thinking' || voice.ptt) return voice.phase;
+  if (!voice.enabled) return 'off';
+  if (voice.phase === 'error') return 'error';
+  if (voice.lastError && !voice.running) return 'error';
+  if (!voice.consoleActive) return 'paused';
+  if (!voice.running || voice.phase === 'loading') return 'loading';
+  return voice.engaged ? 'listening' : 'idle';
+});
+function collectLatestAssistantTurn() {
+  const msgs = store.chat.messages || [];
+  const collected = [];
+  let targetRunId = '';
+  for (let i = msgs.length - 1; i >= 0; i--) {
+    const m = msgs[i];
+    if (m.internal) continue;
+    if (m.role === 'user') break;
+    if (m.role !== 'assistant' || m.kind !== 'text' || !m.text) continue;
+    if (!targetRunId && m.runId) targetRunId = m.runId;
+    else if (targetRunId && m.runId && m.runId !== targetRunId) break;
+    collected.unshift(m.text.trim());
+  }
+  return collected.join('\n');
+}
+const lastAnswer = computed(() => {
+  if (store.chat.pending) return '';
+  return collectLatestAssistantTurn();
+});
+const liveAnswerText = computed(() => {
+  const committed = store.chat.pending ? collectLatestAssistantTurn() : '';
+  const stream = String(store.chat.streaming || '').trim();
+  return [committed, stream].filter(Boolean).join('\n');
+});
+const displayAnswerText = computed(() => liveAnswerText.value || lastAnswer.value);
+const isUserSpeakingLive = computed(() => Boolean(store.voice.engaged && voicePhase.value === 'listening' && String(store.voice.partial || '').trim()));
+const latestUserMessage = computed(() => {
+  const msgs = store.chat.messages || [];
+  for (let i = msgs.length - 1; i >= 0; i -= 1) {
+    const m = msgs[i];
+    if (m.role === 'user' && m.text) return String(m.text).trim();
+  }
+  return '';
+});
+const activeUserUtterance = computed(() => {
+  if (isUserSpeakingLive.value) return String(store.voice.partial || '').trim();
+  return latestUserMessage.value;
+});
+const showFlowStage = computed(() => Boolean(hasTelemetry.value || displayAnswerText.value || isUserSpeakingLive.value));
+watch(() => [store.voice.enabled, store.voice.consoleOpen, store.voice.wakeReply, store.voice.edgeRate], playback.warm);
+watch(
+  () => store.voice.noiseSuppression,
+  (level) => {
+    if (level) void aecMic.setNoiseLevel(level);
+  },
+);
+watch(
+  () => store.voice.lastDismissedAt,
+  (ts) => {
+    if (!ts) return;
+    playback.stop();
+    toast('已退出监听，回到待命');
+  },
+);
+watch(
+  () => Boolean(store.voice.enabled && store.voice.consoleOpen && store.voice.consoleActive),
+  (shouldCapture) => {
+    if (shouldCapture) void aecMic.start(store.voice.noiseSuppression || 'standard');
+    else aecMic.stop();
+  },
+  { immediate: true },
+);
 const activeTasks = computed(() =>
   (store.liveTasks.length ? store.liveTasks : (store.chat.sessions.tasks || [])).filter((t) =>
     ['running', 'waiting', 'idle'].includes(t.status)
@@ -316,13 +449,14 @@ const activeTasks = computed(() =>
 const liveSteps = computed(() => store.chat.liveRun?.steps || []);
 const isToolRunning = computed(() => liveSteps.value.some((s) => s.status === 'running'));
 const hasTelemetry = computed(() =>
-  Boolean(store.chat.thinkingText || liveSteps.value.length || store.chat.streaming)
+  Boolean(store.chat.pending || store.chat.thinkingText || liveSteps.value.length || store.chat.streaming)
 );
 const recentTools = computed(() => {
   if (liveSteps.value.length) return liveSteps.value.slice(-5).reverse();
   const list = [];
   for (let i = store.chat.messages.length - 1; i >= 0 && list.length < 5; i--) {
-    const tools = store.chat.messages[i]?.tools || [];
+    const message = store.chat.messages[i];
+    const tools = message?.role === 'tool' ? [message] : message?.tools || [];
     for (let j = tools.length - 1; j >= 0 && list.length < 5; j--) {
       list.push({ name: tools[j].tool || tools[j].name, ok: tools[j].ok, ms: tools[j].ms });
     }
@@ -369,29 +503,53 @@ async function pollBrowserFrame() {
   }
 }
 
+let leaving = false;
+let leaseSeq = 0;
 async function pingConsoleLease() {
+  if (store.bootState !== 'ready') return;
+  const seq = ++leaseSeq;
+  const native = desktop?.consoleWindowPresence?.();
+  const open = !leaving && (native ? native.open === true : !document.hidden);
+  const focused = open && (native ? native.focused === true : document.hasFocus());
+  if (!focused) void stopPushToTalk();
+  if (!open) {
+    playback.stop();
+    aecMic.stop();
+  }
   try {
-    const native = desktop?.consoleWindowPresence?.();
-    const open = native ? native.open === true : true;
-    const focused = native ? native.focused === true : document.hasFocus();
     const res = await api('/api/voice/console', {
-      method: 'POST',
-      body: { clientId: consoleClientId, open, focused },
+      method: 'POST', keepalive: !open, body: { clientId: consoleClientId, open, focused },
     });
-    if (res && typeof res === 'object') Object.assign(store.voice, res);
-  } catch {
-    /* ignore */
+    if (seq === leaseSeq) Object.assign(store.voice, res);
+  } catch (err) {
+    if (open) store.voice.lastError = err.message;
   }
 }
-
-async function refreshVoiceStatus() {
+function leaveDeck() {
+  leaving = true;
+  void pingConsoleLease();
+}
+function enterDeck() {
+  leaving = false;
+  void pingConsoleLease();
+}
+watch(() => store.connected, async (connected) => {
+  if (!connected) return;
   try {
-    const status = await api('/api/voice/status');
-    if (status && typeof status === 'object') Object.assign(store.voice, status);
-  } catch {
-    /* ignore */
+    const voice = await api('/api/voice/status');
+    if (voice.autoApprove !== (store.chat.approvalMode === 'auto')) {
+      // 不自动增加权限，跨窗口展示本次语音服务的实际选择。
+      if (voice.autoApprove) await api('/api/voice/permission', { method: 'POST', body: { autoApprove: false } });
+      else setApprovalMode('ask');
+    }
+    if (!voice.chatEnabled || voice.directChat) {
+      await api('/api/voice/config', { method: 'PUT', body: { chatEnabled: true, directChat: false } });
+    }
+    await pingConsoleLease();
+  } catch (err) {
+    toast(err.message, true);
   }
-}
+});
 
 async function startPushToTalk() {
   if (pttActive) return;
@@ -416,8 +574,8 @@ async function stopPushToTalk() {
 
 function onSpaceDown(e) {
   if (e.code !== 'Space' || e.repeat) return;
-  const tag = document.activeElement?.tagName;
-  if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+  if (e.isComposing || e.altKey || e.ctrlKey || e.metaKey || store.bootState !== 'ready'
+    || document.activeElement?.closest('input,textarea,button,select,[contenteditable]')) return;
   e.preventDefault();
   void startPushToTalk();
 }
@@ -432,8 +590,18 @@ function onSpaceUp(e) {
 
 async function toggleVoicePtt() {
   try {
-    await api('/api/voice/arm', { method: 'POST', body: { armed: true } });
-    toast('已进入语音唤醒待命');
+    if (store.voice.engaged) {
+      playback.stop();
+      await api('/api/voice/interrupt', { method: 'POST', body: { endConversation: true } });
+    } else {
+      if (!store.voice.enabled) {
+        await api('/api/voice/config', {
+          method: 'PUT', body: { enabled: true, chatEnabled: true, directChat: false },
+        });
+      }
+      await pingConsoleLease();
+      await api('/api/voice/arm', { method: 'POST', body: { standby: true } });
+    }
   } catch (err) {
     toast(err.message, true);
   }
@@ -441,14 +609,16 @@ async function toggleVoicePtt() {
 
 onMounted(() => {
   void bootApp();
-  void refreshVoiceStatus();
   clockTimer = setInterval(() => { clockText.value = fmtClock(); }, 1000);
   frameTimer = setInterval(() => { void pollBrowserFrame(); }, 1400);
   leaseTimer = setInterval(() => { void pingConsoleLease(); }, 3000);
   window.addEventListener('keydown', onSpaceDown);
   window.addEventListener('keyup', onSpaceUp);
-  window.addEventListener('focus', pingConsoleLease);
-  void pingConsoleLease();
+  window.addEventListener('focus', enterDeck);
+  window.addEventListener('blur', pingConsoleLease);
+  window.addEventListener('pagehide', leaveDeck);
+  window.addEventListener('pageshow', enterDeck);
+  document.addEventListener('visibilitychange', pingConsoleLease);
 });
 
 onUnmounted(() => {
@@ -457,82 +627,14 @@ onUnmounted(() => {
   clearInterval(leaseTimer);
   window.removeEventListener('keydown', onSpaceDown);
   window.removeEventListener('keyup', onSpaceUp);
-  window.removeEventListener('focus', pingConsoleLease);
+  leaveDeck();
+  unsubscribe();
+  window.removeEventListener('focus', enterDeck);
+  window.removeEventListener('blur', pingConsoleLease);
+  window.removeEventListener('pagehide', leaveDeck);
+  window.removeEventListener('pageshow', enterDeck);
+  document.removeEventListener('visibilitychange', pingConsoleLease);
 });
-
-function addFiles(files) {
-  for (const file of files) {
-    const reader = new FileReader();
-    reader.onload = () => {
-      store.chat.pendingFiles.push({ name: file.name, type: file.type, dataUrl: reader.result });
-    };
-    reader.readAsDataURL(file);
-  }
-}
-
-async function sendQuick(text) {
-  const content = String(text || '').trim();
-  if (!content && !store.chat.pendingFiles.length) return;
-  const files = [...store.chat.pendingFiles];
-  store.chat.pendingFiles = [];
-  store.chat.pending = true;
-  try {
-    await api('/api/chat/messages', {
-      method: 'POST',
-      body: {
-        sessionId: 'main',
-        text: content,
-        approvalMode: store.chat.approvalMode,
-        ...(files.length ? { attachments: files } : {}),
-      },
-    });
-  } catch (err) {
-    store.chat.pending = false;
-    toast(err.message, true);
-  }
-}
-
-async function stopChat() {
-  try {
-    await api('/api/chat/stop', { method: 'POST', body: { sessionId: 'main' } });
-  } catch (err) {
-    toast(err.message, true);
-  }
-}
-
-async function togglePlanMode() {
-  const next = !store.chat.planMode;
-  try {
-    await api('/api/plan', { method: 'POST', body: { sessionId: 'main', planMode: next } });
-    store.chat.planMode = next;
-    toast(next ? '已开启计划模式' : '已退出计划模式');
-  } catch (err) {
-    toast(err.message, true);
-  }
-}
-
-function toggleApprovalMode() {
-  const next = store.chat.approvalMode === 'auto' ? 'ask' : 'auto';
-  setApprovalMode(next);
-  api('/api/voice/permission', { method: 'POST', body: { autoApprove: next === 'auto' } }).catch(() => {});
-  toast(next === 'auto' ? '本轮工具调用将自动批准' : '工具调用会先询问你');
-}
-
-async function changeModel({ provider, model }) {
-  try {
-    await api('/api/models/default', { method: 'POST', body: { provider, model } });
-    if (store.chat.quickModels) store.chat.quickModels.default = { provider, model };
-    toast(`已切换到 ${model}`);
-  } catch (err) {
-    toast(err.message, true);
-  }
-}
-
-async function handleCommand(cmd) {
-  if (cmd === 'plan') return togglePlanMode();
-  if (cmd === 'permission') return toggleApprovalMode();
-  if (cmd === 'stop') return stopChat();
-}
 
 function onApprovalResolved() {
   void refreshApprovals();
@@ -543,6 +645,7 @@ function focusBrowser() {
 }
 
 function closeDeck() {
+  leaveDeck();
   if (desktop?.closeConsole) void desktop.closeConsole();
   else window.close();
 }
@@ -584,6 +687,14 @@ function closeDeck() {
   -webkit-app-region: drag;
 }
 .deck-topbar button { -webkit-app-region: no-drag; }
+.deck-topbar .deck-brand, .deck-brand > div { min-width: 0; }
+.deck-brand strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.deck-right, .deck-chips { flex: none; }
+@media (max-width: 880px) { .deck-topbar .clock, .deck-topbar .deck-chips > span { display: none; } }
+@media (max-height: 640px) {
+  .deck-shell .deck-stage { overflow-y: auto; align-items: start; }
+  .deck-stage .center-hero { max-height: none; gap: 6px; }
+}
 .deck-brand { display: flex; align-items: center; gap: 10px; }
 .deck-logo { width: 28px; height: 28px; border-radius: 8px; }
 .deck-brand strong { display: block; font-size: 13.5px; line-height: 1.1; }
@@ -638,37 +749,125 @@ function closeDeck() {
   min-height: 0;
   max-height: 100%;
 }
-.floating-telemetry {
-  width: min(640px, 100%);
-  max-height: 220px;
+.voice-control { display: flex; align-items: center; gap: 8px; overflow-wrap: anywhere; }
+.voice-control:empty { display: none; }
+.deck-flow-stage {
+  width: min(650px, 100%);
+  max-height: 240px;
   overflow-y: auto;
-  padding: 12px 14px;
+  padding: 13px 16px;
   background: var(--bg-glass);
   backdrop-filter: blur(20px);
-  border-color: var(--accent-border);
-  box-shadow: var(--shadow-md);
+  border: 1px solid var(--border-soft);
+  box-shadow: var(--shadow-sm);
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 10px;
+  transition: border-color 0.28s ease, box-shadow 0.28s ease, transform 0.28s var(--ease-out);
+}
+.deck-flow-stage.active {
+  border-color: var(--accent-border);
+  box-shadow: var(--shadow-md);
+}
+.flow-user-row,
+.flow-assistant-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+.flow-user-row {
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--border-soft);
+}
+.flow-role {
+  flex: none;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 999px;
+  line-height: 1.5;
+  margin-top: 1px;
+}
+.flow-role.user {
+  background: var(--bg-muted);
+  color: var(--text-secondary);
+}
+.flow-role.ai {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.flow-user-text {
+  font-size: 13.5px;
+  color: var(--text-secondary);
+  line-height: 1.55;
+  overflow-wrap: anywhere;
 }
 .telemetry-steps {
   display: flex;
   flex-direction: column;
   gap: 6px;
 }
+.telemetry-thinking {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+.thinking-pulse {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--accent);
+  animation: pulseDot 1.1s ease-in-out infinite;
+}
+.stream-cursor {
+  display: inline-block;
+  width: 6px;
+  height: 14px;
+  margin-left: 4px;
+  vertical-align: -2px;
+  border-radius: 2px;
+  background: var(--accent);
+  animation: pulseDot 0.85s ease-in-out infinite;
+}
+@keyframes pulseDot {
+  0%, 100% { opacity: 0.35; transform: scale(0.85); }
+  50% { opacity: 1; transform: scale(1.15); }
+}
 .telemetry-reply {
+  flex: 1;
+  min-width: 0;
   font-size: 13.5px;
-  line-height: 1.6;
+  line-height: 1.65;
+  color: var(--text-primary);
   white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 .telemetry-pop-enter-active,
 .telemetry-pop-leave-active {
-  transition: all 0.25s var(--ease-out);
+  transition: opacity 0.32s var(--ease-out), transform 0.32s var(--ease-out);
 }
 .telemetry-pop-enter-from,
 .telemetry-pop-leave-to {
   opacity: 0;
-  transform: translateY(10px) scale(0.98);
+  transform: translateY(12px) scale(0.985);
+}
+.flow-item-enter-active,
+.flow-item-leave-active,
+.step-flow-enter-active,
+.step-flow-leave-active {
+  transition: opacity 0.26s var(--ease-out), transform 0.26s var(--ease-out);
+}
+.flow-item-enter-from,
+.flow-item-leave-to,
+.step-flow-enter-from,
+.step-flow-leave-to {
+  opacity: 0;
+  transform: translateY(6px);
+}
+.step-flow-move {
+  transition: transform 0.26s var(--ease-out);
 }
 
 .hud-head {
@@ -711,7 +910,7 @@ function closeDeck() {
   margin: 0 auto;
 }
 @media (max-width: 960px) {
-  .deck-stage { grid-template-columns: 1fr; overflow-y: auto; }
+  .deck-stage { grid-template-columns: minmax(0, 1fr); overflow-y: auto; }
   .wing { display: none; }
 }
 </style>

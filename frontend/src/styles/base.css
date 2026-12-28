@@ -248,3 +248,56 @@ html.desktop-shell .desktop-shell-offset {
   height: calc(100dvh - var(--window-bar-h));
   margin-top: var(--window-bar-h);
 }
+
+/* 桌面窗口的标题栏始终可拖动，抽屉和模态窗口的操作区从标题栏下方开始。 */
+html.desktop-shell body :is(.drawer-backdrop, .modal-backdrop, .bb-backdrop) { top: var(--window-bar-h); }
+html.desktop-shell body .drawer-panel { max-height: 100%; }
+body .page-view :is(.page-actions, .p-actions, .s-actions, .tabs, .meta-row) { flex-wrap: wrap; }
+body .page-view :is(.p-card, .task-card, .mem-card, .field) { min-width: 0; overflow-wrap: anywhere; }
+body .page-view :is(.p-card, .task-card) > * { max-width: 100%; }
+body .composer .slash-menu { max-height: min(45dvh, 320px); overflow-y: auto; }
+body .composer .composer-toolbar { flex-wrap: wrap; }
+body .composer .toolbar-right { min-width: 0; margin-left: auto; }
+body .composer .attach-chip { max-width: 100%; overflow-wrap: anywhere; }
+body .composer .model-select { min-width: 0; }
+body .drawer-panel { max-width: 100%; }
+body .drawer-panel .drawer-title-group { min-width: 0; overflow-wrap: anywhere; }
+body .drawer-panel .drawer-head-actions { flex-shrink: 0; }
+body .drawer-panel .interject-form input { min-width: 0; }
+body .page-view .tabs { row-gap: 6px; }
+body .page-view .pair-code { overflow-wrap: anywhere; }
+body .page-view .pair-code strong { font-size: 24px; letter-spacing: .12em; }
+@media (max-width: 960px) {
+  body .stage-tools > .mono, body .deck-topbar .clock, body .deck-topbar .deck-chips > span { display: none; }
+  body .page-view .page-head { flex-wrap: wrap; }
+  body .page-view .channel-layout { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 760px) {
+  body .workspace .page-view { min-width: 0; padding: 14px 12px 24px; }
+  body .workspace .stage-head { height: auto; min-height: 44px; padding: 6px 12px; flex-wrap: wrap; gap: 6px; }
+  body .workspace .stage-title { flex-wrap: wrap; min-width: 0; }
+  body .workspace .stage-title h2 { max-width: 36vw; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  body .workspace .chat-stream { padding: 12px 10px; }
+  body .workspace .composer-wrap, body .deck-shell .deck-composer-dock { padding: 6px 8px max(8px,env(safe-area-inset-bottom)); }
+  body .workspace .page-view :is(.cards-grid,.settings-grid,.mem-grid,.mem-toolbar,.assign-grid,.channel-layout) { grid-template-columns: minmax(0, 1fr); }
+  body .workspace .modal-backdrop { padding: 8px; }
+  body .workspace .modal { width: 100%; max-width: 100%; max-height: 94dvh; }
+  body .workspace :is(.page-actions,.page-head,.p-head,.s-actions,.modal-foot,.modal-head,.brief-row) { flex-wrap: wrap; gap: 6px; }
+  body .workspace .tab-btn { padding: 7px 8px; }
+  body .workspace :is(.input,.select,.btn) { max-width: 100%; min-width: 0; }
+  body .workspace .mem-box .btn { flex: none; }
+  body .workspace .sidebar .nav-list { min-height: 0; overflow: auto; }
+  body .deck-shell .deck-topbar { flex-wrap: wrap; padding: 8px 10px; height: auto; gap: 6px; }
+  body .deck-shell .deck-right { gap: 3px; }
+  body .deck-shell .deck-chips { margin-left: 0; order: 3; width: 100%; justify-content: center; }
+  body .deck-shell .deck-stage { padding: 8px; }
+  body .deck-shell .center-hero { gap: 8px; }
+  body .composer .model-select { max-width: min(170px, 46vw); }
+  body .composer .toolbar-left, body .composer .toolbar-right { gap: 3px; }
+  body .composer .btn { padding: 5px 8px; min-height: 34px; }
+  body .composer .send-btn { width: 36px; height: 36px; }
+  body .composer .composer-input { max-height: 23dvh; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }
+}

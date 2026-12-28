@@ -18,6 +18,9 @@ const mode = workerData?.mode === 'ptt' ? 'ptt' : 'wake';
 const streamDir = workerData?.streamDir || '';
 const offlineDir = workerData?.offlineDir || '';
 const vadModel = workerData?.vadModel || '';
+const speakerModel = workerData?.speakerModel || '';
+const speakerThreshold = Number(process.env.N0TS_SPEAKER_THRESHOLD) || 0.42;
+const SPEAKER_LOCK_MS = 120_000;
 const debugDir = String(workerData?.voiceDebugDir || '');
 const SPECTRUM_BINS = 32;
 const SPECTRUM_REFRESH_MS = 100;
@@ -28,6 +31,9 @@ let streamRecognizer = null;
 let streamSession = null;
 let offlineRecognizer = null;
 let vad = null;
+let speakerExtractor = null;
+let wakeSpeakerEmbedding = null;
+let wakeSpeakerAt = 0;
 let sherpaModule = null;
 let ready = false;
 let closing = false;
@@ -132,6 +138,45 @@ function decodeOffline(samples) {
   return cleanText(offlineRecognizer.getResult(session).text);
 }
 
+function extractSpeakerEmbedding(samples) {
+  if (!speakerExtractor || !samples || samples.length < sampleRate * 0.35) return null;
+  try {
+    const stream = speakerExtractor.createStream();
+    stream.acceptWaveform({ samples, sampleRate });
+    stream.inputFinished();
+    if (!speakerExtractor.isReady(stream)) return null;
+    const emb = speakerExtractor.compute(stream);
+    return emb && emb.length ? emb : null;
+  } catch {
+    return null;
+  }
+}
+
+function speakerCosine(a, b) {
+  if (!a || !b || a.length !== b.length) return 1;
+  let dot = 0;
+  let na = 0;
+  let nb = 0;
+  for (let i = 0; i < a.length; i += 1) {
+    dot += a[i] * b[i];
+    na += a[i] * a[i];
+    nb += b[i] * b[i];
+  }
+  const denom = Math.sqrt(na) * Math.sqrt(nb);
+  return denom > 1e-8 ? dot / denom : 0;
+}
+
+function lockWakeSpeaker() {
+  if (!speakerExtractor || totalSamples < sampleRate * 0.4) return;
+  const span = Math.round(1.1 * sampleRate);
+  const clip = extractRange(Math.max(0, totalSamples - span), totalSamples);
+  const emb = extractSpeakerEmbedding(clip);
+  if (emb) {
+    wakeSpeakerEmbedding = emb;
+    wakeSpeakerAt = Date.now();
+  }
+}
+
 function pushHistory(samples) {
   historyChunks.push({ start: totalSamples, samples });
   totalSamples += samples.length;
@@ -200,11 +245,28 @@ function drainVad() {
       continue;
     }
     if (!text) continue;
+    let speakerScore;
+    let speakerMatch;
+    if (
+      mode !== 'ptt'
+      && speakerExtractor
+      && wakeSpeakerEmbedding
+      && Date.now() - wakeSpeakerAt < SPEAKER_LOCK_MS
+      && audio.length >= sampleRate * 0.45
+    ) {
+      const segEmb = extractSpeakerEmbedding(audio);
+      if (segEmb) {
+        const sim = speakerCosine(wakeSpeakerEmbedding, segEmb);
+        speakerScore = Number(sim.toFixed(3));
+        speakerMatch = sim >= speakerThreshold;
+      }
+    }
     send({
       type: 'text',
       grammar: mode === 'ptt' ? 'ptt' : 'dictation',
       text,
       confidence: 1,
+      ...(speakerScore !== undefined ? { speakerScore, speakerMatch } : {}),
     });
     if (mode === 'ptt') {
       closing = true;
@@ -352,6 +414,10 @@ parentPort?.on('message', (message) => {
     try { parentPort.close(); } catch { /* ignore */ }
     return;
   }
+  if (message.type === 'lock-wake-speaker') {
+    lockWakeSpeaker();
+    return;
+  }
   if (closing || finishing) return;
   if (message.type !== 'audio' || !message.samples) return;
   if (!ready) {
@@ -368,6 +434,21 @@ try {
   streamSession = streamRecognizer.createStream();
   offlineRecognizer = createOfflineRecognizer(sherpaModule);
   vad = createVad(sherpaModule);
+  if (speakerModel && sherpaModule.SpeakerEmbeddingExtractor) {
+    try {
+      const { existsSync } = require('node:fs');
+      if (existsSync(speakerModel)) {
+        speakerExtractor = new sherpaModule.SpeakerEmbeddingExtractor({
+          model: speakerModel,
+          numThreads: 1,
+          debug: 0,
+          provider: 'cpu',
+        });
+      }
+    } catch (err) {
+      send({ type: 'warning', component: 'speaker', message: `声纹模型未启用：${err?.message || err}` });
+    }
+  }
 } catch (err) {
   send({ type: 'asr-error', message: `加载整句识别模型失败：${err?.message || err}` });
   closing = true;

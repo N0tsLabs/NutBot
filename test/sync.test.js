@@ -134,6 +134,10 @@ test('两台设备密码加入后共享一个 Harness：人格/配置/记忆同�
   assert.equal(finished.status, 'succeeded', `error=${finished.error}\noutput=${finished.output}`);
   assert.match(finished.output, /remote-ok/);
 
+  // 模拟两次同步之间首次通过 RPC 联系到一台设备，不能等定时同步才显示任务。
+  A.core.peers.status.delete(peerB.id);
+  await call(baseA, `/api/tasks/${remote.task.id}?deviceId=${peerB.id}`, { token: tokenA });
+  assert.ok(A.core.peers.peers().find(peer => peer.id === peerB.id)?.online);
   // 8. 聚合任务列表：远端任务带设备信息
   const aggregated = await call(baseA, '/api/tasks?limit=20', { token: tokenA });
   const remoteEntry = aggregated.tasks.find((task) => task.id === remote.task.id);

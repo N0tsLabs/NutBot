@@ -28,27 +28,40 @@
       <canvas ref="canvasRef" class="orb-canvas" width="320" height="320" />
     </button>
 
-    <!-- 状态标签 + 实时音频波峰 + 实时识别字幕 -->
-    <div class="orb-readout">
-      <div class="orb-phase-pill mono">
-        <span class="phase-dot" />
-        <span>{{ phaseLabel }}</span>
-        <!-- 实时音频波峰指示条 -->
-        <span v-if="phase === 'listening' || phase === 'speaking'" class="peak-bars" aria-hidden="true">
-          <i
-            v-for="(h, idx) in miniBars"
-            :key="idx"
-            :style="{ height: `${h}px` }"
-          />
-        </span>
+    <!-- 极简无底色实时方块音频频谱条（透明悬浮，直接来源于实时录制的麦克风音频） -->
+    <div class="live-eq-strip" :class="{ active: phase === 'listening' || phase === 'speaking' }" aria-hidden="true">
+      <div
+        v-for="(val, idx) in eqBlocks"
+        :key="idx"
+        class="eq-col"
+      >
+        <i
+          v-for="seg in 6"
+          :key="seg"
+          class="eq-cell"
+          :class="{ lit: seg <= val, hot: seg >= 5 && seg <= val }"
+        />
       </div>
+    </div>
 
+    <!-- 状态标签 + 实时识别字幕 -->
+    <div class="orb-readout">
       <Transition name="fade-up" mode="out-in">
-        <div v-if="liveSpeechText" key="speech" class="live-speech">
-          “{{ liveSpeechText }}”
+        <div :key="phaseLabel" class="orb-phase-pill mono">
+          <span class="phase-dot" />
+          <span>{{ phaseLabel }}</span>
         </div>
-        <div v-else key="hint" class="orb-sub">{{ hintText }}</div>
       </Transition>
+
+      <div class="orb-speech-slot">
+        <Transition name="fade-up" mode="out-in">
+          <div v-if="liveSpeechText" key="live" class="live-speech">
+            <span>“{{ liveSpeechText }}”</span>
+            <span v-if="phase === 'listening'" class="speech-caret" aria-hidden="true" />
+          </div>
+          <div v-else key="hint" class="orb-sub">{{ hintText }}</div>
+        </Transition>
+      </div>
     </div>
   </div>
 </template>
@@ -58,6 +71,7 @@ import { ref, computed, onMounted, onUnmounted } from 'vue';
 
 const props = defineProps({
   phase: { type: String, default: 'idle' },
+  engaged: { type: Boolean, default: false },
   toolActive: { type: Boolean, default: false },
   wakeWord: { type: String, default: '小坚果' },
   level: { type: Object, default: () => ({ rms: 0, peak: 0 }) },
@@ -71,18 +85,20 @@ defineEmits(['toggle']);
 const canvasRef = ref(null);
 let rafId = 0;
 
-const PHASE_META = {
-  idle: { label: 'STANDBY · 待命', hint: `唤醒词「${props.wakeWord}」· 点击能量球或按住空格说话` },
+const PHASE_META = computed(() => ({
+  off: { label: '语音已关闭', hint: '点击开启语音对话，开启后仅在中控台接收语音' },
+  paused: { label: '语音已暂停', hint: '回到中控台窗口后即可唤醒' },
+  idle: { label: 'STANDBY · 待命', hint: `唤醒词「${props.wakeWord}」· 可连着说需求，也可按住空格说话` },
   loading: { label: 'BOOTING · 启动中', hint: '语音引擎加载中…' },
   listening: { label: 'LISTENING · 聆听中', hint: '请说话，正在实时拾音识别…' },
   thinking: { label: 'REASONING · 思考中', hint: '正在推演与调用工具…' },
   speaking: { label: 'SPEAKING · 回应中', hint: '正在语音播报（按空格可打断）' },
   error: { label: 'OFFLINE · 语音未就绪', hint: '检查麦克风权限或语音设置' },
-};
+}));
 
-const phaseLabel = computed(() => PHASE_META[props.phase]?.label || PHASE_META.idle.label);
-const hintText = computed(() => PHASE_META[props.phase]?.hint || `唤醒词「${props.wakeWord}」`);
-const liveSpeechText = computed(() => (props.partial || (props.phase === 'listening' ? props.lastHeard : '') || '').trim());
+const phaseLabel = computed(() => PHASE_META.value[props.phase]?.label || PHASE_META.value.idle.label);
+const hintText = computed(() => PHASE_META.value[props.phase]?.hint || `唤醒词「${props.wakeWord}」`);
+const liveSpeechText = computed(() => (props.engaged && props.phase === 'listening' ? (props.partial || '') : '').trim());
 
 const miniBars = computed(() => {
   const bins = Array.isArray(props.spectrum) && props.spectrum.length ? props.spectrum : null;
@@ -90,6 +106,25 @@ const miniBars = computed(() => {
   return Array.from({ length: 7 }, (_, i) => {
     const b = bins ? Number(bins[i % bins.length] || 0) : peak * (0.55 + Math.sin(Date.now() * 0.015 + i) * 0.35);
     return Math.round(4 + Math.min(1, Math.max(0.08, b)) * 12);
+  });
+});
+
+// 32 列 × 6 格极简悬浮小方块实时音频频谱（低频居中、高频向两侧自然衰减）
+const eqBlocks = computed(() => {
+  const cols = 32;
+  const bins = Array.isArray(props.spectrum) && props.spectrum.length ? props.spectrum : null;
+  const fallback = Math.min(1, Math.max(0, Number(props.level?.peak || props.level?.rms || 0) * 2.5));
+  const half = cols / 2;
+  return Array.from({ length: cols }, (_, i) => {
+    const dist = Math.abs(i - (half - 0.5)) / half;
+    const taper = 1 - dist * 0.35;
+    let energy = fallback * taper;
+    if (bins) {
+      const binIdx = Math.min(bins.length - 1, Math.floor(dist * (bins.length * 0.78)));
+      const neighbor = bins[Math.min(bins.length - 1, binIdx + 1)] || 0;
+      energy = Math.max(Number(bins[binIdx] || 0), Number(neighbor) * 0.85) * taper;
+    }
+    return Math.max(1, Math.min(6, Math.round(energy * 6.4)));
   });
 });
 
@@ -236,8 +271,9 @@ onUnmounted(() => cancelAnimationFrame(rafId));
 }
 .orb-trigger {
   position: relative;
-  width: 310px;
-  height: 310px;
+  width: clamp(108px, min(34dvh, 63vw), 310px);
+  aspect-ratio: 1;
+  flex: none;
   border-radius: 50%;
   display: grid;
   place-items: center;
@@ -308,8 +344,9 @@ onUnmounted(() => cancelAnimationFrame(rafId));
   to { transform: rotate(360deg); }
 }
 .orb-canvas {
-  width: 280px;
-  height: 280px;
+  position: absolute;
+  width: 90%;
+  height: 90%;
   display: block;
 }
 .orb-readout {
@@ -319,6 +356,48 @@ onUnmounted(() => cancelAnimationFrame(rafId));
   gap: 8px;
   text-align: center;
   min-height: 58px;
+}
+.live-eq-strip {
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  gap: 3.5px;
+  padding: 2px 10px;
+  background: transparent;
+  border: none;
+  -webkit-mask-image: linear-gradient(90deg, transparent 0%, #000 10%, #000 90%, transparent 100%);
+  mask-image: linear-gradient(90deg, transparent 0%, #000 10%, #000 90%, transparent 100%);
+  transition: opacity 0.3s ease, transform 0.3s ease;
+  opacity: 0.78;
+}
+.live-eq-strip.active {
+  opacity: 1;
+}
+.eq-col {
+  display: flex;
+  flex-direction: column-reverse;
+  gap: 2.5px;
+}
+.eq-cell {
+  display: block;
+  width: 4.5px;
+  height: 3px;
+  border-radius: 1.5px;
+  background: var(--text-muted);
+  opacity: 0.14;
+  transform: scaleX(0.92);
+  transition: background 0.11s ease, opacity 0.11s ease, transform 0.11s ease, box-shadow 0.11s ease;
+}
+.eq-cell.lit {
+  background: var(--accent);
+  opacity: 0.88;
+  transform: scaleX(1);
+  box-shadow: 0 0 8px var(--accent-soft);
+}
+.eq-cell.hot {
+  background: var(--orb-core, #38bdf8);
+  opacity: 1;
+  box-shadow: 0 0 10px var(--accent-soft);
 }
 .orb-phase-pill {
   display: inline-flex;
@@ -358,6 +437,28 @@ onUnmounted(() => cancelAnimationFrame(rafId));
   color: var(--text-primary);
   max-width: 560px;
   line-height: 1.5;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  animation: speechSlideIn 0.2s var(--ease-out);
+}
+.speech-caret {
+  display: inline-block;
+  width: 2px;
+  height: 16px;
+  margin-left: 3px;
+  background: var(--accent);
+  border-radius: 1px;
+  animation: caretBlink 0.9s steps(2, start) infinite;
+}
+@keyframes speechSlideIn {
+  from { opacity: 0.4; transform: translateY(3px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@keyframes caretBlink {
+  0%, 49% { opacity: 1; }
+  50%, 100% { opacity: 0; }
 }
 .orb-sub {
   font-size: 12.5px;

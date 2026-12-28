@@ -5,7 +5,7 @@ import { readdirSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
 
 const root = process.cwd();
-const dirs = ['src', 'bin', 'scripts', 'test'];
+const dirs = ['src', 'frontend/src', 'frontend/public', 'bin', 'scripts', 'test'];
 const skip = new Set(['node_modules', 'release', 'release-backups', 'work', 'data', 'logs', '.git', 'android']);
 const files = [];
 

@@ -25,7 +25,7 @@ import { detectRecognizers } from './voice/presets.js';
 import { RateLimiter } from '../core/rate-limit.js';
 import { buildManualFact } from '../memory/remember.js';
 import { clearGoal, createGoal, editGoal, readGoal, setGoalStatus } from './goal.js';
-import { MAIN_SESSION, archiveSession, deleteSession, readSession, unarchiveSession } from './sessions.js';
+import { MAIN_SESSION, acceptanceItems, archiveSession, deleteSession, readSession, unarchiveSession } from './sessions.js';
 import { getFeishuRegister, publicFeishuSession, startFeishuRegister, waitFeishuReady } from './feishu-register.js';
 import { getQqRegister, publicQqSession, startQqRegister, waitQqReady } from './qq-register.js';
 import { listAudioInputDevices, testRecognitionCommand } from './voice/engines.js';
@@ -206,6 +206,13 @@ export function createApi(core) {
     ['POST', '/api/flow-runs/:id/complete', 'admin', flowRunCompleteApi],
     ['POST', '/api/flow-runs/:id/retry', 'admin', flowRunRetryApi],
     ['POST', '/api/flow-runs/:id/cancel', 'admin', flowRunCancelApi],
+    ['GET', '/api/projects', 'admin', listProjectsApi],
+    ['POST', '/api/projects', 'admin', saveProjectApi],
+    ['GET', '/api/projects/:id', 'admin', getProjectApi],
+    ['PATCH', '/api/projects/:id', 'admin', updateProjectApi],
+    ['POST', '/api/projects/:id/pin', 'admin', pinProjectApi],
+    ['POST', '/api/projects/:id/agents', 'admin', projectAgentsApi],
+    ['DELETE', '/api/projects/:id', 'admin', deleteProjectApi],
     ['POST', '/api/chat/messages', 'admin', chatSend],
     ['GET', '/api/chat/outbox', 'admin', chatOutbox],
     ['DELETE', '/api/chat/outbox/:id', 'admin', deleteOutboxItem],
@@ -233,6 +240,7 @@ export function createApi(core) {
     ['GET', '/api/voice/status', 'admin', voiceStatus],
     ['GET', '/api/voice/devices', 'admin', voiceDevices],
     ['POST', '/api/voice/console', 'admin', voiceConsolePresence],
+    ['POST', '/api/voice/pcm', 'admin', voicePcmIngest],
     ['POST', '/api/voice/permission', 'admin', voicePermission],
     ['PUT', '/api/voice/config', 'admin', updateVoiceConfig],
     ['POST', '/api/voice/arm', 'admin', armVoice],
@@ -251,8 +259,12 @@ export function createApi(core) {
     ['POST', '/api/browse/repair', 'admin', browseRepair],
     ['GET', '/api/builtin-browser/status', 'admin', builtinBrowserStatus],
     ['POST', '/api/builtin-browser/action', 'admin', builtinBrowserAction],
+    ['GET', '/api/workspace/tree', 'admin', workspaceTreeApi],
+    ['GET', '/api/workspace/file', 'admin', workspaceFileApi],
     ['GET', '/api/workers', 'admin', listWorkersApi],
     ['POST', '/api/workers', 'admin', updateWorkerApi],
+    ['POST', '/api/workers/install', 'admin', installWorkerApi],
+    ['POST', '/api/workers/login', 'admin', loginWorkerApi],
     ['GET', '/api/gateway', 'admin', gatewayStatusApi],
     ['GET', '/api/live', 'admin', liveApi],
     ['GET', '/api/opencode/status', 'admin', openCodeStatus],
@@ -265,6 +277,7 @@ export function createApi(core) {
     ['PUT', '/api/models', 'admin', saveModelProvider],
     ['DELETE', '/api/models', 'admin', removeModelProvider],
     ['POST', '/api/models/test', 'admin', testModel],
+    ['POST', '/api/models/fetch', 'admin', fetchProviderModels],
     ['POST', '/api/models/chat', 'admin', modelChat],
     ['GET', '/api/blobs/:sha', 'admin', getBlob],
     ['GET', '/api/blob/:sha', 'admin', getBlobBase64],
@@ -326,6 +339,7 @@ export function createApi(core) {
         const elapsedMs = Date.now() - startedAt;
         if (req.method !== 'GET') {
           const noisy = url.pathname === '/api/voice/console'
+            || url.pathname === '/api/voice/pcm'
             || url.pathname === '/api/voice/spoken'
             || url.pathname === '/api/voice/arm'
             || url.pathname === '/api/voice/ptt';
@@ -360,7 +374,7 @@ export function createApi(core) {
         const detail = { method: req.method, path: url.pathname, status, error: err.message, ms: Date.now() - startedAt };
         if (status >= 500) core.logger?.error?.('API 失败', detail);
         else core.logger?.warn?.('API 请求失败', detail);
-        if (req.method !== 'GET' && url.pathname !== '/api/voice/console') {
+        if (req.method !== 'GET' && url.pathname !== '/api/voice/console' && url.pathname !== '/api/voice/pcm') {
           try {
             core.audit?.append({
               actor,
@@ -1157,6 +1171,7 @@ function rememberMemory({ core, body }) {
   if (!text) throw badRequest('说一句要记住的话');
   if (text.length > 300) throw badRequest('一次最多记 300 字');
   const { key, value } = buildManualFact(text);
+  value.rememberedOn = core.memory.localDay();
   const op = core.memory.write({ key, value, kind: 'mem.set', tags: ['manual'] });
   core.audit.append({ actor: 'local', action: 'memory.remember', target: key, detail: { seq: op.seq } });
   core.kick();
@@ -1223,7 +1238,7 @@ function memoryToday({ core, url }) {
   return {
     ok: true,
     day,
-    items: core.memory.todayRemembered?.(day) || [],
+    items: core.memory.todayRemembered?.(day, 500) || [],
   };
 }
 
@@ -1555,11 +1570,12 @@ function chatMessages({ core, url }) {
   const before = url.searchParams.get('before') || '';
   const sid = url.searchParams.get('sid') || 'main';
   if (sid !== 'main' && !core.sessions.get(sid)) throw notFound('会话不存在');
-  const data = core.sessions.chat(sid).messages(limit, { before });
+  const chat = core.sessions.chat(sid);
+  const data = chat.messages(limit, { before, visibleOnly: true, beforeId: url.searchParams.get('beforeId') || '' });
   const todos = url.searchParams.get('todos') === '1'
     ? (core.state.get(`chat/todo/${sid}`, []) || [])
     : undefined;
-  return { ok: true, sessionId: sid, ...data, ...(todos ? { todos } : {}) };
+  return { ok: true, sessionId: sid, ...data, running: Boolean(chat.active), runId: chat.active?.runId || '', ...(todos ? { todos } : {}) };
 }
 
 /** 清空界面上的对话；记忆、审计和 op log 都保留。 */
@@ -1995,6 +2011,7 @@ async function listSessionsApi({ core }) {
     const children = subagents.filter((item) => item.parentId === task.id && !item.archived);
     const base = {
       ...task,
+      acceptanceItems: acceptanceItems(task.acceptance),
       lastMessageAt: lastMessageAt(task.id) || task.updatedAt || task.createdAt,
       engine,
       engineLabel: engine === 'builtin' ? '内置' : (workerStatus?.name || workerLabel(engine)),
@@ -2150,6 +2167,12 @@ async function updateSessionApi({ core, body }) {
   if (!sid || !core.sessions.get(sid)) throw notFound('会话不存在');
   const action = String(body?.action || 'update');
   if (action === 'read') return { ok: true, session: core.sessions.markRead(sid) };
+  if (action === 'review') {
+    if (core.sessions.get(sid)?.status !== 'review' || !['accept', 'rework'].includes(body?.decision)) {
+      throw badRequest('任务不在待验收状态或验收操作无效');
+    }
+    return { ok: true, session: core.sessions.review(sid, body.decision, body.note, body.checks) };
+  }
   if (action === 'reply') {
     return {
       ok: true,
@@ -2590,8 +2613,9 @@ function updateVoiceConfig({ core, body }) {
   return { ok: true, ...core.voice.status() };
 }
 
-function armVoice({ core }) {
+function armVoice({ core, body }) {
   assertInitialized(core);
+  if (body?.standby) return { ok: true, ...core.voice.start() };
   return { ok: true, ...core.voice.startPtt(30) };
 }
 
@@ -2602,9 +2626,16 @@ function voicePtt({ core, body }) {
 }
 
 /** 立即打断朗读：中控台和主界面都通过它让语音服务清空 TTS 队列。 */
-function voiceInterrupt({ core }) {
+function voiceInterrupt({ core, body }) {
   assertInitialized(core);
-  return { ok: true, stopped: core.voice.interrupt(), ...core.voice.status() };
+  const runId = core.voice.voiceRunId;
+  const stopped = core.voice.interrupt();
+  if (body?.endConversation) {
+    if (runId && core.sessions.chat('main').active?.runId === runId) core.sessions.stop('main');
+    core.voice.stopPtt({ drain: false });
+    core.voice.endConversation();
+  }
+  return { ok: true, stopped, ...core.voice.status() };
 }
 
 /** 本机装了哪些离线识别器（只做 which/where，不猜）。 */
@@ -2643,6 +2674,7 @@ async function systemTtsWav(text, rate) {
   const script = [
     'Add-Type -AssemblyName System.Speech;',
     '$s = New-Object System.Speech.Synthesis.SpeechSynthesizer;',
+    "try { $s.SelectVoiceByHints([System.Speech.Synthesis.VoiceGender]::NotSet, [System.Speech.Synthesis.VoiceAge]::NotSet, 0, [Globalization.CultureInfo]::GetCultureInfo('zh-CN')) } catch {};",
     `$s.Rate = ${sapiRate};`,
     `$s.SetOutputToWaveFile('${safePath}');`,
     `$s.Speak([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${b64}')));`,
@@ -2773,46 +2805,55 @@ async function voiceTts({ core, body, res }) {
       throw new N0tsError('当前设备不支持 Edge 语音合成', { code: 'tts_unavailable', status: 501 });
     }
     const { MsEdgeTTS, OUTPUT_FORMAT } = ttsModule;
-    const tts = new MsEdgeTTS();
+    const safeText = text
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;');
+    const synthesizeEdge = async () => {
+      const tts = new MsEdgeTTS();
+      try {
+        await tts.setMetadata(voice, OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3);
+        const { audioStream } = await tts.toStream(safeText, { rate: 1 + rate / 100 });
+        const chunks = [];
+        await new Promise((resolve, reject) => {
+          const timer = setTimeout(() => reject(new Error('语音合成超时')), 12_000);
+          timer.unref?.();
+          audioStream.on('data', (chunk) => chunks.push(Buffer.from(chunk)));
+          audioStream.on('end', () => {
+            clearTimeout(timer);
+            resolve();
+          });
+          audioStream.on('error', (err) => {
+            clearTimeout(timer);
+            reject(err);
+          });
+        });
+        const out = Buffer.concat(chunks);
+        if (!out.length) throw new Error('语音合成没有返回音频');
+        return out;
+      } finally {
+        try { tts.close(); } catch { /* ignore */ }
+      }
+    };
     try {
-      await tts.setMetadata(voice, OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3);
-      const safeText = text
-        .replace(/&/g, '&amp;')
-        .replace(/</g, '&lt;')
-        .replace(/>/g, '&gt;');
-      const { audioStream } = await tts.toStream(safeText, { rate: 1 + rate / 100 });
-      const chunks = [];
-      await new Promise((resolve, reject) => {
-        const timer = setTimeout(() => reject(new Error('语音合成超时')), 20_000);
-        timer.unref?.();
-        audioStream.on('data', (chunk) => chunks.push(Buffer.from(chunk)));
-        audioStream.on('end', () => {
-          clearTimeout(timer);
-          resolve();
-        });
-        audioStream.on('error', (err) => {
-          clearTimeout(timer);
-          reject(err);
-        });
-      });
-      buffer = Buffer.concat(chunks);
-      if (!buffer.length) throw new Error('语音合成没有返回音频');
+      try {
+        buffer = await synthesizeEdge();
+      } catch {
+        // 单次 WebSocket 波动先重试一次，避免动不动退回机械音。
+        buffer = await synthesizeEdge();
+      }
       contentType = 'audio/mpeg';
       voiceTtsCache.set(key, { buffer, type: contentType });
       if (voiceTtsCache.size > 40) voiceTtsCache.delete(voiceTtsCache.keys().next().value);
     } catch (err) {
-      // Edge TTS 不可用时用本机 SAPI 兜底，避免整个语音助手直接失声。
-      edgeTtsBrokenUntil = Date.now() + 5 * 60_000;
+      // 两次都失败才短时降级（15 秒），且不把机械音写进神经语音缓存。
+      edgeTtsBrokenUntil = Date.now() + 15_000;
       const fallback = await systemTtsWav(text, rate).catch(() => null);
       if (!fallback) {
         throw new N0tsError(`语音合成失败：${err.message}`, { code: 'voice_tts_failed', status: 502 });
       }
       buffer = fallback;
       contentType = 'audio/wav';
-      voiceTtsCache.set(key, { buffer, type: contentType });
-      if (voiceTtsCache.size > 40) voiceTtsCache.delete(voiceTtsCache.keys().next().value);
-    } finally {
-      try { tts.close(); } catch { /* ignore */ }
     }
   }
   res.writeHead(200, {
@@ -2822,6 +2863,20 @@ async function voiceTts({ core, body, res }) {
   });
   res.end(buffer);
   return HANDLED;
+}
+
+function voicePcmIngest({ core, body, rawBody }) {
+  assertInitialized(core);
+  if (!core.voice) return { ok: false };
+  let buf = null;
+  if (typeof body?.pcm === 'string' && body.pcm.length) {
+    buf = Buffer.from(body.pcm, 'base64');
+  } else if (Buffer.isBuffer(rawBody) && rawBody.length && !String(rawBody.subarray(0, 1)).startsWith('{')) {
+    buf = rawBody;
+  }
+  if (!buf || buf.length < 2) return { ok: false };
+  const ok = core.voice.feedPcm(buf);
+  return { ok };
 }
 
 /** 网页播完一段语音后告诉服务端，恢复“继续听”。 */
@@ -2879,6 +2934,10 @@ function providerSummary(provider, config) {
     hasKey: Boolean(conf.apiKey),
     keyHint: conf.apiKey ? `••••${String(conf.apiKey).slice(-4)}` : '',
     modelCount: (provider.models || []).length,
+    ...(conf.apiKey || conf.models?.length ? {
+      models: (conf.models?.length ? conf.models : provider.models || []).map(({ id, name }) => ({ id, name: name || id })),
+      usesCatalog: !conf.models?.length,
+    } : {}),
     configured: Boolean(conf.apiKey),
     recommended: provider.recommended === true,
     recommendedRank: Number(provider.recommendedRank) || 100,
@@ -3199,6 +3258,51 @@ async function resolveProviderConfig(core, providerId) {
   return { provider, conf, config };
 }
 
+async function fetchProviderModels({ core, body }) {
+  assertInitialized(core);
+  const providerId = String(body?.providerId || '').trim();
+  const { catalog } = await catalogFor(core);
+  const config = core.state.models();
+  const merged = mergeProviders(catalog, config);
+  const known = providerId ? merged.find((item) => item.id === providerId) : null;
+  const conf = providerId ? (config.providers[providerId] || {}) : {};
+  const apiKey = String(body?.apiKey || conf.apiKey || '').trim();
+  const baseURL = String(body?.baseURL || conf.baseURL || known?.baseURL || '').trim().replace(/\/+$/, '');
+  const kind = String(body?.kind || known?.kind || 'openai').trim();
+  const fallbackModels = (known?.models || []).map((m) => ({
+    id: String(m.id || ''),
+    name: String(m.name || m.id || ''),
+  })).filter((m) => m.id);
+
+  if (apiKey && baseURL && kind !== 'anthropic') {
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 8000);
+      const url = baseURL.endsWith('/models') ? baseURL : `${baseURL}/models`;
+      const res = await fetch(url, {
+        headers: { Authorization: `Bearer ${apiKey}` },
+        signal: controller.signal,
+      });
+      clearTimeout(timer);
+      if (res.ok) {
+        const json = await res.json();
+        const list = Array.isArray(json?.data) ? json.data : (Array.isArray(json?.models) ? json.models : []);
+        const models = list
+          .map((item) => ({
+            id: String(item.id || item.name || '').trim(),
+            name: String(item.name || item.id || '').trim(),
+          }))
+          .filter((item) => item.id)
+          .slice(0, 200);
+        if (models.length) return { ok: true, source: 'remote', models };
+      }
+    } catch {
+      /* 回退到目录模型 */
+    }
+  }
+  return { ok: true, source: 'catalog', models: fallbackModels };
+}
+
 async function testModel({ core, body }) {
   assertInitialized(core);
   const providerId = String(body?.providerId || '').trim();
@@ -3392,6 +3496,93 @@ function updateWorkerApi({ core, body }) {
     workers: core.workers.list({ force: body?.refresh === true }),
     default: core.workers.config().default || '',
   };
+}
+
+async function installWorkerApi({ core, body }) {
+  assertInitialized(core);
+  if (!core.workers) throw notFound('执行引擎服务还没准备好');
+  const id = String(body?.id || body?.worker || '').trim();
+  const def = workerDefinition(id);
+  if (!def) throw badRequest(`没有这个执行引擎：${id || '(空)'}`);
+  const result = await core.workers.install(def.id);
+  return {
+    ...result,
+    workers: core.workers.list({ force: false }),
+    default: core.workers.config().default || '',
+  };
+}
+
+function loginWorkerApi({ core, body }) {
+  assertInitialized(core);
+  if (!core.workers) throw notFound('执行引擎服务还没准备好');
+  const id = String(body?.id || body?.worker || '').trim();
+  const def = workerDefinition(id);
+  if (!def) throw badRequest(`没有这个执行引擎：${id || '(空)'}`);
+  return core.workers.launchLogin(def.id);
+}
+
+function listProjectsApi({ core, url }) {
+  assertInitialized(core);
+  if (!core.projects) return { ok: true, projects: [] };
+  const includeArchived = url.searchParams.get('archived') === '1';
+  const status = url.searchParams.get('status') || '';
+  const query = url.searchParams.get('q') || '';
+  const projects = core.projects.list({ includeArchived, status, query }).map((p) => core.projects.enrich(p));
+  return { ok: true, projects };
+}
+
+function getProjectApi({ core, params }) {
+  assertInitialized(core);
+  if (!core.projects) throw notFound('项目服务还没准备好');
+  const project = core.projects.get(params.id);
+  if (!project) throw notFound(`没有找到项目：${params.id}`);
+  return { ok: true, project: core.projects.enrich(project) };
+}
+
+function saveProjectApi({ core, body }) {
+  assertInitialized(core);
+  if (!core.projects) throw notFound('项目服务还没准备好');
+  const id = String(body?.id || '').trim();
+  const project = id && core.projects.get(id)
+    ? core.projects.update(id, body)
+    : core.projects.create(body || {});
+  return { ok: true, project: core.projects.enrich(project) };
+}
+
+function updateProjectApi({ core, params, body }) {
+  assertInitialized(core);
+  if (!core.projects) throw notFound('项目服务还没准备好');
+  const project = core.projects.update(params.id, body || {});
+  return { ok: true, project: core.projects.enrich(project) };
+}
+
+function pinProjectApi({ core, params, body }) {
+  assertInitialized(core);
+  if (!core.projects) throw notFound('项目服务还没准备好');
+  const current = core.projects.get(params.id);
+  if (!current) throw notFound(`没有找到项目：${params.id}`);
+  const pinned = body?.pinned !== undefined ? Boolean(body.pinned) : !current.pinned;
+  const project = core.projects.setPinned(params.id, pinned);
+  return { ok: true, project: core.projects.enrich(project) };
+}
+
+function projectAgentsApi({ core, params, body }) {
+  assertInitialized(core);
+  if (!core.projects) throw notFound('项目服务还没准备好');
+  const action = String(body?.action || 'assign').trim().toLowerCase();
+  let project;
+  if (action === 'remove') {
+    project = core.projects.removeAgent(params.id, body?.agentId || body?.worker || '');
+  } else {
+    project = core.projects.assignAgent(params.id, body || {});
+  }
+  return { ok: true, project: core.projects.enrich(project) };
+}
+
+function deleteProjectApi({ core, params }) {
+  assertInitialized(core);
+  if (!core.projects) throw notFound('项目服务还没准备好');
+  return core.projects.delete(params.id);
 }
 
 /** 正在干活的任务与参与者；侧边栏/任务现场用。 */
@@ -3620,6 +3811,93 @@ async function builtinBrowserAction({ core, body }) {
   if (action === 'close') return { ok: true, result: await bridge.close() };
   if (['back', 'forward', 'reload'].includes(action)) return { ok: true, result: await bridge[action]() };
   throw badRequest(`不支持的内置浏览器动作：${action}`);
+}
+
+const WORKSPACE_SKIP_DIRS = new Set(['node_modules', '.git', '.next', '.nuxt', '__pycache__', '.venv', 'venv', 'target']);
+
+function resolveWorkspaceRoot(core) {
+  const configured = String(core.state.get('config/workspace', '') || '').trim();
+  const fallback = core.paths?.workspace || core.paths?.home || process.cwd();
+  const root = resolve(configured || fallback);
+  return existsSync(root) ? root : resolve(process.cwd());
+}
+
+function resolveInsideWorkspace(root, relPath = '') {
+  const cleanRel = String(relPath || '').replace(/\\/g, '/').replace(/^\/+/, '');
+  const target = resolve(root, cleanRel || '.');
+  const normRoot = root.endsWith(sep) ? root : `${root}${sep}`;
+  if (target !== root && !target.startsWith(normRoot)) {
+    throw badRequest('路径超出工作区范围');
+  }
+  return target;
+}
+
+function workspaceTreeApi({ core, url }) {
+  assertInitialized(core);
+  const root = resolveWorkspaceRoot(core);
+  const relDir = String(url.searchParams.get('dir') || '').trim();
+  const targetDir = resolveInsideWorkspace(root, relDir);
+  if (!existsSync(targetDir)) throw notFound('目录不存在');
+  const stat = statSync(targetDir);
+  if (!stat.isDirectory()) throw badRequest('目标不是目录');
+  const raw = readdirSync(targetDir, { withFileTypes: true });
+  const entries = [];
+  for (const dirent of raw) {
+    if (dirent.isDirectory() && WORKSPACE_SKIP_DIRS.has(dirent.name) && !relDir) continue;
+    const full = join(targetDir, dirent.name);
+    const rel = full.slice(root.length).replace(/^[\\/]+/, '').replace(/\\/g, '/');
+    let size = 0;
+    try {
+      if (dirent.isFile()) size = statSync(full).size;
+    } catch { /* ignore */ }
+    entries.push({
+      name: dirent.name,
+      path: rel,
+      type: dirent.isDirectory() ? 'dir' : 'file',
+      size,
+    });
+  }
+  entries.sort((a, b) => {
+    if (a.type !== b.type) return a.type === 'dir' ? -1 : 1;
+    return a.name.localeCompare(b.name, 'zh-CN');
+  });
+  return { ok: true, root, dir: relDir, entries: entries.slice(0, 300) };
+}
+
+function workspaceFileApi({ core, url }) {
+  assertInitialized(core);
+  const root = resolveWorkspaceRoot(core);
+  const relPath = String(url.searchParams.get('path') || '').trim();
+  if (!relPath) throw badRequest('请提供文件路径');
+  const target = resolveInsideWorkspace(root, relPath);
+  if (!existsSync(target)) throw notFound('文件不存在');
+  const stat = statSync(target);
+  if (!stat.isFile()) throw badRequest('目标不是文件');
+  const maxBytes = 512 * 1024;
+  if (stat.size > maxBytes) {
+    return { ok: true, path: relPath, size: stat.size, tooLarge: true, binary: false, content: '' };
+  }
+  const buf = readFileSync(target);
+  const sampleLen = Math.min(buf.length, 4096);
+  let binary = false;
+  for (let i = 0; i < sampleLen; i += 1) {
+    if (buf[i] === 0) {
+      binary = true;
+      break;
+    }
+  }
+  if (binary) {
+    return { ok: true, path: relPath, size: stat.size, binary: true, tooLarge: false, content: '' };
+  }
+  return {
+    ok: true,
+    path: relPath,
+    size: stat.size,
+    ext: extname(target).slice(1).toLowerCase(),
+    binary: false,
+    tooLarge: false,
+    content: buf.toString('utf8'),
+  };
 }
 
 function listAudit({ core, url }) {

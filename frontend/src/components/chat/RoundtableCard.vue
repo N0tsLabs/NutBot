@@ -11,10 +11,10 @@
       <div v-for="(seat, idx) in seats" :key="idx" class="rt-seat">
         <div class="rt-seat-top">
           <span class="rt-seat-name">{{ seat.model || seat.name || `席位 ${idx + 1}` }}</span>
-          <span v-if="seat.confidence != null" class="mono small muted">置信 {{ Math.round(seat.confidence * 100) }}%</span>
+          <span v-if="seat.confidence != null" class="mono small muted">置信 {{ typeof seat.confidence === 'number' ? Math.round(seat.confidence * 100) + '%' : seat.confidence }}</span>
         </div>
-        <div class="rt-seat-verdict">{{ seat.conclusion || seat.summary || seat.decision }}</div>
-        <p v-if="seat.reason" class="rt-seat-reason muted small">{{ seat.reason }}</p>
+        <div class="rt-seat-verdict">{{ seat.recommendation || seat.conclusion || seat.summary || seat.decision }}</div>
+        <p v-if="seat.reason || seat.reasons" class="rt-seat-reason muted small">{{ seat.reason || seat.reasons?.join?.('、') || seat.reasons }}</p>
         <p v-if="seat.risk" class="rt-seat-risk small">风险：{{ seat.risk }}</p>
       </div>
     </div>
@@ -51,6 +51,7 @@ defineEmits(['decide']);
 const seats = computed(() => {
   const rt = props.roundtable;
   if (!rt) return [];
+  if (rt.rounds?.length) return rt.rounds.flatMap((round) => round.opinions || []);
   return Array.isArray(rt.seats) ? rt.seats : Array.isArray(rt.opinions) ? rt.opinions : [];
 });
 

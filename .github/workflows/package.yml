@@ -33,6 +33,7 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
+      - run: npm run build:web
       - name: Build ${{ matrix.name }} package
         run: npx electron-builder --${{ matrix.platform }} --publish never
         env:

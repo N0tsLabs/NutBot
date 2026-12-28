@@ -1,7 +1,7 @@
 /**
  * 双机实测（本机模拟）：真实起一个后端进程 + 另一个内核实例通过「地址+密码」加入。
  *
- * 覆盖：服务器模式启动、局域网加入、大脑在服务器、对话转发与事件、模型快切、附件跨设备取回。
+ * 覆盖：服务器模式启动、局域网加入、客户端本地对话、双向同步、模型快切、附件跨设备取回。
  * 用法：node scripts/live-lan.mjs
  */
 import { spawn } from 'node:child_process';
@@ -93,7 +93,7 @@ try {
 
   const boot = await fetch(`${serverBase}/api/bootstrap`).then((res) => res.json());
   if (boot.mode !== 'server') throw new Error(`后端不是 server 模式：${boot.mode}`);
-  ok('后端处于服务器模式', `harness=${boot.harness?.name}`);
+  ok('后端处于服务器模式', `mode=${boot.mode}`);
 
   const serverToken = JSON.parse(readFileSync(join(serverHome, 'harness.json'), 'utf8')).uiToken;
   const serverHeaders = { authorization: `Bearer ${serverToken}`, 'content-type': 'application/json' };
@@ -133,14 +133,15 @@ try {
   ok('局域网加入成功', 'device=笔记本');
 
   const brain = await fetch(`${clientBase}/api/brain`, { headers: clientHeaders }).then((res) => res.json());
-  if (brain.brain !== 'server' || !brain.reachable) throw new Error(`大脑状态不对：${JSON.stringify(brain)}`);
-  ok('大脑在服务器', JSON.stringify({ brain: brain.brain, reachable: brain.reachable }));
+  if (brain.mode !== 'client' || brain.brain !== 'local' || !brain.reachable) throw new Error(`大脑状态不对：${JSON.stringify(brain)}`);
+  ok('客户端在本机执行对话', JSON.stringify({ brain: brain.brain, reachable: brain.reachable }));
 
+  await waitFor(() => client.core.state.models().providers?.custom_lan);
   const quick = await fetch(`${clientBase}/api/models/quick`, { headers: clientHeaders }).then((res) => res.json());
   if (!quick.options.some((item) => item.model === 'fake-lan')) throw new Error('客户端拿不到服务器模型');
   ok('模型配置同步到客户端', `${quick.options.length} 个可选`);
 
-  /* --------------------------- 对话转发 --------------------------- */
+  /* --------------------------- 本地执行与同步 --------------------------- */
 
   const sent = await fetch(`${clientBase}/api/chat/messages`, {
     method: 'POST',
@@ -148,11 +149,15 @@ try {
     body: JSON.stringify({ text: '局域网测试' }),
   }).then((res) => res.json());
   if (!sent.ok) throw new Error(`发送失败：${JSON.stringify(sent)}`);
+  await waitFor(() => client.core.chat.messages(20).messages.some(
+    (message) => message.role === 'assistant' && message.text === '局域网回复：局域网测试'
+  ));
+  ok('客户端生成回复');
   await waitFor(async () => {
     const data = await fetch(`${serverBase}/api/chat/messages?limit=20`, { headers: serverHeaders }).then((res) => res.json());
     return (data.messages || []).some((message) => message.text === '局域网回复：局域网测试');
   });
-  ok('会话在服务器大脑执行', '服务器线程里有回复');
+  ok('本机对话同步到服务器', '服务器线程里有回复');
 
   const clientThread = await fetch(`${clientBase}/api/chat/messages?limit=20`, { headers: clientHeaders }).then((res) => res.json());
   if (!(clientThread.messages || []).some((message) => message.text === '局域网回复：局域网测试')) {

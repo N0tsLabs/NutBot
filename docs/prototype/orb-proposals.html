@@ -1,0 +1,394 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>NutBot 中控台能量球 · 5 套炫酷方案预览</title>
+  <style>
+    :root {
+      --bg: #070b14;
+      --surface: rgba(17, 24, 39, 0.72);
+      --border: rgba(148, 163, 184, 0.16);
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+      --accent-soft: rgba(56, 189, 248, 0.14);
+    }
+    html[data-theme="light"] {
+      --bg: #f3f6fb;
+      --surface: rgba(255, 255, 255, 0.88);
+      --border: rgba(15, 23, 42, 0.1);
+      --text: #0f172a;
+      --muted: #64748b;
+      --accent: #2563eb;
+      --accent-soft: rgba(37, 99, 235, 0.1);
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      transition: background 0.25s ease, color 0.25s ease;
+      padding: 24px 28px 48px;
+    }
+    header {
+      max-width: 1280px;
+      margin: 0 auto 24px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+    }
+    h1 { margin: 0; font-size: 20px; letter-spacing: 0.2px; }
+    .sub { margin: 4px 0 0; font-size: 13px; color: var(--muted); }
+    .controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    .pill {
+      padding: 7px 14px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--muted);
+      font-size: 13px;
+      cursor: pointer;
+      transition: all 0.16s ease;
+    }
+    .pill:hover { color: var(--text); border-color: var(--accent); }
+    .pill.active {
+      background: var(--accent-soft);
+      border-color: var(--accent);
+      color: var(--accent);
+      font-weight: 600;
+    }
+    .grid {
+      max-width: 1280px;
+      margin: 0 auto;
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
+      gap: 18px;
+    }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 20px;
+      padding: 18px 20px 22px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 10px;
+      backdrop-filter: blur(18px);
+      transition: transform 0.2s ease, border-color 0.2s ease;
+    }
+    .card:hover {
+      transform: translateY(-2px);
+      border-color: var(--accent);
+    }
+    .card-head {
+      width: 100%;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    .tag {
+      font-size: 11px;
+      padding: 3px 9px;
+      border-radius: 999px;
+      background: var(--accent-soft);
+      color: var(--accent);
+      font-weight: 600;
+    }
+    canvas {
+      width: 260px;
+      height: 260px;
+      display: block;
+    }
+    .desc {
+      margin: 0;
+      font-size: 12.5px;
+      line-height: 1.55;
+      color: var(--muted);
+      text-align: center;
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div>
+      <h1>NutBot 中控台能量球 · 5 套炫酷视觉方案</h1>
+      <p class="sub">实时 60fps 渲染 · 点击上方按钮切换「待命 / 聆听 / 思考 / 播报」与「浅色 / 深色」主题对比效果</p>
+    </div>
+    <div class="controls">
+      <button class="pill active" data-phase="idle">待命 Standby</button>
+      <button class="pill" data-phase="listening">聆听 Listening</button>
+      <button class="pill" data-phase="thinking">思考 Thinking</button>
+      <button class="pill" data-phase="speaking">播报 Speaking</button>
+      <button class="pill" id="themeBtn">切换浅色</button>
+    </div>
+  </header>
+
+  <main class="grid">
+    <article class="card">
+      <div class="card-head"><strong>方案 1 · 星环反应堆（Arc Reactor）</strong><span class="tag">硬核科幻</span></div>
+      <canvas id="c1" width="520" height="520"></canvas>
+      <p class="desc">多层反向旋转精密刻度环 + 径向声波频谱柱 + 高能等离子内核，接近钢铁侠 J.A.R.V.I.S. 质感。</p>
+    </article>
+
+    <article class="card">
+      <div class="card-head"><strong>方案 2 · 极光流体球（Liquid Aurora）</strong><span class="tag">灵动柔和</span></div>
+      <canvas id="c2" width="520" height="520"></canvas>
+      <p class="desc">多层有机流体波瓣叠加与折射高光，随音量呼吸变形，类似 Apple Intelligence / Siri 高级流体质感。</p>
+    </article>
+
+    <article class="card">
+      <div class="card-head"><strong>方案 3 · 粒子星云奇点（Particle Nebula）</strong><span class="tag">3D 星球</span></div>
+      <canvas id="c3" width="520" height="520"></canvas>
+      <p class="desc">180 颗 3D 斐波那契球面粒子实时自转，思考时加速坍缩、说话时随声波向外脉冲扩散。</p>
+    </article>
+
+    <article class="card">
+      <div class="card-head"><strong>方案 4 · 量子声波核（Quantum Ribbon）</strong><span class="tag">全息声波</span></div>
+      <canvas id="c4" width="520" height="520"></canvas>
+      <p class="desc">多条 3D 谐振丝带缠绕通透玻璃光核，说话时高频震荡出绚丽声纹轨道。</p>
+    </article>
+
+    <article class="card">
+      <div class="card-head"><strong>方案 5 · 赛博晶格核心（Cyber Prism）</strong><span class="tag">几何机甲</span></div>
+      <canvas id="c5" width="520" height="520"></canvas>
+      <p class="desc">旋转 3D 多面体线框晶格 + 发光节点连线 + 外层全息光晕，兼具极客秩序感与机械美学。</p>
+    </article>
+  </main>
+
+  <script>
+    let phase = 'idle';
+    const pills = [...document.querySelectorAll('[data-phase]')];
+    pills.forEach((btn) => btn.addEventListener('click', () => {
+      phase = btn.dataset.phase;
+      pills.forEach((b) => b.classList.toggle('active', b === btn));
+    }));
+    const themeBtn = document.getElementById('themeBtn');
+    themeBtn.addEventListener('click', () => {
+      const dark = document.documentElement.dataset.theme === 'dark';
+      document.documentElement.dataset.theme = dark ? 'light' : 'dark';
+      themeBtn.textContent = dark ? '切换深色' : '切换浅色';
+    });
+
+    const isDark = () => document.documentElement.dataset.theme === 'dark';
+    function palette() {
+      const dark = isDark();
+      if (phase === 'thinking') return { a: '#a855f7', b: '#6366f1', c: '#38bdf8', glow: dark ? 'rgba(168,85,247,0.35)' : 'rgba(124,58,237,0.22)' };
+      if (phase === 'speaking') return { a: '#06b6d4', b: '#38bdf8', c: '#34d399', glow: dark ? 'rgba(6,182,212,0.38)' : 'rgba(2,132,199,0.24)' };
+      if (phase === 'listening') return { a: '#3b82f6', b: '#38bdf8', c: '#818cf8', glow: dark ? 'rgba(56,189,248,0.4)' : 'rgba(37,99,235,0.25)' };
+      return { a: dark ? '#38bdf8' : '#2563eb', b: '#6366f1', c: '#0ea5e9', glow: dark ? 'rgba(56,189,248,0.22)' : 'rgba(37,99,235,0.16)' };
+    }
+    function energy(t) {
+      if (phase === 'speaking') return 0.55 + 0.45 * Math.abs(Math.sin(t * 7.5) * Math.cos(t * 3.1));
+      if (phase === 'listening') return 0.4 + 0.35 * Math.abs(Math.sin(t * 4.2));
+      if (phase === 'thinking') return 0.5 + 0.25 * Math.sin(t * 5.5);
+      return 0.12 + 0.06 * Math.sin(t * 1.8);
+    }
+
+    // 1. Arc Reactor
+    const ctx1 = document.getElementById('c1').getContext('2d');
+    function draw1(t, e, p) {
+      const ctx = ctx1, cx = 260, cy = 260;
+      ctx.clearRect(0, 0, 520, 520);
+      const g = ctx.createRadialGradient(cx, cy, 10, cx, cy, 185);
+      g.addColorStop(0, p.a); g.addColorStop(0.45, p.glow); g.addColorStop(1, 'transparent');
+      ctx.fillStyle = g; ctx.beginPath(); ctx.arc(cx, cy, 185, 0, Math.PI * 2); ctx.fill();
+
+      // 频谱柱
+      const bars = 48;
+      for (let i = 0; i < bars; i++) {
+        const ang = (i / bars) * Math.PI * 2 + t * 0.25;
+        const amp = (10 + 34 * e * Math.abs(Math.sin(t * 6 + i * 0.65)));
+        const r1 = 132, r2 = r1 + amp;
+        ctx.strokeStyle = i % 2 ? p.a : p.b;
+        ctx.lineWidth = 3;
+        ctx.globalAlpha = 0.55 + 0.4 * e;
+        ctx.beginPath();
+        ctx.moveTo(cx + Math.cos(ang) * r1, cy + Math.sin(ang) * r1);
+        ctx.lineTo(cx + Math.cos(ang) * r2, cy + Math.sin(ang) * r2);
+        ctx.stroke();
+      }
+      ctx.globalAlpha = 1;
+      // 反向旋转弧环
+      [ [112, 4, t * (phase === 'thinking' ? 2.4 : 0.7), p.a, [52, 24, 18, 24]],
+        [92, 3, -t * (phase === 'thinking' ? 3.1 : 1.1), p.b, [30, 18]],
+        [72, 2, t * 1.6, p.c, [12, 12]]
+      ].forEach(([r, lw, rot, col, dash]) => {
+        ctx.save(); ctx.translate(cx, cy); ctx.rotate(rot);
+        ctx.strokeStyle = col; ctx.lineWidth = lw; ctx.setLineDash(dash);
+        ctx.beginPath(); ctx.arc(0, 0, r, 0, Math.PI * 2); ctx.stroke();
+        ctx.restore();
+      });
+      // 核心
+      const coreR = 46 + e * 14;
+      const cg = ctx.createRadialGradient(cx, cy, 4, cx, cy, coreR);
+      cg.addColorStop(0, '#ffffff'); cg.addColorStop(0.5, p.a); cg.addColorStop(1, p.b);
+      ctx.fillStyle = cg; ctx.beginPath(); ctx.arc(cx, cy, coreR, 0, Math.PI * 2); ctx.fill();
+    }
+
+    // 2. Liquid Aurora
+    const ctx2 = document.getElementById('c2').getContext('2d');
+    function draw2(t, e, p) {
+      const ctx = ctx2, cx = 260, cy = 260;
+      ctx.clearRect(0, 0, 520, 520);
+      const colors = [p.a, p.b, p.c];
+      for (let layer = 0; layer < 3; layer++) {
+        ctx.save();
+        ctx.translate(cx, cy);
+        ctx.beginPath();
+        const pts = 96;
+        for (let i = 0; i <= pts; i++) {
+          const a = (i / pts) * Math.PI * 2;
+          const wave = Math.sin(a * 3 + t * (1.8 + layer * 0.6) + layer * 2) * (10 + e * 22)
+                     + Math.cos(a * 5 - t * 2.2 + layer) * (6 + e * 12);
+          const r = 108 - layer * 10 + wave;
+          const x = Math.cos(a) * r, y = Math.sin(a) * r;
+          i === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
+        }
+        ctx.closePath();
+        const g = ctx.createLinearGradient(-120, -120, 120, 120);
+        g.addColorStop(0, colors[layer]); g.addColorStop(1, colors[(layer + 1) % 3]);
+        ctx.fillStyle = g;
+        ctx.globalAlpha = 0.32 + layer * 0.18;
+        ctx.fill();
+        ctx.restore();
+      }
+      ctx.globalAlpha = 1;
+      // 玻璃高光
+      const hg = ctx.createRadialGradient(cx - 32, cy - 36, 8, cx, cy, 110);
+      hg.addColorStop(0, 'rgba(255,255,255,0.68)');
+      hg.addColorStop(0.4, 'rgba(255,255,255,0.08)');
+      hg.addColorStop(1, 'transparent');
+      ctx.fillStyle = hg; ctx.beginPath(); ctx.arc(cx, cy, 110, 0, Math.PI * 2); ctx.fill();
+    }
+
+    // 3. Particle Nebula (Fibonacci 3D Sphere)
+    const ctx3 = document.getElementById('c3').getContext('2d');
+    const N = 180;
+    const pts3 = Array.from({ length: N }, (_, i) => {
+      const y = 1 - (i / (N - 1)) * 2;
+      const r = Math.sqrt(1 - y * y);
+      const theta = i * Math.PI * (3 - Math.sqrt(5));
+      return { x: Math.cos(theta) * r, y, z: Math.sin(theta) * r, phase: i * 0.37 };
+    });
+    function draw3(t, e, p) {
+      const ctx = ctx3, cx = 260, cy = 260;
+      ctx.clearRect(0, 0, 520, 520);
+      const bg = ctx.createRadialGradient(cx, cy, 10, cx, cy, 175);
+      bg.addColorStop(0, p.glow); bg.addColorStop(1, 'transparent');
+      ctx.fillStyle = bg; ctx.beginPath(); ctx.arc(cx, cy, 175, 0, Math.PI * 2); ctx.fill();
+
+      const speed = phase === 'thinking' ? 1.8 : 0.65;
+      const rotY = t * speed, rotX = Math.sin(t * 0.5) * 0.45;
+      const cy1 = Math.cos(rotY), sy1 = Math.sin(rotY);
+      const cx1 = Math.cos(rotX), sx1 = Math.sin(rotX);
+
+      const projected = pts3.map((pt) => {
+        const pulse = 1 + e * 0.28 * Math.sin(t * 5 + pt.phase);
+        const x1 = pt.x * cy1 - pt.z * sy1;
+        const z1 = pt.x * sy1 + pt.z * cy1;
+        const y2 = pt.y * cx1 - z1 * sx1;
+        const z2 = pt.y * sx1 + z1 * cx1;
+        const R = 118 * pulse;
+        const scale = 320 / (320 - z2 * R);
+        return { sx: cx + x1 * R * scale, sy: cy + y2 * R * scale, z: z2, r: Math.max(1.4, (z2 + 1.4) * 2.2) };
+      }).sort((a, b) => a.z - b.z);
+
+      for (const q of projected) {
+        ctx.globalAlpha = Math.max(0.15, (q.z + 1.2) / 2.2);
+        ctx.fillStyle = q.z > 0.2 ? p.a : p.b;
+        ctx.beginPath(); ctx.arc(q.sx, q.sy, q.r, 0, Math.PI * 2); ctx.fill();
+      }
+      ctx.globalAlpha = 1;
+    }
+
+    // 4. Quantum Ribbon
+    const ctx4 = document.getElementById('c4').getContext('2d');
+    function draw4(t, e, p) {
+      const ctx = ctx4, cx = 260, cy = 260;
+      ctx.clearRect(0, 0, 520, 520);
+      const bg = ctx.createRadialGradient(cx, cy, 6, cx, cy, 145);
+      bg.addColorStop(0, p.glow); bg.addColorStop(1, 'transparent');
+      ctx.fillStyle = bg; ctx.beginPath(); ctx.arc(cx, cy, 145, 0, Math.PI * 2); ctx.fill();
+
+      const ribbons = 5;
+      for (let k = 0; k < ribbons; k++) {
+        ctx.save(); ctx.translate(cx, cy);
+        ctx.rotate((k / ribbons) * Math.PI + t * (0.35 + k * 0.08));
+        ctx.strokeStyle = k % 2 === 0 ? p.a : p.b;
+        ctx.lineWidth = 2.6;
+        ctx.globalAlpha = 0.65;
+        ctx.beginPath();
+        for (let i = 0; i <= 100; i++) {
+          const u = (i / 100) * Math.PI * 2;
+          const rx = 128 + Math.sin(u * 3 + t * 4 + k) * (10 + e * 24);
+          const ry = 48 + Math.cos(u * 2 - t * 3 + k) * (12 + e * 22);
+          const x = Math.cos(u) * rx, y = Math.sin(u) * ry;
+          i === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
+        }
+        ctx.closePath(); ctx.stroke();
+        ctx.restore();
+      }
+      ctx.globalAlpha = 1;
+      const cg = ctx.createRadialGradient(cx, cy, 2, cx, cy, 42 + e * 10);
+      cg.addColorStop(0, '#fff'); cg.addColorStop(0.55, p.a); cg.addColorStop(1, 'transparent');
+      ctx.fillStyle = cg; ctx.beginPath(); ctx.arc(cx, cy, 42 + e * 10, 0, Math.PI * 2); ctx.fill();
+    }
+
+    // 5. Cyber Prism (Icosahedron Wireframe)
+    const ctx5 = document.getElementById('c5').getContext('2d');
+    const phi = (1 + Math.sqrt(5)) / 2;
+    const rawV = [
+      [-1,phi,0],[1,phi,0],[-1,-phi,0],[1,-phi,0],
+      [0,-1,phi],[0,1,phi],[0,-1,-phi],[0,1,-phi],
+      [phi,0,-1],[phi,0,1],[-phi,0,-1],[-phi,0,1],
+    ].map(([x,y,z]) => { const l = Math.hypot(x,y,z); return [x/l,y/l,z/l]; });
+    const edges = [];
+    for (let i = 0; i < rawV.length; i++) {
+      for (let j = i + 1; j < rawV.length; j++) {
+        const d = Math.hypot(rawV[i][0]-rawV[j][0], rawV[i][1]-rawV[j][1], rawV[i][2]-rawV[j][2]);
+        if (d < 1.15) edges.push([i, j]);
+      }
+    }
+    function draw5(t, e, p) {
+      const ctx = ctx5, cx = 260, cy = 260;
+      ctx.clearRect(0, 0, 520, 520);
+      const bg = ctx.createRadialGradient(cx, cy, 12, cx, cy, 165);
+      bg.addColorStop(0, p.glow); bg.addColorStop(1, 'transparent');
+      ctx.fillStyle = bg; ctx.beginPath(); ctx.arc(cx, cy, 165, 0, Math.PI * 2); ctx.fill();
+
+      const a = t * (phase === 'thinking' ? 1.9 : 0.7), b = t * 0.5;
+      const ca = Math.cos(a), sa = Math.sin(a), cb = Math.cos(b), sb = Math.sin(b);
+      const R = 112 + e * 16;
+      const pv = rawV.map(([x,y,z]) => {
+        const x1 = x * ca - z * sa, z1 = x * sa + z * ca;
+        const y2 = y * cb - z1 * sb, z2 = y * sb + z1 * cb;
+        const s = 340 / (340 - z2 * R);
+        return { x: cx + x1 * R * s, y: cy + y2 * R * s, z: z2 };
+      });
+      ctx.strokeStyle = p.a; ctx.lineWidth = 2.2;
+      for (const [i, j] of edges) {
+        ctx.globalAlpha = Math.max(0.2, ((pv[i].z + pv[j].z) / 2 + 1.2) / 2.2);
+        ctx.beginPath(); ctx.moveTo(pv[i].x, pv[i].y); ctx.lineTo(pv[j].x, pv[j].y); ctx.stroke();
+      }
+      for (const v of pv) {
+        ctx.globalAlpha = Math.max(0.3, (v.z + 1.2) / 2.2);
+        ctx.fillStyle = v.z > 0 ? '#ffffff' : p.b;
+        ctx.beginPath(); ctx.arc(v.x, v.y, 4.5 + e * 2, 0, Math.PI * 2); ctx.fill();
+      }
+      ctx.globalAlpha = 1;
+    }
+
+    function loop(ms) {
+      const t = ms * 0.001, e = energy(t), p = palette();
+      draw1(t, e, p); draw2(t, e, p); draw3(t, e, p); draw4(t, e, p); draw5(t, e, p);
+      requestAnimationFrame(loop);
+    }
+    requestAnimationFrame(loop);
+  </script>
+</body>
+</html>

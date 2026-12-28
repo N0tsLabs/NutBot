@@ -9,6 +9,7 @@ import { HarnessState } from '../src/harness/state.js';
 import {
   VoiceService,
   configuredWakeReply,
+  isDismissCommand,
   isFollowUpUsable,
   looksLikeWakeOnlyMishear,
   parseWake,
@@ -826,4 +827,82 @@ test('真机语音回归：分线程后 KWS 与流式兜底都能在整句识别
     const ready = events.find((event) => event.type === 'ready');
     assert.ok(ready && events.indexOf(ready) < wakeIndex);
   }
+});
+
+test('待机实时字幕隔离：未唤醒前 partial 不广播不显示，唤醒后才广播', async (t) => {
+  const { service, emitted } = liveService(t, {}, { ackDelay: 5 });
+  assert.equal(service.status().phase, 'listening');
+  assert.equal(service.status().engaged, false);
+
+  service.onEngineEvent({ type: 'partial', text: '我在旁边自言自语' });
+  assert.equal(service.status().partial, '');
+  assert.equal(emitted.filter((e) => e.type === 'voice.partial').length, 0);
+
+  service.onEngineEvent({ type: 'wake', text: '小坚果', source: 'kws' });
+  service.onEngineEvent({ type: 'partial', text: '小坚果帮我打开设置' });
+  assert.equal(service.status().partial, '小坚果帮我打开设置');
+  assert.ok(emitted.some((e) => e.type === 'voice.partial' && e.text === '小坚果帮我打开设置'));
+});
+
+test('唤醒应答回声自录过滤：播完“在的/在呢”被麦克风录进去时自动剥离，不污染用户输入', async (t) => {
+  const { service, emitted, sent } = liveService(t, {}, { ackDelay: 5 });
+  service.onEngineEvent({ type: 'wake', text: '小坚果', source: 'kws' });
+  await sleep(25);
+  const ack = acks(emitted).at(-1);
+  assert.ok(ack);
+  service.doneSpeaking(ack.speechId);
+
+  // 纯回声“在呢”不能记录也不发送
+  service.onEngineEvent({ type: 'text', grammar: 'dictation', text: '在呢' });
+  assert.deepEqual(sent, []);
+
+  // 混入应答前缀的真实话语“在呢，你是谁”自动剥离“在呢”后发送“你是谁”
+  service.onEngineEvent({ type: 'text', grammar: 'dictation', text: '在呢，你是谁' });
+  assert.deepEqual(sent, ['你是谁']);
+});
+
+test('声学声纹门禁与 WebRTC AEC PCM 链路：唤醒后屏蔽旁人插话，放行唤醒者本人', async (t) => {
+  const { service, sent } = liveService(t, {}, { ackDelay: 5 });
+  const receivedPcm = [];
+  service.engine.writePcm = (buf) => { receivedPcm.push(buf.length); return true; };
+
+  assert.equal(service.feedPcm(Buffer.alloc(1920)), true);
+  assert.equal(service.status().aecActive, true);
+  assert.deepEqual(receivedPcm, [1920]);
+
+  service.onEngineEvent({ type: 'wake', text: '小坚果', source: 'kws' });
+  await sleep(20);
+  service.awaitingUntil = Date.now() + 8000;
+
+  // 旁人说话（speakerMatch=false）：直接拦截，不发给 AI
+  service.onEngineEvent({ type: 'text', grammar: 'dictation', text: '你今天吃什么', speakerScore: 0.18, speakerMatch: false });
+  assert.deepEqual(sent, []);
+  assert.equal(service.status().ignoredSpeakers, 1);
+
+  // 唤醒者本人说话（speakerMatch=true）：正常放行秒发给 AI
+  service.onEngineEvent({ type: 'text', grammar: 'dictation', text: '帮我查一下明天天气', speakerScore: 0.78, speakerMatch: true });
+  assert.deepEqual(sent, ['帮我查一下明天天气']);
+});
+
+test('语音退出监听口令（退下吧/滚/没事了）直接回到待命，不发给 AI，且不误伤正常指令', async (t) => {
+  for (const phrase of ['退下吧', '我说你退一下吧', '滚', '滚蛋', '闭嘴', '没事了', '先这样吧', '拜拜', 'stop listening']) {
+    assert.equal(isDismissCommand(phrase), true, `应识别为退出监听：${phrase}`);
+  }
+  for (const keep of ['帮我退一下机票', '退一下今天的订单', '今天有什么任务要做吗', '给我看看天气']) {
+    assert.equal(isDismissCommand(keep), false, `不能误判为退出监听：${keep}`);
+  }
+
+  const { service, emitted, sent } = liveService(t, { noiseSuppression: 'high' }, { ackDelay: 5 });
+  assert.equal(service.status().noiseSuppression, 'high');
+
+  service.onEngineEvent({ type: 'wake', text: '小坚果', source: 'kws' });
+  await sleep(20);
+  service.awaitingUntil = Date.now() + 8000;
+  assert.equal(service.status().engaged, true);
+
+  service.onEngineEvent({ type: 'text', grammar: 'dictation', text: '我说你退一下吧' });
+  assert.deepEqual(sent, [], '退出监听口令绝不能发给大模型');
+  assert.equal(service.status().engaged, false);
+  assert.equal(service.status().phase, 'idle');
+  assert.ok(emitted.some((e) => e.type === 'voice.dismissed'));
 });

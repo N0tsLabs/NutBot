@@ -239,6 +239,7 @@ export class VoiceService {
     this.lastHeardAt = 0;
     this.heardHistory = [];
     this.partial = '';
+    this._rawPartial = '';
     this.partialAt = 0;
     this.inputDevice = '';
     this.level = null;
@@ -456,6 +457,7 @@ export class VoiceService {
     this.lastIgnoredWakeText = '';
     this.pendingCommand = false;
     this.partial = '';
+    this._rawPartial = '';
     this.partialAt = 0;
     this.lastSentText = '';
     this.lastSentAt = 0;
@@ -491,12 +493,21 @@ export class VoiceService {
     const identified = clientId !== undefined && clientId !== null && String(clientId).trim() !== '';
     const id = identified ? String(clientId).slice(0, 64) : ANONYMOUS_CONSOLE;
     const wasOpen = this.consoleOpen;
+    const wasFocused = this.consoleActive;
     if (open) {
       this.consoles.set(id, { open: true, focused: Boolean(focused), at: Date.now() });
     } else {
       this.consoles.delete(id);
     }
     this.pruneConsoles();
+    if (wasFocused && !this.consoleActive) {
+      this._rawPartial = '';
+      this.partial = '';
+      this.pendingKwsFinal = false;
+      this.pendingWakeContinuation = false;
+      this.pendingWakeAmbient = false;
+      if (this.pendingAck && !this.pendingAck.spoken) this.cancelWakeAck();
+    }
     this.scheduleConsoleSweep();
     if (config.consoleOnly === true) {
       if (this.consoleOpen) {
@@ -670,6 +681,16 @@ export class VoiceService {
   }
 
   /** 引擎事件：统一成 {type: text|wake|error|ready}。 */
+  /** 只有处于唤醒/按键/连续对话窗口时，才把实时识别字幕广播给中控台；待机常驻 KWS 不算。 */
+  isAwakeForSpeech(now = Date.now()) {
+    return Boolean(
+      this.pttActive
+      || this.pendingAck
+      || now < this.awaitingUntil
+      || now < this.conversationUntil
+    );
+  }
+
   onEngineEvent(event) {
     if (!event || typeof event !== 'object') return;
     if (event.type === 'error') {
@@ -713,11 +734,17 @@ export class VoiceService {
     if (this.consoleBlocks()) return;
     if (event.type === 'partial') {
       const partial = String(event.text || '').trim();
+      // 保留原始预览供唤醒词同句续说检测使用，但未唤醒时绝不向中控台广播字幕。
+      this._rawPartial = partial;
       // 唤醒词后若预览已稳定出现后续内容，说明用户在同一声里继续下命令：
       // 撤掉还没出声的应答，甚至掐断刚起播的应答，把麦克风让给用户。
       this.noteWakeContinuation(partial);
       // AI 正在朗读时，麦克风收到的 partial 很可能是扬声器回声，不往“你”里显示。
       if (this.speaking) return;
+      if (!this.isAwakeForSpeech()) {
+        this.partial = '';
+        return;
+      }
       this.partial = partial;
       this.partialAt = Date.now();
       try {
@@ -759,13 +786,15 @@ export class VoiceService {
       // 流式预览先兜底应答、热词模型稍后又命中同一个词：只算一次真实唤醒。
       if (isFastWakeSource(event.source) && isFastWakeSource(this.lastWakeSource)
         && Date.now() - this.lastWakeAt < 800) return;
-      const previewAtWake = this.partial;
+      const previewAtWake = this._rawPartial || this.partial;
       this.rememberHeard(event.text, { wakeOnly: true, wake: true });
       this.lastPartialAtWake = previewAtWake;
       this.handleEvent({ grammar: 'wake', text: event.text, source: event.source || 'engine' });
       return;
     }
     if (event.type === 'text' && event.text) {
+      this._rawPartial = '';
+      this.partial = '';
       const config = this.config();
       // 一个 VAD 片段只会有一个最终结果：KWS 已经应答过的这一句不再重复应答。
       const kwsAcked = this.pendingKwsFinal && Date.now() - this.pendingKwsFinalAt < 20_000;
@@ -913,6 +942,11 @@ export class VoiceService {
   }
 
   endConversation() {
+    this.partial = '';
+    this._rawPartial = '';
+    this.pendingKwsFinal = false;
+    this.pendingWakeContinuation = false;
+    this.pendingWakeAmbient = false;
     if (this.conversationTimer) clearTimeout(this.conversationTimer);
     this.conversationTimer = null;
     this.conversationUntil = 0;
@@ -1267,27 +1301,23 @@ export class VoiceService {
     const attempt = (left) => {
       // 等待冲突回合收尾的 250ms 里可能已经被新语音/PTT/关闭取消；旧命令绝不能偷偷重发。
       if (!stillCurrent()) return Promise.resolve(null);
+      let bound = false;
       const accept = (result) => {
-        // chat.send 正常是同步返回 {runId}；兼容异步引擎，拿到 runId 后立即绑定本轮语音。
-        if (stillCurrent() && result?.runId) onAccepted?.(result);
+        if (!bound && stillCurrent() && result?.runId) {
+          bound = true;
+          onAccepted?.(result);
+        }
         return result;
       };
       let request;
       try {
         // 同步调用：和打字发送一样立刻进入 chat.send（用户消息马上落库）。
-        request = chat.send(payload);
+        request = chat.send(payload, accept);
       } catch (err) {
         request = Promise.reject(err);
       }
-      let accepted;
-      if (request && typeof request.then === 'function') {
-        accepted = Promise.resolve(request).then(accept);
-      } else {
-        // 真实 ChatService.send 同步返回 {runId}：在它发起异步模型调用前立刻绑定本轮。
-        accept(request);
-        accepted = Promise.resolve(request);
-      }
-      return accepted.catch((err) => {
+      if (!request?.then) accept(request);
+      return Promise.resolve(request).then(accept).catch((err) => {
         if (!stillCurrent()) return null;
         if (left <= 0) throw err;
         const busy = /执行中|停止|conflict|busy/i.test(String(err?.message || err));
@@ -1316,7 +1346,7 @@ export class VoiceService {
       this.lastSentText = '';
       this.lastSentAt = 0;
       // 没有可朗读的文本（或关闭了自动朗读）时，run.end 负责把思考态收回来。
-      if (this.pendingCommand && !this.speaking) {
+      if (this.pendingCommand) {
         this.pendingCommand = false;
         if (this.phase === 'thinking') {
           this.phase = this.listening ? 'listening' : 'idle';
@@ -1384,6 +1414,9 @@ export class VoiceService {
         // 中控台在场时由中控台播；主窗口别再播一遍。
         // 这个字段要跟着事件走：只看上一条 voice.state 的快照会慢半拍，可能两边同时出声。
         consoleOpen: this.consoleOpen,
+        // 多个中控台同时打开时，只交给最近聚焦的窗口。
+        clientId: [...this.consoles].filter(([id]) => id !== ANONYMOUS_CONSOLE)
+          .sort(([, a], [, b]) => Number(b.focused) - Number(a.focused) || b.at - a.at)[0]?.[0],
         ...(ack ? { ack: true, local: true, at: new Date(now).toISOString() } : {}),
       });
     } catch {
@@ -1498,10 +1531,15 @@ export class VoiceService {
     } catch {
       /* ignore */
     }
-    if (!this.speaking) return false;
+    if (!this.speaking) {
+      if (this.phase !== 'thinking') return false;
+      this.phase = this.listening ? 'listening' : 'idle';
+      this.emitState();
+      return true;
+    }
     this.engine?.stopSpeak?.();
     this.speaking = false;
-    this.phase = 'listening';
+    this.phase = this.listening ? 'listening' : 'idle';
     this.emitState();
     return true;
   }

@@ -2,13 +2,12 @@
   <SlideDrawer v-model="open" title="中控台语音设置" subtitle="唤醒词、唤醒回复词、语音播报与监听行为">
     <div class="voice-settings-stack">
       <section class="card vs-group">
-        <label class="switch-row">
-          <input type="checkbox" v-model="form.enabled" />
+        <UiSwitch v-model="form.enabled">
           <div>
             <strong>启用语音监听</strong>
             <div class="muted small">中控台打开时自动进入低功耗唤醒词待命</div>
           </div>
-        </label>
+        </UiSwitch>
       </section>
 
       <section class="card vs-group">
@@ -23,43 +22,54 @@
       </section>
 
       <section class="card vs-group">
-        <label class="switch-row">
-          <input type="checkbox" v-model="form.autoSpeak" />
-          <span>自动语音播报回复</span>
-        </label>
-        <label class="switch-row">
-          <input type="checkbox" v-model="form.continuous" />
-          <span>连续对话窗口（说完一轮后保持聆听一会）</span>
-        </label>
-        <label class="switch-row">
-          <input type="checkbox" v-model="form.bargeIn" />
-          <span>允许说话打断播报</span>
-        </label>
+        <UiSwitch v-model="form.autoSpeak" label="自动语音播报回复" />
+        <UiSwitch v-model="form.continuous" label="连续对话窗口（说完一轮后保持聆听一会）" />
+        <UiSwitch v-model="form.bargeIn" label="允许说话打断播报" />
       </section>
 
       <section class="card vs-group">
         <div class="field">
           <label class="small muted">语音合成引擎</label>
-          <select v-model="form.ttsProvider" class="select">
-            <option value="edge">Edge 神经语音（推荐）</option>
-            <option value="system">系统自带语音</option>
-          </select>
+          <UiSelect
+            v-model="form.ttsProvider"
+            :options="[
+              { value: 'edge', label: 'Edge 神经语音（推荐）' },
+              { value: 'system', label: '系统自带语音' },
+            ]"
+          />
         </div>
         <div v-if="form.ttsProvider === 'edge'" class="field">
           <label class="small muted">音色选择</label>
-          <select v-model="form.edgeVoice" class="select">
-            <option value="zh-CN-XiaoxiaoNeural">晓晓 · 温暖女声</option>
-            <option value="zh-CN-XiaoyiNeural">晓伊 · 活泼女声</option>
-            <option value="zh-CN-YunxiNeural">云希 · 阳光男声</option>
-            <option value="zh-CN-YunyangNeural">云扬 · 专业男声</option>
-          </select>
+          <UiSelect
+            v-model="form.edgeVoice"
+            :options="[
+              { value: 'zh-CN-XiaoxiaoNeural', label: '晓晓 · 温暖女声' },
+              { value: 'zh-CN-XiaoyiNeural', label: '晓伊 · 活泼女声' },
+              { value: 'zh-CN-YunxiNeural', label: '云希 · 阳光男声' },
+              { value: 'zh-CN-YunyangNeural', label: '云扬 · 专业男声' },
+            ]"
+          />
         </div>
-        <div v-if="devices.length" class="field">
+        <div class="field">
+          <label class="small muted">环境降噪等级</label>
+          <UiSelect
+            v-model="form.noiseSuppression"
+            :options="[
+              { value: 'off', label: '关闭降噪（保留原始拾音）' },
+              { value: 'standard', label: '标准降噪（推荐 · 滤除风扇/环境底噪）' },
+              { value: 'high', label: '强力降噪（嘈杂环境 · 人声带通 + 自适应门限）' },
+            ]"
+          />
+        </div>
+        <div v-if="deviceOptions.length > 1" class="field">
           <label class="small muted">麦克风输入设备</label>
-          <select v-model="form.inputDevice" class="select">
-            <option value="">系统默认麦克风</option>
-            <option v-for="d in devices" :key="d" :value="d">{{ d }}</option>
-          </select>
+          <UiSelect
+            v-model="form.inputDevice"
+            :options="deviceOptions"
+          />
+        </div>
+        <div class="faint small">
+          提示：唤醒后说出「退下吧 / 没事了 / 先这样 / 闭嘴」等口令即可立刻退出监听回到待命。
         </div>
       </section>
     </div>
@@ -76,6 +86,8 @@
 <script setup>
 import { reactive, ref, computed, watch } from 'vue';
 import SlideDrawer from '../../components/SlideDrawer.vue';
+import UiSelect from '../../components/ui/UiSelect.vue';
+import UiSwitch from '../../components/ui/UiSwitch.vue';
 import { api } from '../../services/api.js';
 import { store } from '../../composables/useAppStore.js';
 import { toast } from '../../composables/useToast.js';
@@ -90,6 +102,15 @@ const open = computed({
 
 const saving = ref(false);
 const devices = ref([]);
+const deviceOptions = computed(() => [
+  { value: '', label: '系统默认麦克风' },
+  ...devices.value
+    .map((d) => {
+      const name = typeof d === 'string' ? d : (d?.name || d?.label || d?.alt || '');
+      return { value: name, label: name };
+    })
+    .filter((o) => o.value),
+]);
 const form = reactive({
   enabled: false,
   wakeWord: '小坚果',
@@ -99,6 +120,7 @@ const form = reactive({
   bargeIn: true,
   ttsProvider: 'edge',
   edgeVoice: 'zh-CN-XiaoxiaoNeural',
+  noiseSuppression: 'standard',
   inputDevice: '',
 });
 
@@ -116,6 +138,7 @@ async function load() {
     form.bargeIn = status.bargeIn !== false;
     form.ttsProvider = status.ttsProvider === 'system' ? 'system' : 'edge';
     form.edgeVoice = status.edgeVoice || 'zh-CN-XiaoxiaoNeural';
+    form.noiseSuppression = status.noiseSuppression || 'standard';
     form.inputDevice = status.inputDeviceSetting || '';
   }
   devices.value = Array.isArray(devRes?.devices) ? devRes.devices : [];
@@ -127,7 +150,7 @@ async function save() {
     await api('/api/voice/config', {
       method: 'PUT',
       body: {
-        enabled: form.enabled,
+        enabled: form.enabled, chatEnabled: true, directChat: false,
         wakeWord: form.wakeWord.trim() || '小坚果',
         wakeReply: form.wakeReply.trim(),
         autoSpeak: form.autoSpeak,
@@ -135,6 +158,7 @@ async function save() {
         bargeIn: form.bargeIn,
         ttsProvider: form.ttsProvider,
         edgeVoice: form.edgeVoice,
+        noiseSuppression: form.noiseSuppression,
         inputDevice: form.inputDevice,
       },
     });

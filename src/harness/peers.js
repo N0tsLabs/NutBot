@@ -206,6 +206,13 @@ export class PeerManager {
       body: options.body,
       epoch: currentEpoch(this.settings),
       timeoutMs: options.timeoutMs || 8000,
+    }).then((result) => {
+      // RPC 可能比第一轮同步更早完成，刚读到的远端任务也应出现在聚合列表里。
+      if (path !== '/peer/sync') {
+        const previous = this.status.get(peer.id);
+        this.status.set(peer.id, { at: Date.now(), error: previous?.error || '', version: previous?.version });
+      }
+      return result;
     });
   }
 

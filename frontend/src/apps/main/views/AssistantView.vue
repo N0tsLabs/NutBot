@@ -1,29 +1,48 @@
 <template>
-  <div class="assistant-stage">
-    <header class="stage-head">
-      <div class="stage-title">
-        <span class="status-dot" :class="store.connected ? 'online' : 'waiting'" />
-        <h2>{{ assistantName }}</h2>
-        <span class="badge">{{ store.connected ? '在线' : '重连中' }}</span>
-        <span v-if="store.chat.goal" class="badge accent">
-          <Target :size="11" /> {{ store.chat.goal.title || '长期目标' }}
-        </span>
-      </div>
+  <div class="assistant-split">
+    <div class="assistant-stage">
+      <header class="stage-head">
+        <div class="stage-title">
+          <span class="status-dot" :class="store.connected ? 'online' : 'waiting'" />
+          <h2>{{ assistantName }}</h2>
+          <span class="badge">{{ store.connected ? '在线' : '重连中' }}</span>
+          <button v-if="store.chat.goal" class="badge accent" @click="store.chat.showGoal = true">
+            <Target :size="11" /> {{ store.chat.goal.status === 'paused' ? '目标已暂停' : '长期目标' }}
+          </button>
+        </div>
 
-      <div class="stage-tools">
-        <span v-if="currentModelLabel" class="faint small mono">{{ currentModelLabel }}</span>
-        <button class="btn ghost sm" type="button" @click="$emit('open-browser')">
-          <Globe :size="15" />
-          <span>内置浏览器</span>
-        </button>
-      </div>
-    </header>
+        <div class="stage-tools">
+          <button v-if="store.chat.quickModels && !store.chat.quickModels.default" class="btn ghost sm" @click="$emit('navigate', 'models')">配置模型</button>
+          <span v-if="currentModelLabel" class="faint small mono stage-model">{{ currentModelLabel }}</span>
+          <button
+            class="btn ghost sm"
+            type="button"
+            :class="{ 'tool-active': workbenchOpen && workbenchTab === 'files' }"
+            title="文件树与代码查看"
+            @click="toggleWorkbench('files')"
+          >
+            <FolderCode :size="15" />
+            <span>文件</span>
+          </button>
+          <button
+            v-if="isDesktop"
+            class="btn ghost sm"
+            type="button"
+            :class="{ 'tool-active': workbenchOpen && workbenchTab === 'browser' }"
+            title="侧边内置浏览器"
+            @click="toggleWorkbench('browser')"
+          >
+            <Globe :size="15" />
+            <span>内置浏览器</span>
+          </button>
+        </div>
+      </header>
 
     <!-- 对话消息流（始终与唯一主助理沟通） -->
     <div ref="chatListRef" class="chat-stream" @scroll="onChatScroll">
       <div class="chat-inner">
         <div v-if="store.chat.hasMore" class="load-more">
-          <button class="btn ghost sm" type="button" @click="loadOlderChat">加载更早消息</button>
+          <button class="btn ghost sm" type="button" @click="loadOlder">加载更早消息</button>
         </div>
 
         <div v-if="!store.chat.messages.length && !store.chat.pending" class="chat-empty">
@@ -106,7 +125,6 @@
       <div class="composer-inner">
         <ChatComposer
           :pending="store.chat.pending"
-          :plan-mode="store.chat.planMode"
           :approval-mode="store.chat.approvalMode"
           :quick-models="store.chat.quickModels"
           :reply-to="store.chat.replyTo"
@@ -116,43 +134,68 @@
           @add-files="addFiles"
           @remove-file="(i) => store.chat.pendingFiles.splice(i, 1)"
           @clear-reply="store.chat.replyTo = null"
-          @toggle-plan="togglePlanMode"
           @toggle-approval-mode="toggleApprovalMode"
           @change-model="changeModel"
-          @command="handleSlashCommand"
+          @command="handleCommand"
         />
       </div>
     </div>
+    </div>
+
+    <!-- 右侧可挤压式工作侧边栏：文件树、代码查看器、内置浏览器 -->
+    <AssistantWorkbench
+      v-if="workbenchOpen"
+      :visible="workbenchOpen"
+      v-model:active-tab="workbenchTab"
+      v-model:width="workbenchWidth"
+      @close="workbenchOpen = false"
+    />
   </div>
 </template>
 
 <script setup>
 import { ref, computed, watch, nextTick } from 'vue';
-import { Target, Globe, ShieldAlert } from 'lucide-vue-next';
+import { addFiles, sendMessage, stopChat, toggleApprovalMode, changeModel, handleCommand } from '../../../composables/useChatActions.js';
+import { isDesktop } from '../../../services/desktop.js';
+import { Target, Globe, ShieldAlert, FolderCode } from 'lucide-vue-next';
 import BrandLogo from '../../../components/BrandLogo.vue';
 import ChatMessage from '../../../components/chat/ChatMessage.vue';
 import LiveRunPanel from '../../../components/chat/LiveRunPanel.vue';
 import TodoPlanCard from '../../../components/chat/TodoPlanCard.vue';
 import ChatComposer from '../../../components/chat/ChatComposer.vue';
+import AssistantWorkbench from '../../../components/chat/AssistantWorkbench.vue';
 import {
-  store, loadOlderChat, setApprovalMode, refreshApprovals,
+  store, loadOlderChat, refreshApprovals,
 } from '../../../composables/useAppStore.js';
 import { api } from '../../../services/api.js';
 import { toast } from '../../../composables/useToast.js';
 import { toolLabel, approvalDetailText } from '../../../utils/format.js';
 
-const emit = defineEmits(['open-task', 'open-browser', 'preview-image', 'navigate']);
+const emit = defineEmits(['open-task', 'preview-image', 'navigate']);
 
 const chatListRef = ref(null);
+const workbenchOpen = ref(false);
+const workbenchTab = ref('files');
+const workbenchWidth = ref(480);
+
+function toggleWorkbench(tab) {
+  if (workbenchOpen.value && workbenchTab.value === tab) {
+    workbenchOpen.value = false;
+  } else {
+    workbenchTab.value = tab;
+    workbenchOpen.value = true;
+  }
+}
+
 const assistantName = computed(() => store.harness?.profile?.name || '坚果助手');
 const currentModelLabel = computed(() => {
   const d = store.chat.quickModels?.default;
-  return d ? `${d.provider} / ${d.model}` : '';
+  return d ? `${d.model} · ${d.provider}` : '';
 });
 
 const activeTasks = computed(() =>
   (store.liveTasks.length ? store.liveTasks : (store.chat.sessions.tasks || [])).filter(
-    (t) => !t.parentId && ['running', 'waiting', 'review'].includes(t.status)
+    (t) => (!t.parentId || t.parentId === 'main') && ['running', 'waiting', 'review'].includes(t.status)
   )
 );
 
@@ -168,7 +211,7 @@ function isGroupedWith(aIdx, bIdx) {
   const b = list[bIdx];
   if (!a || !b) return false;
   if (a.role !== 'assistant' || b.role !== 'assistant') return false;
-  if (a.roundtable || b.roundtable || a.taskCard || b.taskCard) return false;
+  if (a.runId !== b.runId || a.roundtable || b.roundtable || a.taskCard || b.taskCard) return false;
   const ta = new Date(a.at || a.createdAt || 0).getTime();
   const tb = new Date(b.at || b.createdAt || 0).getTime();
   return Math.abs(tb - ta) <= 120_000;
@@ -182,115 +225,26 @@ function scrollToBottom() {
 }
 
 watch(
-  () => [store.chat.messages.length, store.chat.streaming, store.chat.liveRun?.steps?.length],
-  () => scrollToBottom()
+  () => [store.chat.messages.at(-1)?.id, store.chat.streaming, store.chat.liveRun?.steps?.length],
+  (_, old) => {
+    const el = chatListRef.value;
+    if (!old?.[0] || !el || el.scrollHeight - el.scrollTop - el.clientHeight < 110) scrollToBottom();
+  }
 );
 
+async function loadOlder() {
+  const el = chatListRef.value;
+  if (!el || store.chat.loadingOlder) return;
+  const offset = el.scrollHeight - el.scrollTop;
+  try {
+    await loadOlderChat();
+    await nextTick();
+    el.scrollTop = el.scrollHeight - offset;
+  } catch (err) { toast(err.message, true); }
+}
+
 function onChatScroll(e) {
-  if (e.target.scrollTop < 24 && store.chat.hasMore) {
-    void loadOlderChat();
-  }
-}
-
-function addFiles(files) {
-  for (const file of files) {
-    const reader = new FileReader();
-    reader.onload = () => {
-      store.chat.pendingFiles.push({
-        name: file.name,
-        type: file.type,
-        dataUrl: reader.result,
-      });
-    };
-    reader.readAsDataURL(file);
-  }
-}
-
-async function sendMessage(text) {
-  const content = String(text || '').trim();
-  if (!content && !store.chat.pendingFiles.length) return;
-  const files = [...store.chat.pendingFiles];
-  const replyTo = store.chat.replyTo;
-  store.chat.pendingFiles = [];
-  store.chat.replyTo = null;
-  store.chat.pending = true;
-  try {
-    await api('/api/chat/messages', {
-      method: 'POST',
-      body: {
-        sessionId: 'main',
-        text: content,
-        approvalMode: store.chat.approvalMode,
-        ...(replyTo?.id ? { replyTo: replyTo.id } : {}),
-        ...(files.length ? { attachments: files } : {}),
-      },
-    });
-  } catch (err) {
-    store.chat.pending = false;
-    toast(err.message, true);
-  }
-}
-
-async function stopChat() {
-  try {
-    await api('/api/chat/stop', { method: 'POST', body: { sessionId: 'main' } });
-    toast('已请求停止当前回合');
-  } catch (err) {
-    toast(err.message, true);
-  }
-}
-
-async function togglePlanMode() {
-  const next = !store.chat.planMode;
-  try {
-    await api('/api/plan', { method: 'POST', body: { sessionId: 'main', planMode: next } });
-    store.chat.planMode = next;
-    toast(next ? '已开启计划模式' : '已退出计划模式');
-  } catch (err) {
-    toast(err.message, true);
-  }
-}
-
-function toggleApprovalMode() {
-  const next = store.chat.approvalMode === 'auto' ? 'ask' : 'auto';
-  setApprovalMode(next);
-  api('/api/voice/permission', { method: 'POST', body: { autoApprove: next === 'auto' } }).catch(() => {});
-  toast(next === 'auto' ? '本轮工具调用将自动批准' : '工具调用会先询问你');
-}
-
-async function changeModel({ provider, model }) {
-  try {
-    await api('/api/models/default', { method: 'POST', body: { provider, model } });
-    if (store.chat.quickModels) store.chat.quickModels.default = { provider, model };
-    toast(`已切换到 ${model}`);
-  } catch (err) {
-    toast(err.message, true);
-  }
-}
-
-async function handleSlashCommand(cmd) {
-  if (cmd === 'plan') return togglePlanMode();
-  if (cmd === 'permission') return toggleApprovalMode();
-  if (cmd === 'stop') return stopChat();
-  if (cmd === 'goal') return emit('navigate', 'tasks');
-  if (cmd === 'compact') {
-    try {
-      await api('/api/chat/compact', { method: 'POST', body: { sessionId: 'main' } });
-      toast('对话上下文已压缩');
-    } catch (err) {
-      toast(err.message, true);
-    }
-    return;
-  }
-  if (cmd === 'clear') {
-    try {
-      await api('/api/chat/clear', { method: 'POST', body: { sessionId: 'main' } });
-      store.chat.messages = [];
-      toast('对话已清空（记忆保留）');
-    } catch (err) {
-      toast(err.message, true);
-    }
-  }
+  if (e.target.scrollTop < 24 && store.chat.hasMore) void loadOlder();
 }
 
 async function decideApproval(id, approve, scope = 'once') {
@@ -304,12 +258,29 @@ async function decideApproval(id, approve, scope = 'once') {
 </script>
 
 <style scoped>
-.assistant-stage {
+.assistant-split {
   flex: 1;
   min-width: 0;
   height: 100%;
   display: flex;
+  overflow: hidden;
+}
+.assistant-stage {
+  flex: 1;
+  min-width: 360px;
+  height: 100%;
+  display: flex;
   flex-direction: column;
+}
+.stage-model {
+  max-width: 240px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tool-active {
+  background: var(--accent-soft) !important;
+  color: var(--accent) !important;
 }
 .stage-head {
   height: 52px;

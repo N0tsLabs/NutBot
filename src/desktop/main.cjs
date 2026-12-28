@@ -428,7 +428,7 @@ function createWindow() {
     event.preventDefault();
     if (/^https?:/i.test(url)) shell.openExternal(url);
   });
-  if (isDev) mainWindow.webContents.openDevTools({ mode: 'detach' });
+  if (isDev && process.env.N0TS_DEVTOOLS === '1') mainWindow.webContents.openDevTools({ mode: 'detach' });
 }
 
 /* --------------------------- 内置浏览器（桌面版） --------------------------- */
@@ -1408,7 +1408,7 @@ function createConsoleWindow(focus = true) {
   });
   win.on('moved', () => scheduleSaveConsoleBounds(win));
   win.on('resized', () => scheduleSaveConsoleBounds(win));
-  if (isDev) win.webContents.openDevTools({ mode: 'detach' });
+  if (isDev && process.env.N0TS_DEVTOOLS === '1') win.webContents.openDevTools({ mode: 'detach' });
   return win;
 }
 
@@ -1545,6 +1545,22 @@ function wireIpc() {
   });
   ipcMain.handle('n0ts:get-auto-launch', () => app.getLoginItemSettings().openAtLogin);
   ipcMain.handle('n0ts:notify', (_event, payload) => showNotification(payload || {}));
+  ipcMain.handle('n0ts:set-theme-icon', (_event, payload) => {
+    const dataUrl = String(payload?.dataUrl || '');
+    if (!dataUrl.startsWith('data:image/png;base64,')) return false;
+    try {
+      const img = nativeImage.createFromDataURL(dataUrl);
+      if (img.isEmpty()) return false;
+      const winIcon = img.resize({ width: 128, height: 128 });
+      const trayImg = img.resize({ width: 32, height: 32 });
+      if (mainWindow && !mainWindow.isDestroyed()) mainWindow.setIcon(winIcon);
+      if (consoleWindow && !consoleWindow.isDestroyed()) consoleWindow.setIcon(winIcon);
+      if (tray && !tray.isDestroyed()) tray.setImage(trayImg);
+      return true;
+    } catch {
+      return false;
+    }
+  });
   // 托盘诊断：界面和自动化测试都能确认右键菜单里到底有什么。
   ipcMain.handle('n0ts:tray-state', async () => {
     if (Date.now() - trayData.at > 8000) await refreshTrayData(true).catch(() => {});

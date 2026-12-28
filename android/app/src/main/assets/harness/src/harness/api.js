@@ -25,7 +25,7 @@ import { detectRecognizers } from './voice/presets.js';
 import { RateLimiter } from '../core/rate-limit.js';
 import { buildManualFact } from '../memory/remember.js';
 import { clearGoal, createGoal, editGoal, readGoal, setGoalStatus } from './goal.js';
-import { MAIN_SESSION, archiveSession, deleteSession, readSession, unarchiveSession } from './sessions.js';
+import { MAIN_SESSION, acceptanceItems, archiveSession, deleteSession, readSession, unarchiveSession } from './sessions.js';
 import { getFeishuRegister, publicFeishuSession, startFeishuRegister, waitFeishuReady } from './feishu-register.js';
 import { getQqRegister, publicQqSession, startQqRegister, waitQqReady } from './qq-register.js';
 import { listAudioInputDevices, testRecognitionCommand } from './voice/engines.js';
@@ -206,6 +206,13 @@ export function createApi(core) {
     ['POST', '/api/flow-runs/:id/complete', 'admin', flowRunCompleteApi],
     ['POST', '/api/flow-runs/:id/retry', 'admin', flowRunRetryApi],
     ['POST', '/api/flow-runs/:id/cancel', 'admin', flowRunCancelApi],
+    ['GET', '/api/projects', 'admin', listProjectsApi],
+    ['POST', '/api/projects', 'admin', saveProjectApi],
+    ['GET', '/api/projects/:id', 'admin', getProjectApi],
+    ['PATCH', '/api/projects/:id', 'admin', updateProjectApi],
+    ['POST', '/api/projects/:id/pin', 'admin', pinProjectApi],
+    ['POST', '/api/projects/:id/agents', 'admin', projectAgentsApi],
+    ['DELETE', '/api/projects/:id', 'admin', deleteProjectApi],
     ['POST', '/api/chat/messages', 'admin', chatSend],
     ['GET', '/api/chat/outbox', 'admin', chatOutbox],
     ['DELETE', '/api/chat/outbox/:id', 'admin', deleteOutboxItem],
@@ -253,6 +260,8 @@ export function createApi(core) {
     ['POST', '/api/builtin-browser/action', 'admin', builtinBrowserAction],
     ['GET', '/api/workers', 'admin', listWorkersApi],
     ['POST', '/api/workers', 'admin', updateWorkerApi],
+    ['POST', '/api/workers/install', 'admin', installWorkerApi],
+    ['POST', '/api/workers/login', 'admin', loginWorkerApi],
     ['GET', '/api/gateway', 'admin', gatewayStatusApi],
     ['GET', '/api/live', 'admin', liveApi],
     ['GET', '/api/opencode/status', 'admin', openCodeStatus],
@@ -265,6 +274,7 @@ export function createApi(core) {
     ['PUT', '/api/models', 'admin', saveModelProvider],
     ['DELETE', '/api/models', 'admin', removeModelProvider],
     ['POST', '/api/models/test', 'admin', testModel],
+    ['POST', '/api/models/fetch', 'admin', fetchProviderModels],
     ['POST', '/api/models/chat', 'admin', modelChat],
     ['GET', '/api/blobs/:sha', 'admin', getBlob],
     ['GET', '/api/blob/:sha', 'admin', getBlobBase64],
@@ -1157,6 +1167,7 @@ function rememberMemory({ core, body }) {
   if (!text) throw badRequest('说一句要记住的话');
   if (text.length > 300) throw badRequest('一次最多记 300 字');
   const { key, value } = buildManualFact(text);
+  value.rememberedOn = core.memory.localDay();
   const op = core.memory.write({ key, value, kind: 'mem.set', tags: ['manual'] });
   core.audit.append({ actor: 'local', action: 'memory.remember', target: key, detail: { seq: op.seq } });
   core.kick();
@@ -1223,7 +1234,7 @@ function memoryToday({ core, url }) {
   return {
     ok: true,
     day,
-    items: core.memory.todayRemembered?.(day) || [],
+    items: core.memory.todayRemembered?.(day, 500) || [],
   };
 }
 
@@ -1555,11 +1566,12 @@ function chatMessages({ core, url }) {
   const before = url.searchParams.get('before') || '';
   const sid = url.searchParams.get('sid') || 'main';
   if (sid !== 'main' && !core.sessions.get(sid)) throw notFound('会话不存在');
-  const data = core.sessions.chat(sid).messages(limit, { before });
+  const chat = core.sessions.chat(sid);
+  const data = chat.messages(limit, { before, visibleOnly: true, beforeId: url.searchParams.get('beforeId') || '' });
   const todos = url.searchParams.get('todos') === '1'
     ? (core.state.get(`chat/todo/${sid}`, []) || [])
     : undefined;
-  return { ok: true, sessionId: sid, ...data, ...(todos ? { todos } : {}) };
+  return { ok: true, sessionId: sid, ...data, running: Boolean(chat.active), runId: chat.active?.runId || '', ...(todos ? { todos } : {}) };
 }
 
 /** 清空界面上的对话；记忆、审计和 op log 都保留。 */
@@ -1995,6 +2007,7 @@ async function listSessionsApi({ core }) {
     const children = subagents.filter((item) => item.parentId === task.id && !item.archived);
     const base = {
       ...task,
+      acceptanceItems: acceptanceItems(task.acceptance),
       lastMessageAt: lastMessageAt(task.id) || task.updatedAt || task.createdAt,
       engine,
       engineLabel: engine === 'builtin' ? '内置' : (workerStatus?.name || workerLabel(engine)),
@@ -2150,6 +2163,12 @@ async function updateSessionApi({ core, body }) {
   if (!sid || !core.sessions.get(sid)) throw notFound('会话不存在');
   const action = String(body?.action || 'update');
   if (action === 'read') return { ok: true, session: core.sessions.markRead(sid) };
+  if (action === 'review') {
+    if (core.sessions.get(sid)?.status !== 'review' || !['accept', 'rework'].includes(body?.decision)) {
+      throw badRequest('任务不在待验收状态或验收操作无效');
+    }
+    return { ok: true, session: core.sessions.review(sid, body.decision, body.note, body.checks) };
+  }
   if (action === 'reply') {
     return {
       ok: true,
@@ -2590,8 +2609,9 @@ function updateVoiceConfig({ core, body }) {
   return { ok: true, ...core.voice.status() };
 }
 
-function armVoice({ core }) {
+function armVoice({ core, body }) {
   assertInitialized(core);
+  if (body?.standby) return { ok: true, ...core.voice.start() };
   return { ok: true, ...core.voice.startPtt(30) };
 }
 
@@ -2602,9 +2622,16 @@ function voicePtt({ core, body }) {
 }
 
 /** 立即打断朗读：中控台和主界面都通过它让语音服务清空 TTS 队列。 */
-function voiceInterrupt({ core }) {
+function voiceInterrupt({ core, body }) {
   assertInitialized(core);
-  return { ok: true, stopped: core.voice.interrupt(), ...core.voice.status() };
+  const runId = core.voice.voiceRunId;
+  const stopped = core.voice.interrupt();
+  if (body?.endConversation) {
+    if (runId && core.sessions.chat('main').active?.runId === runId) core.sessions.stop('main');
+    core.voice.stopPtt({ drain: false });
+    core.voice.endConversation();
+  }
+  return { ok: true, stopped, ...core.voice.status() };
 }
 
 /** 本机装了哪些离线识别器（只做 which/where，不猜）。 */
@@ -2643,6 +2670,7 @@ async function systemTtsWav(text, rate) {
   const script = [
     'Add-Type -AssemblyName System.Speech;',
     '$s = New-Object System.Speech.Synthesis.SpeechSynthesizer;',
+    "try { $s.SelectVoiceByHints([System.Speech.Synthesis.VoiceGender]::NotSet, [System.Speech.Synthesis.VoiceAge]::NotSet, 0, [Globalization.CultureInfo]::GetCultureInfo('zh-CN')) } catch {};",
     `$s.Rate = ${sapiRate};`,
     `$s.SetOutputToWaveFile('${safePath}');`,
     `$s.Speak([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${b64}')));`,
@@ -2879,6 +2907,10 @@ function providerSummary(provider, config) {
     hasKey: Boolean(conf.apiKey),
     keyHint: conf.apiKey ? `••••${String(conf.apiKey).slice(-4)}` : '',
     modelCount: (provider.models || []).length,
+    ...(conf.apiKey || conf.models?.length ? {
+      models: (conf.models?.length ? conf.models : provider.models || []).map(({ id, name }) => ({ id, name: name || id })),
+      usesCatalog: !conf.models?.length,
+    } : {}),
     configured: Boolean(conf.apiKey),
     recommended: provider.recommended === true,
     recommendedRank: Number(provider.recommendedRank) || 100,
@@ -3199,6 +3231,51 @@ async function resolveProviderConfig(core, providerId) {
   return { provider, conf, config };
 }
 
+async function fetchProviderModels({ core, body }) {
+  assertInitialized(core);
+  const providerId = String(body?.providerId || '').trim();
+  const { catalog } = await catalogFor(core);
+  const config = core.state.models();
+  const merged = mergeProviders(catalog, config);
+  const known = providerId ? merged.find((item) => item.id === providerId) : null;
+  const conf = providerId ? (config.providers[providerId] || {}) : {};
+  const apiKey = String(body?.apiKey || conf.apiKey || '').trim();
+  const baseURL = String(body?.baseURL || conf.baseURL || known?.baseURL || '').trim().replace(/\/+$/, '');
+  const kind = String(body?.kind || known?.kind || 'openai').trim();
+  const fallbackModels = (known?.models || []).map((m) => ({
+    id: String(m.id || ''),
+    name: String(m.name || m.id || ''),
+  })).filter((m) => m.id);
+
+  if (apiKey && baseURL && kind !== 'anthropic') {
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 8000);
+      const url = baseURL.endsWith('/models') ? baseURL : `${baseURL}/models`;
+      const res = await fetch(url, {
+        headers: { Authorization: `Bearer ${apiKey}` },
+        signal: controller.signal,
+      });
+      clearTimeout(timer);
+      if (res.ok) {
+        const json = await res.json();
+        const list = Array.isArray(json?.data) ? json.data : (Array.isArray(json?.models) ? json.models : []);
+        const models = list
+          .map((item) => ({
+            id: String(item.id || item.name || '').trim(),
+            name: String(item.name || item.id || '').trim(),
+          }))
+          .filter((item) => item.id)
+          .slice(0, 200);
+        if (models.length) return { ok: true, source: 'remote', models };
+      }
+    } catch {
+      /* 回退到目录模型 */
+    }
+  }
+  return { ok: true, source: 'catalog', models: fallbackModels };
+}
+
 async function testModel({ core, body }) {
   assertInitialized(core);
   const providerId = String(body?.providerId || '').trim();
@@ -3392,6 +3469,93 @@ function updateWorkerApi({ core, body }) {
     workers: core.workers.list({ force: body?.refresh === true }),
     default: core.workers.config().default || '',
   };
+}
+
+async function installWorkerApi({ core, body }) {
+  assertInitialized(core);
+  if (!core.workers) throw notFound('执行引擎服务还没准备好');
+  const id = String(body?.id || body?.worker || '').trim();
+  const def = workerDefinition(id);
+  if (!def) throw badRequest(`没有这个执行引擎：${id || '(空)'}`);
+  const result = await core.workers.install(def.id);
+  return {
+    ...result,
+    workers: core.workers.list({ force: false }),
+    default: core.workers.config().default || '',
+  };
+}
+
+function loginWorkerApi({ core, body }) {
+  assertInitialized(core);
+  if (!core.workers) throw notFound('执行引擎服务还没准备好');
+  const id = String(body?.id || body?.worker || '').trim();
+  const def = workerDefinition(id);
+  if (!def) throw badRequest(`没有这个执行引擎：${id || '(空)'}`);
+  return core.workers.launchLogin(def.id);
+}
+
+function listProjectsApi({ core, url }) {
+  assertInitialized(core);
+  if (!core.projects) return { ok: true, projects: [] };
+  const includeArchived = url.searchParams.get('archived') === '1';
+  const status = url.searchParams.get('status') || '';
+  const query = url.searchParams.get('q') || '';
+  const projects = core.projects.list({ includeArchived, status, query }).map((p) => core.projects.enrich(p));
+  return { ok: true, projects };
+}
+
+function getProjectApi({ core, params }) {
+  assertInitialized(core);
+  if (!core.projects) throw notFound('项目服务还没准备好');
+  const project = core.projects.get(params.id);
+  if (!project) throw notFound(`没有找到项目：${params.id}`);
+  return { ok: true, project: core.projects.enrich(project) };
+}
+
+function saveProjectApi({ core, body }) {
+  assertInitialized(core);
+  if (!core.projects) throw notFound('项目服务还没准备好');
+  const id = String(body?.id || '').trim();
+  const project = id && core.projects.get(id)
+    ? core.projects.update(id, body)
+    : core.projects.create(body || {});
+  return { ok: true, project: core.projects.enrich(project) };
+}
+
+function updateProjectApi({ core, params, body }) {
+  assertInitialized(core);
+  if (!core.projects) throw notFound('项目服务还没准备好');
+  const project = core.projects.update(params.id, body || {});
+  return { ok: true, project: core.projects.enrich(project) };
+}
+
+function pinProjectApi({ core, params, body }) {
+  assertInitialized(core);
+  if (!core.projects) throw notFound('项目服务还没准备好');
+  const current = core.projects.get(params.id);
+  if (!current) throw notFound(`没有找到项目：${params.id}`);
+  const pinned = body?.pinned !== undefined ? Boolean(body.pinned) : !current.pinned;
+  const project = core.projects.setPinned(params.id, pinned);
+  return { ok: true, project: core.projects.enrich(project) };
+}
+
+function projectAgentsApi({ core, params, body }) {
+  assertInitialized(core);
+  if (!core.projects) throw notFound('项目服务还没准备好');
+  const action = String(body?.action || 'assign').trim().toLowerCase();
+  let project;
+  if (action === 'remove') {
+    project = core.projects.removeAgent(params.id, body?.agentId || body?.worker || '');
+  } else {
+    project = core.projects.assignAgent(params.id, body || {});
+  }
+  return { ok: true, project: core.projects.enrich(project) };
+}
+
+function deleteProjectApi({ core, params }) {
+  assertInitialized(core);
+  if (!core.projects) throw notFound('项目服务还没准备好');
+  return core.projects.delete(params.id);
 }
 
 /** 正在干活的任务与参与者；侧边栏/任务现场用。 */

@@ -431,6 +431,10 @@ export class HarnessState {
     if (patch.continuous !== undefined) next.continuous = Boolean(patch.continuous);
     if (patch.bargeIn !== undefined) next.bargeIn = Boolean(patch.bargeIn);
     if (patch.echoGuard !== undefined) next.echoGuard = Boolean(patch.echoGuard);
+    if (patch.noiseSuppression !== undefined) {
+      const level = String(patch.noiseSuppression || '').toLowerCase();
+      next.noiseSuppression = ['off', 'standard', 'high'].includes(level) ? level : 'standard';
+    }
     if (patch.sttFormat !== undefined) next.sttFormat = patch.sttFormat === 'lines' ? 'lines' : 'json';
     // 声纹（文字版，最小实现）：只作为减少误唤醒的辅助信号，不是安全边界。
     if (patch.voiceprintEnabled !== undefined) next.voiceprintEnabled = Boolean(patch.voiceprintEnabled);
@@ -643,9 +647,13 @@ export class HarnessState {
   upsertChannel(channel) {
     if (!channel?.name) throw badRequest('渠道缺少 name');
     if (!/^[A-Za-z0-9._-]{1,32}$/.test(channel.name)) throw badRequest('渠道名只允许字母、数字、. _ -');
-    const transport = channel.transport === 'koishi' ? 'koishi' : 'webhook';
-    const primary = channel.primary === true;
     const existing = this.channel(channel.name);
+    const transport = (channel.transport ?? existing?.transport) === 'koishi' ? 'koishi' : 'webhook';
+    if (existing && transport === existing.transport && (!channel.platform || channel.platform === existing.platform)) {
+      // 管理页只收到脱敏视图，保留未提交的凭据和配置。
+      channel = { ...existing, ...channel, options: { ...existing.options, ...channel.options } };
+    }
+    const primary = channel.primary === true;
     const next = {
       name: channel.name,
       transport,

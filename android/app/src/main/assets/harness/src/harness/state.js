@@ -643,9 +643,13 @@ export class HarnessState {
   upsertChannel(channel) {
     if (!channel?.name) throw badRequest('渠道缺少 name');
     if (!/^[A-Za-z0-9._-]{1,32}$/.test(channel.name)) throw badRequest('渠道名只允许字母、数字、. _ -');
-    const transport = channel.transport === 'koishi' ? 'koishi' : 'webhook';
-    const primary = channel.primary === true;
     const existing = this.channel(channel.name);
+    const transport = (channel.transport ?? existing?.transport) === 'koishi' ? 'koishi' : 'webhook';
+    if (existing && transport === existing.transport && (!channel.platform || channel.platform === existing.platform)) {
+      // 管理页只收到脱敏视图，保留未提交的凭据和配置。
+      channel = { ...existing, ...channel, options: { ...existing.options, ...channel.options } };
+    }
+    const primary = channel.primary === true;
     const next = {
       name: channel.name,
       transport,

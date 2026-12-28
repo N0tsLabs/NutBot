@@ -42,6 +42,7 @@ import { RoundtableService } from './roundtable.js';
 import { FileHistory } from './file-history.js';
 import { VoiceService } from './voice.js';
 import { FlowService } from './flows.js';
+import { ProjectService } from './projects.js';
 import { generateServerCredentials, joinWithPassword, verifyJoinPassword, deriveJoinKey } from './join.js';
 import { buildRekey, pushRekeyPackages, recoverKeyFrom, applyRekeyPackage, isRekeyError, rotateDeviceKey, DEVICE_KEY_ROTATE_PATH } from './rekey.js';
 import { ChatOutbox } from './outbox.js';
@@ -549,6 +550,8 @@ export class HarnessCore {  /**
     this.audit = new AuditLog({ file: this.paths.audit, settings, logger: this.logger });
 
     this.memory = new MemoryService({
+      // 收到远端数据后通知界面重新读取。这里不调用 kick，避免触发反向同步。
+      onIngest: () => this.events.emit('state.updated', { at: Date.now(), remote: true }),
       paths: this.paths,
       logger: this.logger,
       deviceId: settings.device.id,
@@ -607,6 +610,7 @@ export class HarnessCore {  /**
     this.sessions.resumeOnBoot();
     // 流程：可复用的步骤模板 + 本机运行实例（进度/百分比/单步重跑）。
     this.flows = new FlowService({ core: this, logger: this.logger.child('flow') });
+    this.projects = new ProjectService({ core: this, logger: this.logger.child('project') });
     this.flows.interruptOnBoot();
     this.events.on('chat.event', (payload) => {
       if (payload?.type === 'session.updated' && payload.session?.id && payload.session.id !== 'main') {
@@ -728,17 +732,22 @@ export class HarnessCore {  /**
         },
       });
       this.peerServer.linkServer = this.linkServer;
-      // 大脑在服务器：对话事件要推给所有客户端，否则别的设备的界面不会更新。
-      this.events.on('chat.event', (payload) => this.linkServer?.broadcastEvent?.('chat', payload));
+      // 对话同步到客户端。原始识别、播放与打断只属于本机中控台。
+      this.events.on('chat.event', (payload) => {
+        if (!payload?.type?.startsWith('voice.')) this.linkServer?.broadcastEvent?.('chat', payload);
+      });
     }
 
     if (mode === 'client') {
-      this.serverLink = new ServerLink({        settings,
+      this.serverLink = new ServerLink({
+        settings,
         logger: this.logger.child('link'),
         localFetch: (path, method, body, options) => this.localFetch(path, method, body, options),
         onStatus: (connected, error) => this.events.emit('server.status', { connected, error }),
-        // 服务器是大脑：它产生的对话事件原样转发给本机 UI。
-        onChatEvent: (payload) => this.events.emit('chat.event', payload),
+        // 兼容仍会转发本机语音事件的旧服务端。
+        onChatEvent: (payload) => {
+          if (!payload?.type?.startsWith('voice.')) this.events.emit('chat.event', payload);
+        },
         onRekey: (payload) => this.applyRemoteRekey(payload),
         // 中继过来的密文在这里解、响应在这里封：服务器全程只看到密文。
         decrypt: (from, envelope) => this.openFrom(from, envelope),

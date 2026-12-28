@@ -32,6 +32,8 @@
 <script setup>
 import { ref, watch, nextTick, onUnmounted } from 'vue';
 import { Crosshair } from 'lucide-vue-next';
+import { addFiles } from '../composables/useChatActions.js';
+import { toast } from '../composables/useToast.js';
 import { desktop, isDesktop } from '../services/desktop.js';
 
 const props = defineProps({
@@ -58,21 +60,29 @@ watch(
   () => props.modelValue,
   (val) => {
     if (val) {
+      window.addEventListener('resize', syncBounds);
       nextTick(() => syncBounds());
     } else if (isDesktop) {
+      window.removeEventListener('resize', syncBounds);
+      if (picking.value) void action('pickcancel');
       void desktop.builtinBrowser?.hide();
     }
   }
 );
 
 onUnmounted(() => {
+  window.removeEventListener('resize', syncBounds);
   if (isDesktop && props.modelValue) {
     void desktop.builtinBrowser?.hide();
   }
 });
 
-function action(name, args) {
-  void desktop?.builtinBrowser?.action(name, args);
+async function action(name, args) {
+  try {
+    const result = await desktop?.builtinBrowser?.action(name, args);
+    if (result?.url) address.value = result.url;
+    return result;
+  } catch (err) { toast(err.message, true); }
 }
 
 function navigate() {
@@ -81,9 +91,26 @@ function navigate() {
   action('navigate', { url });
 }
 
-function togglePick() {
-  picking.value = !picking.value;
-  action('pick', { enabled: picking.value });
+async function togglePick() {
+  if (picking.value) return action('pickcancel');
+  if (!isDesktop) return toast('请在桌面端拾取元素', true);
+  picking.value = true;
+  try {
+    const res = await action('pick');
+    if (!res?.element || !props.modelValue) return;
+    const contextUrl = '/design-context.js';
+    const { buildDesignContext } = await import(/* @vite-ignore */ contextUrl);
+    const text = buildDesignContext(res.element);
+    if (!text) return toast('未获取到元素信息', true);
+    const files = [new File([text], '设计上下文-' + res.element.tag + '.txt', { type: 'text/plain' })];
+    if (res.dataUrl?.startsWith('data:image/png;base64,')) {
+      const bytes = Uint8Array.from(atob(res.dataUrl.split(',')[1]), (ch) => ch.charCodeAt(0));
+      files.push(new File([bytes], '选区截图.png', { type: 'image/png' }));
+    }
+    addFiles(files);
+    toast('已将选中元素放入对话附件');
+  } catch (err) { toast(err.message, true); }
+  finally { picking.value = false; }
 }
 
 function close() {

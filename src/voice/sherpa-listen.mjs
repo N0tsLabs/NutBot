@@ -44,7 +44,11 @@ const modelsRoot = join(__dirname, '..', '..', 'assets', 'voice', 'models');
 const streamDir = process.env.N0TS_SHERPA_STREAM_MODEL || join(modelsRoot, 'streaming-zipformer-zh-14M');
 const offlineDir = process.env.N0TS_SHERPA_OFFLINE_MODEL || join(modelsRoot, 'paraformer-zh-small');
 const vadModel = process.env.N0TS_SHERPA_VAD_MODEL || join(modelsRoot, 'silero-vad', 'silero_vad.onnx');
+const speakerModel = process.env.N0TS_SHERPA_SPEAKER_MODEL
+  || join(modelsRoot, 'speaker', '3dspeaker_speech_campplus_sv_zh-cn_16k-common.onnx');
 const ffmpeg = process.env.N0TS_FFMPEG || 'ffmpeg';
+let externalPcmUntil = 0;
+let consumeExternalPcm = null;
 
 const STREAM_FILES = [
   'encoder-epoch-99-avg-1.int8.onnx',
@@ -305,7 +309,7 @@ function startAsrWorker() {
     ? (process.env.N0TS_VOICE_DEBUG_DIR || join(process.env.N0TS_HOME || __dirname, 'voice-debug'))
     : '';
   const worker = new Worker(new URL('./sherpa-asr-worker.mjs', import.meta.url), {
-    workerData: { mode, streamDir, offlineDir, vadModel, voiceDebugDir: debugDir },
+    workerData: { mode, streamDir, offlineDir, vadModel, speakerModel, voiceDebugDir: debugDir },
     stdout: true,
     stderr: true,
   });
@@ -416,6 +420,7 @@ function announceStreamWake(word) {
   streamWakeHandled = true;
   lastStreamWakeAt = now;
   keywordCooldownUntil = now + 500;
+  asrWorker?.postMessage({ type: 'lock-wake-speaker' });
   write({
     type: 'wake',
     text: word,
@@ -462,6 +467,7 @@ function feedKeywords(samples) {
       streamWakeHandled = true;
       keywordCooldownUntil = now + 500;
       if (!announcedByStream && now - lastStreamWakeAt >= 1200) {
+        asrWorker?.postMessage({ type: 'lock-wake-speaker' });
         write({
           type: 'wake',
           text: keyword,
@@ -589,8 +595,10 @@ function requestFinish() {
     if (replaySourceEnded && replayQueue.length === 0 && pending.length < 2) finishReplay();
   }
 
+  consumeExternalPcm = consumePcm;
   audio.stdout?.on('data', (chunk) => {
     if (closing) return;
+    if (!replayWav && Date.now() < externalPcmUntil) return;
     if (!replayPaced) {
       consumePcm(chunk);
       return;
@@ -669,6 +677,12 @@ function main() {
         const command = commands.slice(0, cut).trim();
         commands = commands.slice(cut + 1);
         if (command === 'finish') requestFinish();
+        else if (command.startsWith('pcm:') && consumeExternalPcm) {
+          externalPcmUntil = Date.now() + 2500;
+          try {
+            consumeExternalPcm(Buffer.from(command.slice(4), 'base64'));
+          } catch { /* ignore */ }
+        }
       }
     });
     process.stdin.on('error', () => { /* 父进程退出由 close/exit 处理 */ });

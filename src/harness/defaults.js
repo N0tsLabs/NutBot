@@ -209,6 +209,8 @@ export function defaultVoice() {
     edgeVoice: 'zh-CN-XiaoxiaoNeural',
     /** Edge 语速百分比，8 表示 +8% */
     edgeRate: 8,
+    /** 环境降噪等级：off = 关闭，standard = 标准降噪（默认），high = 强力降噪 */
+    noiseSuppression: 'standard',
     /**
      * 识别到的语音是否直接送进对话。
      * 默认关闭：先在独立语音页里做「只显示、不回答」的识别测试，

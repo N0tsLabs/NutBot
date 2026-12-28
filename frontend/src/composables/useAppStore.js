@@ -37,6 +37,10 @@ export const store = reactive({
 
   chat: {
     sessionId: 'main',
+    loadingOlder: false,
+    sending: false,
+    showGoal: false,
+    taskRevision: {},
     sessions: { main: null, tasks: [] },
     messages: [],
     hasMore: false,
@@ -59,6 +63,8 @@ export const store = reactive({
 
 let eventSource = null;
 let sessionRefreshTimer = null;
+let remoteRefreshTimer = null;
+let sessionsRequest = 0;
 let liveRefreshTimer = null;
 
 export function setApprovalMode(mode) {
@@ -86,9 +92,13 @@ export function currentSession() {
 }
 
 export async function refreshSessions() {
+  const request = ++sessionsRequest;
   try {
     const data = await api('/api/sessions');
+    if (request !== sessionsRequest) return;
     store.chat.sessions = {
+      employees: data.employees || [],
+      workers: data.workers || [],
       main: data.main || { id: 'main', title: '主会话', status: 'idle' },
       tasks: Array.isArray(data.tasks) ? data.tasks : [],
     };
@@ -132,18 +142,28 @@ export async function refreshQuickModels() {
   }
 }
 
+let revision = 0;
 export async function refreshChat(sid = store.chat.sessionId) {
   const id = sid || 'main';
-  const data = await api(`/api/chat/messages?sessionId=${encodeURIComponent(id)}&limit=60`);
   if (id !== store.chat.sessionId) return;
-  store.chat.messages = Array.isArray(data.messages) ? data.messages : [];
-  store.chat.hasMore = Boolean(data.hasMore);
+  const request = ++revision;
+  const data = await api(`/api/chat/messages?sid=${encodeURIComponent(id)}&limit=60&todos=1`);
+  if (request !== revision || id !== store.chat.sessionId) return;
+  const latest = data.messages || [];
+  const previous = store.chat.messages;
+  const overlap = latest[0]?.id && previous.findIndex((m) => m.id === latest[0].id);
+  const keep = data.hasMore && overlap > 0 && previous[0]?.at > (data.clearedAt || '');
+  store.chat.messages = keep ? [...previous.slice(0, overlap), ...latest] : latest;
+  if (!keep) store.chat.hasMore = Boolean(data.hasMore);
   store.chat.todos = Array.isArray(data.todos) ? data.todos : [];
   store.chat.pending = Boolean(data.running);
+  store.chat.runId = data.runId || '';
 }
 
 export async function switchSession(sid = 'main') {
   store.chat.sessionId = sid || 'main';
+  store.chat.messages = [];
+  store.chat.replyTo = null;
   store.chat.streaming = '';
   store.chat.thinkingText = '';
   store.chat.liveRun = null;
@@ -158,16 +178,21 @@ export async function switchSession(sid = 'main') {
 }
 
 export async function loadOlderChat() {
-  const first = store.chat.messages[0];
-  if (!first?.id) return;
-  const data = await api(
-    `/api/chat/messages?sessionId=${encodeURIComponent(store.chat.sessionId)}&before=${encodeURIComponent(first.id)}&limit=50`
-  );
-  const older = Array.isArray(data.messages) ? data.messages : [];
-  if (older.length) {
-    store.chat.messages = [...older, ...store.chat.messages];
-  }
-  store.chat.hasMore = Boolean(data.hasMore);
+  const chat = store.chat;
+  const first = chat.messages[0];
+  if (!first?.at || chat.loadingOlder || !chat.hasMore) return;
+  const sid = chat.sessionId;
+  chat.loadingOlder = true;
+  try {
+    const data = await api(
+      `/api/chat/messages?sid=${encodeURIComponent(sid)}&before=${encodeURIComponent(first.at)}&beforeId=${encodeURIComponent(first.id)}&limit=50`
+    );
+    if (chat.sessionId !== sid || first.id !== chat.messages[0]?.id) return;
+    const seen = new Set(chat.messages.map((m) => m.id));
+    const older = (data.messages || []).filter((m) => !seen.has(m.id));
+    chat.messages = [...older, ...chat.messages];
+    chat.hasMore = Boolean(older.length && data.hasMore);
+  } finally { chat.loadingOlder = false; }
 }
 
 function upsertMessage(msg) {
@@ -194,6 +219,13 @@ function scheduleLiveRefresh() {
   }, 320);
 }
 
+const speechListeners = new Set();
+
+export function subscribeSpeech(listener) {
+  speechListeners.add(listener);
+  return () => speechListeners.delete(listener);
+}
+
 export function connectEvents() {
   if (eventSource) {
     eventSource.close();
@@ -206,6 +238,7 @@ export function connectEvents() {
   eventSource = src;
 
   src.addEventListener('hello', () => {
+    if (store.connLabel === '重连中…') void refreshAll();
     store.connected = true;
     store.connLabel = '已连接';
   });
@@ -220,9 +253,18 @@ export function connectEvents() {
     scheduleSessionRefresh();
     scheduleLiveRefresh();
   });
-  src.addEventListener('state.updated', () => {
+  src.addEventListener('state.updated', (event) => {
     scheduleSessionRefresh();
     scheduleLiveRefresh();
+    if (!JSON.parse(event.data || '{}').remote) return;
+    // 远端事件可能早于数据到达。实际合并后再读一次，订正打开的聊天和任务。
+    clearTimeout(remoteRefreshTimer);
+    remoteRefreshTimer = setTimeout(() => {
+      if (src !== eventSource) return;
+      if (!store.chat.pending) void refreshChat().catch(err => toast(err.message, true));
+      store.chat.remoteRevision = (store.chat.remoteRevision || 0) + 1;
+      void refreshQuickModels();
+    }, 350);
   });
 
   src.addEventListener('chat.event', (event) => {
@@ -240,8 +282,20 @@ export function connectEvents() {
       scheduleLiveRefresh();
     }
 
+    if (payload.type === 'voice.speak' || payload.type === 'voice.stop') {
+      for (const listener of speechListeners) listener(payload);
+      return;
+    }
+
     if (payload.type === 'voice.state' && payload.voice) {
       Object.assign(store.voice, payload.voice);
+      return;
+    }
+
+    if (payload.type === 'voice.dismissed') {
+      store.voice.partial = '';
+      store.voice.lastDismissedText = String(payload.text || '');
+      store.voice.lastDismissedAt = Date.now();
       return;
     }
 
@@ -273,7 +327,11 @@ export function connectEvents() {
       return;
     }
 
+    if (sid !== 'main' && ['message', 'message.updated', 'run.end'].includes(payload.type)) {
+      store.chat.taskRevision[sid] = (store.chat.taskRevision[sid] || 0) + 1;
+    }
     if (sid !== current) return;
+    if (['run.start', 'message', 'run.end'].includes(payload.type)) revision++;
 
     if (payload.type === 'run.start') {
       store.chat.pending = true;
@@ -371,6 +429,7 @@ export function connectEvents() {
       return;
     }
 
+    if (payload.message?.internal) return;
     if (payload.type === 'message' && payload.message) {
       upsertMessage(payload.message);
       if (payload.message.role === 'assistant') {
@@ -403,7 +462,8 @@ export function connectEvents() {
         }, 1200);
       }
       setTimeout(() => {
-        void refreshChat(current);
+        void refreshChat(current).catch((err) => toast(err.message, true));
+        void api('/api/goal').then((data) => { store.chat.goal = data.goal; }).catch(() => {});
       }, 500);
     }
   });
@@ -419,11 +479,13 @@ export async function refreshAll() {
     refreshApprovals(),
     refreshDevices(),
     refreshLive(),
-    refreshQuickModels(),
+    refreshChat().catch((err) => toast(err.message, true)),
   ]);
   if (harnessRes) {
     store.harness = harnessRes.harness || harnessRes;
     store.identity = harnessRes.identity || null;
+    const name = store.harness?.profile?.name;
+    if (name && typeof document !== 'undefined') document.title = name;
   }
   if (configRes) {
     store.config = configRes;
@@ -432,13 +494,17 @@ export async function refreshAll() {
   }
   store.chat.goal = goalRes?.goal || null;
   store.chat.planMode = Boolean(planRes?.planMode);
-  await refreshChat(store.chat.sessionId).catch(() => {});
+  void refreshQuickModels();
 }
 
 export async function bootApp() {
   store.bootState = 'boot';
+  eventSource?.close();
+  eventSource = null;
+  store.connected = false;
   try {
     const status = await apiPublic('/api/bootstrap');
+    store.mode = status.mode || '';
     if (!status.initialized) {
       store.bootState = 'wizard';
       return;

@@ -83,11 +83,10 @@
         :title="collapsed ? (task.title || '任务') : ''"
         @click="onTaskClick(task)"
       >
-        <input
+        <UiCheckbox
           v-if="batchMode && !collapsed"
-          type="checkbox"
-          :checked="selectedIds.includes(task.id)"
-          @click.stop="toggleSelect(task.id)"
+          :model-value="selectedIds.includes(task.id)"
+          @update:model-value="() => toggleSelect(task.id)"
         />
         <span v-else class="status-dot" :class="task.status || 'idle'" />
         <template v-if="!collapsed">
@@ -143,6 +142,7 @@ import { useTheme } from '../../composables/useTheme.js';
 import { api } from '../../services/api.js';
 import { toast } from '../../composables/useToast.js';
 import { fmtTime } from '../../utils/format.js';
+import UiCheckbox from '../../components/ui/UiCheckbox.vue';
 
 defineProps({
   collapsed: { type: Boolean, default: false },
@@ -159,7 +159,7 @@ const assistantName = computed(() => store.harness?.profile?.name || '坚果助�
 const currentId = computed(() => store.chat.sessionId || 'main');
 const mainSession = computed(() => store.chat.sessions.main);
 const filteredTasks = computed(() => {
-  const list = (store.chat.sessions.tasks || []).filter((t) => !t.parentId);
+  const list = (store.chat.sessions.tasks || []).filter((t) => !t.parentId || t.parentId === 'main');
   const q = query.value.trim().toLowerCase();
   if (!q) return list;
   return list.filter((t) => String(t.title || '').toLowerCase().includes(q));

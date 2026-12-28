@@ -1,4 +1,5 @@
 <template>
+  <GoalDialog v-if="store.chat.showGoal" />
   <div
     class="composer card"
     :class="{ dragging }"
@@ -60,16 +61,6 @@
         <button
           class="btn ghost sm"
           type="button"
-          :class="{ 'is-active': planMode }"
-          title="计划模式：先出方案，批准后再执行"
-          @click="$emit('toggle-plan')"
-        >
-          <ListChecks :size="14" /> 计划模式{{ planMode ? '：开' : '' }}
-        </button>
-
-        <button
-          class="btn ghost sm"
-          type="button"
           :class="{ 'is-warn': approvalMode === 'auto' }"
           title="切换工具权限"
           @click="$emit('toggle-approval-mode')"
@@ -79,17 +70,17 @@
       </div>
 
       <div class="toolbar-right">
-        <select
+        <UiSelect
           v-if="modelOptions.length"
-          class="model-select"
-          :value="currentModelKey"
-          title="切换模型"
-          @change="onModelChange"
-        >
-          <option v-for="opt in modelOptions" :key="opt.value" :value="opt.value">
-            {{ opt.label }}
-          </option>
-        </select>
+          size="sm"
+          style="width:220px;"
+          searchable
+          :menu-min-width="320"
+          align="right"
+          :model-value="currentModelKey"
+          :options="modelOptions"
+          @update:model-value="onModelValueChange"
+        />
 
         <button v-if="pending" class="btn danger sm" type="button" @click="$emit('stop')">
           <Square :size="12" /> 停止
@@ -99,7 +90,7 @@
           class="btn primary sm send-btn"
           type="button"
           :disabled="!canSubmit"
-          title="发送（Enter）"
+          :title="pending ? '打断并发送' : '发送（Enter）'"
           @click="submit"
         >
           <ArrowUp :size="15" />
@@ -110,14 +101,16 @@
 </template>
 
 <script setup>
+import { store } from '../../composables/useAppStore.js';
+import GoalDialog from './GoalDialog.vue';
 import { ref, computed, nextTick } from 'vue';
 import {
-  Paperclip, ListChecks, ShieldCheck, Square, ArrowUp, X, CornerDownRight,
+  Paperclip, ShieldCheck, Square, ArrowUp, X, CornerDownRight,
 } from 'lucide-vue-next';
+import UiSelect from '../ui/UiSelect.vue';
 
 const props = defineProps({
   pending: { type: Boolean, default: false },
-  planMode: { type: Boolean, default: false },
   approvalMode: { type: String, default: 'ask' },
   quickModels: { type: Object, default: null },
   replyTo: { type: Object, default: null },
@@ -127,7 +120,7 @@ const props = defineProps({
 
 const emit = defineEmits([
   'send', 'stop', 'add-files', 'remove-file', 'clear-reply',
-  'toggle-plan', 'toggle-approval-mode', 'change-model', 'command',
+  'toggle-approval-mode', 'change-model', 'command',
 ]);
 
 const draft = ref('');
@@ -137,8 +130,9 @@ const textareaRef = ref(null);
 const fileInputRef = ref(null);
 
 const COMMANDS = [
+  { name: 'model', hint: '选择当前模型' },
+  { name: 'export', hint: '导出当前对话记录' },
   { name: 'goal', hint: '设置或查看长期目标' },
-  { name: 'plan', hint: '进入或退出计划模式' },
   { name: 'compact', hint: '压缩以上对话内容' },
   { name: 'permission', hint: '切换工具权限（确认/完全权限）' },
   { name: 'clear', hint: '清空当前对话（记忆保留）' },
@@ -162,7 +156,8 @@ const modelOptions = computed(() => {
   const opts = props.quickModels?.options || [];
   return opts.map((o) => ({
     value: `${o.provider}::${o.model}`,
-    label: `${o.providerName} · ${o.name}`,
+    label: o.name || o.model,
+    meta: o.providerName || o.provider,
   }));
 });
 
@@ -171,7 +166,7 @@ const currentModelKey = computed(() => {
   return d ? `${d.provider}::${d.model}` : '';
 });
 
-const canSubmit = computed(() => Boolean(draft.value.trim() || props.pendingFiles.length));
+const canSubmit = computed(() => !store.chat.sending && Boolean(draft.value.trim() || props.pendingFiles.length));
 
 function autoResize() {
   const el = textareaRef.value;
@@ -200,13 +195,16 @@ function submit() {
     nextTick(autoResize);
     return;
   }
-  emit('send', text);
-  draft.value = '';
-  nextTick(autoResize);
+  const snapshot = draft.value;
+  emit('send', text, () => {
+    if (draft.value === snapshot) draft.value = '';
+    nextTick(autoResize);
+  });
 }
 
 function onKeydown(e) {
-  if (slashVisible.value) {
+  if (e.isComposing || e.keyCode === 229) return;
+  if (slashVisible.value && !e.shiftKey) {
     if (e.key === 'ArrowDown') {
       e.preventDefault();
       slashIndex.value = (slashIndex.value + 1) % filteredCommands.value.length;
@@ -246,8 +244,8 @@ function onPaste(e) {
   if (files.length) emit('add-files', files);
 }
 
-function onModelChange(e) {
-  const [provider, model] = String(e.target.value || '').split('::');
+function onModelValueChange(val) {
+  const [provider, model] = String(val || '').split('::');
   if (provider && model) emit('change-model', { provider, model });
 }
 

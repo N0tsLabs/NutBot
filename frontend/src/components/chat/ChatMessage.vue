@@ -17,7 +17,7 @@
     <div class="msg-body">
       <div v-if="message.replyTo" class="msg-reply-quote">
         <CornerDownRight :size="12" />
-        <span class="muted small">{{ message.replyTo.preview || message.replyTo.text || '引用消息' }}</span>
+        <span class="muted small">{{ message.replyTo.quote || message.replyTo.preview || message.replyTo.text || '引用消息' }}</span>
       </div>
 
       <!-- 思考过程（Codex 风格可折叠块） -->
@@ -73,6 +73,7 @@
       </div>
 
       <!-- 附件图片 -->
+      <div v-for="(file, i) in message.files || []" :key="'file-' + i" class="badge">{{ file.name }}</div>
       <div v-if="images.length" class="msg-images">
         <button
           v-for="(img, idx) in images"
@@ -81,7 +82,7 @@
           class="msg-image-btn"
           @click="$emit('preview-image', img)"
         >
-          <img :src="img" alt="附件图片" loading="lazy" />
+          <img :src="img" alt="附件图片" />
         </button>
       </div>
 
@@ -104,15 +105,15 @@
         @decide="(txt) => $emit('quick-send', txt)"
       />
 
-      <!-- 页脚（紧凑分片只保留最后一条的时间戳，避免重复噪音） -->
-      <div v-if="!isCompact" class="msg-foot">
-        <span class="faint small">{{ timeText }}</span>
+      <!-- 页脚（紧凑分片不渲染底部操作栏，避免连续句子间出现大块空白） -->
+      <div v-if="!isCompact || tokenText" class="msg-foot">
+        <span v-if="!isCompact" class="faint small">{{ timeText }}</span>
         <span v-if="tokenText" class="faint small mono">{{ tokenText }}</span>
         <div class="msg-actions">
           <button v-if="!isUser" class="btn ghost sm" type="button" @click="$emit('reply', message)">
             <Reply :size="12" /> 回复
           </button>
-          <button class="btn ghost sm" type="button" @click="copyText(cleanText)">
+          <button v-if="cleanText" class="btn ghost sm" type="button" @click="copyText(cleanText)">
             <Copy :size="12" /> 复制
           </button>
         </div>
@@ -122,7 +123,8 @@
 </template>
 
 <script setup>
-import { computed } from 'vue';
+import { api } from '../../services/api.js';
+import { computed, ref, watch } from 'vue';
 import { User, Bot, Copy, Reply, CornerDownRight } from 'lucide-vue-next';
 import ThinkingBlock from './ThinkingBlock.vue';
 import ToolCallCard from './ToolCallCard.vue';
@@ -210,22 +212,34 @@ const blocks = computed(() => {
 });
 
 const toolList = computed(() => {
+  if (props.message.role === 'tool') return [props.message];
   const tools = props.message.tools || props.message.toolCalls || [];
   return Array.isArray(tools) ? tools : [];
 });
 
-const images = computed(() => {
-  const list = props.message.images || props.message.attachments || [];
-  if (!Array.isArray(list)) return [];
-  return list
-    .map((item) => {
-      if (typeof item === 'string') return item;
-      if (item?.url) return item.url;
-      if (item?.sha) return `/api/blobs/${item.sha}`;
-      return '';
-    })
-    .filter(Boolean);
-});
+const images = ref([]);
+watch(() => props.message.images || props.message.attachments, async (list, _, invalidate) => {
+  const urls = [];
+  let active = true;
+  invalidate(() => {
+    active = false;
+    urls.forEach((url) => URL.revokeObjectURL(url));
+  });
+  images.value = [];
+  if (!Array.isArray(list)) return;
+  const results = await Promise.all(list.map(async (item) => {
+    const source = typeof item === 'string' ? item : item?.sha || item?.url || '';
+    if (/^(data:image\/|blob:)/.test(source)) return source;
+    const sha = source.replace(/^\/api\/blobs\//, '');
+    if (!/^[a-f0-9]{64}$/i.test(sha)) return '';
+    const blob = await api('/api/blobs/' + sha, { binary: true }).catch(() => null);
+    if (!blob || !active) return '';
+    const url = URL.createObjectURL(blob);
+    urls.push(url);
+    return url;
+  }));
+  if (active) images.value = results.filter(Boolean);
+}, { immediate: true });
 
 const taskCard = computed(() => props.message.taskCard || props.message.task || null);
 const timeText = computed(() => fmtTime(props.message.at || props.message.createdAt));
@@ -254,10 +268,13 @@ async function copyText(str) {
   padding: 10px 0;
 }
 .msg-row.grouped-prev {
-  padding-top: 2px;
+  padding-top: 1px;
 }
 .msg-row.grouped-next {
-  padding-bottom: 2px;
+  padding-bottom: 1px;
+}
+.msg-row.grouped-next .msg-paragraph:last-child {
+  margin-bottom: 0;
 }
 .msg-row.is-user {
   flex-direction: row-reverse;
@@ -414,7 +431,15 @@ async function copyText(str) {
   opacity: 0;
   transition: opacity 0.15s ease;
 }
-.msg-row:hover .msg-actions {
+.task-link > button { flex-shrink: 0; }
+.task-link-info { flex-wrap: wrap; }
+.task-link-info .small { flex-basis: 100%; overflow-wrap: anywhere; }
+.msg-foot { flex-wrap: wrap; }
+@media (max-width: 760px), (hover: none) {
+  .msg-row .msg-actions { opacity: 1; }
+  .task-link { flex-wrap: wrap; }
+}
+.msg-row:focus-within .msg-actions, .msg-row:hover .msg-actions {
   opacity: 1;
 }
 </style>
