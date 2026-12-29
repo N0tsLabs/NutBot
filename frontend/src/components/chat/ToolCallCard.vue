@@ -44,7 +44,7 @@ const props = defineProps({
 
 const expanded = ref(props.defaultOpen);
 
-const label = computed(() => toolLabel(props.name));
+const label = computed(() => toolLabel(props.name, typeof props.args === 'object' ? props.args : null));
 const digest = computed(() => toolDigest(props.name, typeof props.args === 'object' ? props.args : {}));
 const isOk = computed(() => props.status === 'done' || props.status === 'approved' || (props.status !== 'failed' && props.status !== 'denied' && props.ok !== false));
 

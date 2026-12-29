@@ -508,19 +508,34 @@ function ensureBuiltinView() {
   return builtinView;
 }
 
+async function execJsTimeout(wc, code, timeoutMs = 10_000) {
+  if (!wc || wc.isDestroyed()) throw new Error('内置浏览器已关闭');
+  let timer = null;
+  try {
+    return await Promise.race([
+      wc.executeJavaScript(code, true),
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error('页面脚本执行超时')), timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 async function syncBuiltinStage(wc, opts = {}) {
   if (!wc || wc.isDestroyed()) return false;
   const url = String(wc.getURL() || '');
   if (!url || url === 'about:blank') return false;
   try {
-    await wc.executeJavaScript(BUILTIN_STAGE_BOOTSTRAP, true);
-    await wc.executeJavaScript(`(() => {
+    await execJsTimeout(wc, BUILTIN_STAGE_BOOTSTRAP, 4000);
+    await execJsTimeout(wc, `(() => {
       const s = window.__n0tsAiStage;
       if (!s) return;
       s.setMode(${JSON.stringify(builtinControlMode)});
       s.setPosition(${Number(builtinCursorPos.x) || 180}, ${Number(builtinCursorPos.y) || 140});
       ${opts.label ? `s.setLabel(${JSON.stringify(String(opts.label))}); s.bumpActive(3500);` : ''}
-    })()`, true);
+    })()`, 3000);
     return true;
   } catch {
     return false;
@@ -788,35 +803,69 @@ async function builtinAction(action, args = {}) {
     };
   }
   if (act === 'snapshot') {
+    const curUrl = String(wc.getURL() || '');
+    if (!curUrl || curUrl === 'about:blank') {
+      builtinSend('ai-action', { action: 'idle', label: '' });
+      return {
+        ok: false,
+        title: '',
+        url: '',
+        text: '',
+        elements: [],
+        error: '内置浏览器当前为空白页，请先用 mode="builtin" 调用 navigate 打开目标网址。',
+      };
+    }
     builtinSend('ai-action', { action: 'snapshot', label: 'AI 正在阅读页面内容…' });
-    await syncBuiltinStage(wc);
-    await wc.executeJavaScript(
-      'window.__n0tsAiStage && window.__n0tsAiStage.scanPage("AI 正在阅读页面…")',
-      true,
-    ).catch(() => {});
-    const snap = await wc.executeJavaScript(BUILTIN_SNAPSHOT_SCRIPT, true);
-    builtinSend('ai-action', { action: 'idle', label: '' });
-    return snap;
+    try {
+      await syncBuiltinStage(wc);
+      await execJsTimeout(
+        wc,
+        'window.__n0tsAiStage && window.__n0tsAiStage.scanPage("AI 正在阅读页面…")',
+        2500,
+      ).catch(() => {});
+      return await execJsTimeout(wc, BUILTIN_SNAPSHOT_SCRIPT, 10_000);
+    } finally {
+      builtinSend('ai-action', { action: 'idle', label: '' });
+    }
   }
   if (act === 'screenshot') {
-    builtinSend('ai-action', { action: 'screenshot', label: 'AI 正在截取页面…' });
-    await syncBuiltinStage(wc, { label: 'AI 正在截取页面…' });
-    // WebContentsView 在窗口被遮挡/未合成时 capturePage 会报 display surface 不可用；
-    // CDP 的 Page.captureScreenshot 更稳定。
-    let data = '';
-    try {
-      if (!wc.debugger.isAttached()) wc.debugger.attach('1.3');
-      const shot = await wc.debugger.sendCommand('Page.captureScreenshot', { format: 'png' });
-      data = String(shot?.data || '');
-    } catch {
-      const image = await wc.capturePage();
-      data = image.toPNG().toString('base64');
+    const curUrl = String(wc.getURL() || '');
+    if (!curUrl || curUrl === 'about:blank') {
+      builtinSend('ai-action', { action: 'idle', label: '' });
+      return {
+        ...builtinStatus(),
+        ok: false,
+        dataUrl: '',
+        error: '内置浏览器当前为空白页，请先用 mode="builtin" 调用 navigate 打开目标网址。',
+      };
     }
-    builtinSend('ai-action', { action: 'idle', label: '' });
-    return {
-      ...builtinStatus(),
-      dataUrl: data ? `data:image/png;base64,${data}` : '',
-    };
+    builtinSend('ai-action', { action: 'screenshot', label: 'AI 正在截取页面…' });
+    try {
+      await syncBuiltinStage(wc, { label: 'AI 正在截取页面…' });
+      // WebContentsView 在窗口被遮挡/未合成时 capturePage 会报 display surface 不可用；
+      // CDP 的 Page.captureScreenshot 更稳定，同时加 10 秒超时兜底防止卡死。
+      let data = '';
+      try {
+        if (!wc.debugger.isAttached()) wc.debugger.attach('1.3');
+        const shot = await Promise.race([
+          wc.debugger.sendCommand('Page.captureScreenshot', { format: 'png' }),
+          new Promise((_, reject) => setTimeout(() => reject(new Error('截屏超时')), 10_000)),
+        ]);
+        data = String(shot?.data || '');
+      } catch {
+        const image = await Promise.race([
+          wc.capturePage(),
+          new Promise((_, reject) => setTimeout(() => reject(new Error('截屏超时')), 8_000)),
+        ]);
+        data = image.toPNG().toString('base64');
+      }
+      return {
+        ...builtinStatus(),
+        dataUrl: data ? `data:image/png;base64,${data}` : '',
+      };
+    } finally {
+      builtinSend('ai-action', { action: 'idle', label: '' });
+    }
   }
   if (act === 'back') {
     const history = wc.navigationHistory;
@@ -840,6 +889,10 @@ async function builtinAction(action, args = {}) {
     return builtinStatus();
   }
   if (act === 'click' || act === 'fill') {
+    const curUrl = String(wc.getURL() || '');
+    if (!curUrl || curUrl === 'about:blank') {
+      return { ok: false, error: '内置浏览器当前为空白页，请先调用 navigate 打开目标网址。', ...builtinStatus() };
+    }
     const ref = String(args?.ref || '').replace(/["\\]/g, '');
     const selector = ref ? `[data-n0ts-ref="${ref}"]` : String(args?.selector || '');
     if (!selector) throw new Error('click/fill 需要 ref 或 selector');
@@ -849,7 +902,9 @@ async function builtinAction(action, args = {}) {
       action: act,
       label: act === 'click' ? 'AI 正在点击元素…' : `AI 正在输入「${value.slice(0, 18)}」…`,
     });
-    const result = await wc.executeJavaScript(`(async () => {
+    let result;
+    try {
+      result = await execJsTimeout(wc, `(async () => {
       const el = document.querySelector(${JSON.stringify(selector)});
       if (!el) return { ok: false, error: '找不到元素' };
       el.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'center' });
@@ -888,9 +943,11 @@ async function builtinAction(action, args = {}) {
       setVal(targetVal);
       el.dispatchEvent(new Event('change', { bubbles: true }));
       return { ok: true, tag: el.tagName.toLowerCase(), value: String(el.value ?? el.textContent ?? '').slice(0, 120), cursor: { x: cx, y: cy } };`}
-    })()`, true);
+    })()`, 12_000);
+    } finally {
+      builtinSend('ai-action', { action: 'idle', label: '' });
+    }
     if (result?.cursor) builtinCursorPos = result.cursor;
-    builtinSend('ai-action', { action: 'idle', label: '' });
     return { ...result, ...builtinStatus() };
   }
   throw new Error(`不支持的浏览器动作：${action}`);

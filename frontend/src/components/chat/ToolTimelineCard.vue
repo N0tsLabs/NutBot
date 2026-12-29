@@ -42,7 +42,7 @@
             @click="toggleRow(stepKey(step, idx))"
           >
             <component :is="iconFor(step.name)" :size="13" class="tl-ic" />
-            <span class="tl-label">{{ toolLabel(step.name) }}</span>
+            <span class="tl-label">{{ toolLabel(step.name, step.args) }}</span>
             <span v-if="summaryFor(step)" class="tl-summary">{{ summaryFor(step) }}</span>
             <span class="tl-right">
               <span v-if="step.ms != null" class="tl-ms mono tabular">{{ fmtElapsed(step.ms) }}</span>
@@ -125,7 +125,7 @@ function stepStatusClass(step) {
 function iconFor(name) {
   const n = String(name || '');
   if (['run', 'shell', 'run_command'].includes(n)) return Terminal;
-  if (['web_fetch', 'web_search', 'browser', 'builtin_browser', 'browser_open'].includes(n)) return Globe;
+  if (['web_fetch', 'web_search', 'browser', 'builtin_browser', 'browser_open'].includes(n) || n.startsWith('mcp_browse_')) return Globe;
   if (['list_dir', 'glob', 'manage_project'].includes(n)) return FolderOpen;
   if (['read_file', 'write_file', 'edit_file', 'copy_file'].includes(n)) return FileText;
   if (['grep', 'search_files', 'memory_search'].includes(n)) return Search;

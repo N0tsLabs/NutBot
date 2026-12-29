@@ -107,6 +107,24 @@ export function toolHumanSummary(name, args = {}) {
     }
     return target;
   }
+  if (name === 'browser') {
+    if (args.url) return String(args.url).slice(0, 48);
+    if (args.action === 'snapshot') return '读取页面内容';
+    if (args.action === 'screenshot') return '截取页面画面';
+    if (args.action === 'click') return args.ref || args.selector ? `点击 ${args.ref || args.selector}` : '点击页面元素';
+    if (args.action === 'fill') return args.value ? `输入「${String(args.value).slice(0, 24)}」` : '填写输入框';
+    if (args.action) return String(args.action);
+  }
+  if (name && name.startsWith('mcp_browse_')) {
+    const sub = name.slice('mcp_browse_'.length);
+    if (args.url) return String(args.url).slice(0, 48);
+    if (sub === 'execute') return '执行页面脚本';
+    if (sub === 'status') return '检查本机浏览器连接';
+    if (sub === 'snapshot') return '读取页面内容';
+    if (sub === 'screenshot') return '截取页面画面';
+    if (sub === 'navigate') return '打开网页';
+    return sub;
+  }
   if (args.title) return String(args.title).slice(0, 44);
   if (args.query) return String(args.query).slice(0, 44);
   if (args.pattern) return String(args.pattern).slice(0, 44);
@@ -117,8 +135,14 @@ export function toolHumanSummary(name, args = {}) {
   return '';
 }
 
-export function toolLabel(name) {
+export function toolLabel(name, args = null) {
   if (!name) return '工具调用';
+  if (name === 'browser') {
+    return args?.mode === 'real' ? '操作本机浏览器' : '操作内置浏览器';
+  }
+  if (String(name).startsWith('mcp_browse_')) {
+    return '操作本机浏览器';
+  }
   return TOOL_LABELS[name] || name;
 }
 

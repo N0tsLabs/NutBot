@@ -404,7 +404,7 @@ export function connectEvents() {
 
     if (payload.type === 'tool.start') {
       store.chat.pending = true;
-      store.chat.activity = `${toolLabel(payload.name)} ${toolDigest(payload.name, payload.args)}`.trim();
+      store.chat.activity = `${toolLabel(payload.name, payload.args)} ${toolDigest(payload.name, payload.args)}`.trim();
       if (!store.chat.liveRun) {
         store.chat.liveRun = { runId: payload.runId || '', startedAt: Date.now(), steps: [], thinking: '', done: false };
       }
