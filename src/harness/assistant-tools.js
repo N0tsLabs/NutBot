@@ -714,17 +714,16 @@ export function createAssistantTools({ core, sessionId = 'main', workspace = '' 
 
     browser: {
       description:
-        '操作浏览器，按是否需要登录态智能选择 mode：'
-        + '1) 公开网页搜索、查资料、简单网页测试、前端调试（不需要登录态）→ 用 mode=builtin（默认 auto），桌面右侧边栏内置浏览器会自动滑出并实时可视化展示操作；'
-        + '2) 明确需要复用用户已登录态的网站（如抖音、B站、小红书、知乎、微博、邮箱、管理后台等）→ 用 mode=real（通过 OpenCode Browse 操作用户本机日常浏览器）。'
-        + '注意 builtin 与 real 是两个独立浏览器：在哪个 mode 下 navigate，就继续在同 mode 下 snapshot/click/fill；切换 mode 必须重新 navigate。'
-        + '动作为 navigate/snapshot/click/fill/inspect/screenshot/status/close/back/forward/reload。'
-        + 'inspect 传 selector，返回元素的 HTML、关键 CSS、尺寸和裁剪截图，适合前端/设计任务。',
+        '操作浏览器，按是否依赖用户个人登录会话选择 mode：'
+        + 'mode=builtin（默认 auto）是独立隔离的侧边栏内置浏览器（无登录态、右侧实时可视化展示，适合公开网页检索、资料查看与前端调试）；'
+        + 'mode=real 通过本机浏览器扩展复用用户日常浏览器的个人登录态（适合需要登录态或私有账号会话的页面）。'
+        + 'builtin 与 real 为两个独立浏览器，切换 mode 须重新 navigate。'
+        + '动作为 navigate/snapshot/click/fill/inspect/screenshot/status/close/back/forward/reload；inspect 传 selector 返回元素 HTML/CSS 与裁剪截图。',
       approval: (args = {}) => !['snapshot', 'screenshot', 'inspect', 'status'].includes(String(args.action || '').toLowerCase()),
       parameters: {
         type: 'object',
         properties: {
-          mode: { type: 'string', enum: ['auto', 'real', 'builtin'], description: '默认 auto（公开网页/搜索/调试用内置浏览器；抖音/B站/小红书等需登录站点用 real 本机浏览器）' },
+          mode: { type: 'string', enum: ['auto', 'real', 'builtin'], description: '默认 auto（不依赖登录态用 builtin 内置浏览器；依赖个人登录态用 real 本机浏览器）' },
           device: deviceParam,
           action: { type: 'string', enum: ['navigate', 'snapshot', 'click', 'fill', 'inspect', 'screenshot', 'status', 'close', 'back', 'forward', 'reload'] },
           url: { type: 'string', description: 'navigate 的网址' },

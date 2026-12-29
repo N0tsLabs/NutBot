@@ -18,7 +18,16 @@ import { badRequest, N0tsError, notFound, unauthorized } from '../core/errors.js
 import { safeEqual } from '../core/ids.js';
 import { parseCron, nextRun } from '../core/cron.js';
 import { extractToken, initSse, sendJson, writeSse } from './http.js';
+import {
+  listWorkersApi, gatewayStatusApi, updateWorkerApi,
+  installWorkerApi, loginWorkerApi, testWorkerApi, repairWorkerApi,
+} from './routes/workers.js';
+import {
+  listProjectsApi, getProjectApi, saveProjectApi, updateProjectApi,
+  pinProjectApi, projectAgentsApi, deleteProjectApi,
+} from './routes/projects.js';
 import { assertInitialized } from './core.js';
+import { WARMTH_PRESETS } from './prompts/persona.js';
 import { logFilePath } from '../core/logger.js';
 import { exportHarness, importHarness } from '../core/backup.js';
 import { detectRecognizers } from './voice/presets.js';
@@ -662,6 +671,7 @@ function getHarness({ core }) {
     },
     identity: core.state.identity(),
     proactive: core.state.proactive(),
+    warmthPresets: WARMTH_PRESETS,
     device: { ...core.settings.device, endpoint: core.endpoint() },
   };
 }
@@ -3462,160 +3472,6 @@ async function browseStatus({ core }) {
         : '打开 https://opencode.ai/product/browse 添加浏览器扩展，或在扩展里确认已启用，然后点「重新检测」。')
       : (!data ? '运行 browse status --json 检查 relay 和扩展状态。' : ''),
   };
-}
-
-/** 执行引擎：本机检测、开关、测试。 */
-function listWorkersApi({ core, url }) {
-  assertInitialized(core);
-  if (!core.workers) return { ok: true, workers: [], options: [], default: '', device: null };
-  const force = url.searchParams.get('refresh') === '1';
-  const workers = core.workers.list({ force });
-  return {
-    ok: true,
-    workers,
-    options: core.workers.options(),
-    default: core.workers.config().default || '',
-    device: {
-      id: core.deviceId,
-      name: core.settings?.device?.name || '本机',
-      platform: core.settings?.device?.platform || process.platform,
-    },
-  };
-}
-
-function gatewayStatusApi({ core }) {
-  assertInitialized(core);
-  const status = core.gateway?.status?.() || { running: false };
-  return {
-    ok: true,
-    ...status,
-    models: core.gateway ? core.gateway.modelList().slice(0, 30) : [],
-  };
-}
-
-function updateWorkerApi({ core, body }) {
-  assertInitialized(core);
-  if (!core.workers) throw notFound('执行引擎服务还没准备好');
-  const id = String(body?.id || body?.worker || '').trim();
-  const def = workerDefinition(id);
-  if (!def) throw badRequest(`没有这个执行引擎：${id || '(空)'}`);
-  if (body?.refresh === true) core.workers.detect(def.id, true);
-  if (body?.enabled !== undefined) core.workers.setEnabled(def.id, body.enabled !== false);
-  if (body?.default !== undefined) {
-    core.workers.setDefault(body.default === true ? def.id : 'builtin');
-  }
-  if (body?.test === true) return { ok: true, worker: core.workers.diagnose(def.id) };
-  return {
-    ok: true,
-    worker: core.workers.status(def.id, body?.refresh === true),
-    workers: core.workers.list({ force: body?.refresh === true }),
-    default: core.workers.config().default || '',
-  };
-}
-
-async function installWorkerApi({ core, body }) {
-  assertInitialized(core);
-  if (!core.workers) throw notFound('执行引擎服务还没准备好');
-  const id = String(body?.id || body?.worker || '').trim();
-  const def = workerDefinition(id);
-  if (!def) throw badRequest(`没有这个执行引擎：${id || '(空)'}`);
-  const result = await core.workers.install(def.id);
-  return {
-    ...result,
-    workers: core.workers.list({ force: false }),
-    default: core.workers.config().default || '',
-  };
-}
-
-function loginWorkerApi({ core, body }) {
-  assertInitialized(core);
-  if (!core.workers) throw notFound('执行引擎服务还没准备好');
-  const id = String(body?.id || body?.worker || '').trim();
-  const def = workerDefinition(id);
-  if (!def) throw badRequest(`没有这个执行引擎：${id || '(空)'}`);
-  return core.workers.launchLogin(def.id);
-}
-
-async function testWorkerApi({ core, body }) {
-  assertInitialized(core);
-  if (!core.workers) throw notFound('执行引擎服务还没准备好');
-  const id = String(body?.id || body?.worker || '').trim();
-  const def = workerDefinition(id);
-  if (!def) throw badRequest(`没有这个执行引擎：${id || '(空)'}`);
-  return core.workers.testWorker(def.id);
-}
-
-async function repairWorkerApi({ core, body }) {
-  assertInitialized(core);
-  if (!core.workers) throw notFound('执行引擎服务还没准备好');
-  const id = String(body?.id || body?.worker || '').trim();
-  const def = workerDefinition(id);
-  if (!def) throw badRequest(`没有这个执行引擎：${id || '(空)'}`);
-  return core.workers.repairWorker(def.id);
-}
-
-function listProjectsApi({ core, url }) {
-  assertInitialized(core);
-  if (!core.projects) return { ok: true, projects: [] };
-  const includeArchived = url.searchParams.get('archived') === '1';
-  const status = url.searchParams.get('status') || '';
-  const query = url.searchParams.get('q') || '';
-  const projects = core.projects.list({ includeArchived, status, query }).map((p) => core.projects.enrich(p));
-  return { ok: true, projects };
-}
-
-function getProjectApi({ core, params }) {
-  assertInitialized(core);
-  if (!core.projects) throw notFound('项目服务还没准备好');
-  const project = core.projects.get(params.id);
-  if (!project) throw notFound(`没有找到项目：${params.id}`);
-  return { ok: true, project: core.projects.enrich(project) };
-}
-
-function saveProjectApi({ core, body }) {
-  assertInitialized(core);
-  if (!core.projects) throw notFound('项目服务还没准备好');
-  const id = String(body?.id || '').trim();
-  const project = id && core.projects.get(id)
-    ? core.projects.update(id, body)
-    : core.projects.create(body || {});
-  return { ok: true, project: core.projects.enrich(project) };
-}
-
-function updateProjectApi({ core, params, body }) {
-  assertInitialized(core);
-  if (!core.projects) throw notFound('项目服务还没准备好');
-  const project = core.projects.update(params.id, body || {});
-  return { ok: true, project: core.projects.enrich(project) };
-}
-
-function pinProjectApi({ core, params, body }) {
-  assertInitialized(core);
-  if (!core.projects) throw notFound('项目服务还没准备好');
-  const current = core.projects.get(params.id);
-  if (!current) throw notFound(`没有找到项目：${params.id}`);
-  const pinned = body?.pinned !== undefined ? Boolean(body.pinned) : !current.pinned;
-  const project = core.projects.setPinned(params.id, pinned);
-  return { ok: true, project: core.projects.enrich(project) };
-}
-
-function projectAgentsApi({ core, params, body }) {
-  assertInitialized(core);
-  if (!core.projects) throw notFound('项目服务还没准备好');
-  const action = String(body?.action || 'assign').trim().toLowerCase();
-  let project;
-  if (action === 'remove') {
-    project = core.projects.removeAgent(params.id, body?.agentId || body?.worker || '');
-  } else {
-    project = core.projects.assignAgent(params.id, body || {});
-  }
-  return { ok: true, project: core.projects.enrich(project) };
-}
-
-function deleteProjectApi({ core, params }) {
-  assertInitialized(core);
-  if (!core.projects) throw notFound('项目服务还没准备好');
-  return core.projects.delete(params.id);
 }
 
 /** 正在干活的任务与参与者；侧边栏/任务现场用。 */

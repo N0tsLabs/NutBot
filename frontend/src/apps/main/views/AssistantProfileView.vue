@@ -297,7 +297,9 @@ const voiceprintEnabled = ref(false);
 const sample = ref('');
 const sampleHint = ref('');
 
-const activeWarmthPreset = computed(() => WARMTH_PRESETS[form.warmth] || WARMTH_PRESETS.neutral);
+const warmthPresets = reactive({ ...WARMTH_PRESETS });
+
+const activeWarmthPreset = computed(() => warmthPresets[form.warmth] || warmthPresets.neutral);
 
 const voiceDeviceOptions = computed(() => [
   { value: '', label: '系统默认麦克风' },
@@ -309,7 +311,7 @@ const voiceDeviceOptions = computed(() => [
 
 function onWarmthChange(nextWarmth) {
   form.warmth = nextWarmth;
-  const preset = WARMTH_PRESETS[nextWarmth];
+  const preset = warmthPresets[nextWarmth];
   if (preset?.tone) form.tone = preset.tone;
 }
 
@@ -322,6 +324,9 @@ async function loadData() {
     api('/api/voice/voiceprint').catch(() => null),
   ]);
   if (h) {
+    if (h.warmthPresets && typeof h.warmthPresets === 'object') {
+      Object.assign(warmthPresets, h.warmthPresets);
+    }
     const harness = h.harness || h;
     form.assistantName = harness?.profile?.name || '坚果助手';
     form.userName = h.identity?.userName || '';

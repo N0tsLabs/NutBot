@@ -213,45 +213,12 @@
       @dblclick="resetWidth"
     />
 
-    <!-- 新建 / 编辑项目弹窗（收拢到对话工作台，无需跳转单独项目页） -->
-    <Teleport to="body">
-      <div v-if="projectModalOpen" class="ws-modal-backdrop" @click.self="projectModalOpen = false">
-        <div class="ws-modal card">
-          <div class="ws-modal-head">
-            <h3>{{ projectForm.id ? '编辑项目' : '新建项目' }}</h3>
-            <button class="btn ghost sm" type="button" @click="projectModalOpen = false">关闭</button>
-          </div>
-          <div class="ws-modal-body">
-            <label class="ws-field">
-              <span class="small muted">项目名称</span>
-              <input v-model="projectForm.name" class="input" placeholder="例如：N0tsBot 桌面端重构" />
-            </label>
-            <label class="ws-field">
-              <span class="small muted">目标描述（可选）</span>
-              <textarea v-model="projectForm.description" class="input" rows="2" placeholder="简述项目目标或背景" />
-            </label>
-            <label class="ws-field">
-              <span class="small muted">本地工作目录（绑定后右侧可看 Git 变更与代码）</span>
-              <div class="ws-dir-row">
-                <input v-model="projectForm.workdir" class="input mono" placeholder="点击右侧选择文件夹，或粘贴路径…" />
-                <button v-if="isDesktop" class="btn sm" type="button" @click="pickProjectWorkdir">
-                  <FolderOpen :size="13" /> 选择
-                </button>
-              </div>
-            </label>
-            <div class="ws-switch-row">
-              <UiSwitch v-model="projectForm.pinned" size="sm" label="置顶该项目" />
-            </div>
-          </div>
-          <div class="ws-modal-foot">
-            <button class="btn ghost sm" type="button" @click="projectModalOpen = false">取消</button>
-            <button class="btn primary sm" type="button" :disabled="savingProject" @click="saveProjectModal">
-              {{ savingProject ? '保存中…' : '保存项目' }}
-            </button>
-          </div>
-        </div>
-      </div>
-    </Teleport>
+    <!-- 新建 / 编辑项目弹窗（独立组件） -->
+    <ProjectFormModal
+      v-model="projectModalOpen"
+      :project="editingProject"
+      @saved="onProjectSaved"
+    />
   </aside>
 </template>
 
@@ -259,16 +226,15 @@
 import { ref, reactive, computed, onUnmounted } from 'vue';
 import {
   Search, X, Plus, Monitor, Server, FolderGit2, Pin, ChevronRight, RefreshCw,
-  Pencil, Archive, FolderOpen, ShieldAlert,
+  Pencil, Archive, ShieldAlert,
 } from 'lucide-vue-next';
 import BrandLogo from '../../components/BrandLogo.vue';
 import AgentIcon from '../../components/AgentIcon.vue';
-import UiSwitch from '../../components/ui/UiSwitch.vue';
+import ProjectFormModal from '../../components/ProjectFormModal.vue';
 import {
   store, setActiveProject, focusTask, refreshProjects, refreshWorkers, refreshLive, refreshDevices,
 } from '../../composables/useAppStore.js';
 import { api } from '../../services/api.js';
-import { desktop, isDesktop } from '../../services/desktop.js';
 import { toast } from '../../composables/useToast.js';
 import { confirmDialog } from '../../composables/useConfirm.js';
 
@@ -284,81 +250,21 @@ const refreshing = ref(false);
 const showArchived = ref(false);
 const collapsedDevices = reactive({});
 const projectModalOpen = ref(false);
-const savingProject = ref(false);
-const projectForm = reactive({
-  id: '',
-  name: '',
-  description: '',
-  workdir: '',
-  pinned: false,
-});
+const editingProject = ref(null);
 
 function openCreateProject() {
-  projectForm.id = '';
-  projectForm.name = '';
-  projectForm.description = '';
-  projectForm.workdir = '';
-  projectForm.pinned = false;
+  editingProject.value = null;
   projectModalOpen.value = true;
 }
 
 function openEditProject(proj) {
-  projectForm.id = proj.id;
-  projectForm.name = proj.name || '';
-  projectForm.description = proj.description || '';
-  projectForm.workdir = proj.workdir || '';
-  projectForm.pinned = Boolean(proj.pinned);
+  editingProject.value = proj;
   projectModalOpen.value = true;
 }
 
-async function pickProjectWorkdir() {
-  try {
-    const dir = await desktop?.selectFolder?.();
-    if (dir) projectForm.workdir = dir;
-  } catch (err) {
-    toast(err.message || '选择目录失败', true);
-  }
-}
-
-async function saveProjectModal() {
-  const name = projectForm.name.trim();
-  if (!name) {
-    toast('请填写项目名称', true);
-    return;
-  }
-  savingProject.value = true;
-  try {
-    if (projectForm.id) {
-      await api(`/api/projects/${encodeURIComponent(projectForm.id)}`, {
-        method: 'PATCH',
-        body: {
-          name,
-          description: projectForm.description.trim(),
-          workdir: projectForm.workdir.trim(),
-          pinned: projectForm.pinned,
-        },
-      });
-      toast('项目已更新');
-    } else {
-      const res = await api('/api/projects', {
-        method: 'POST',
-        body: {
-          name,
-          description: projectForm.description.trim(),
-          workdir: projectForm.workdir.trim(),
-          pinned: projectForm.pinned,
-        },
-      });
-      toast('项目已创建');
-      if (res?.project?.id) setActiveProject(res.project.id);
-    }
-    projectModalOpen.value = false;
-    await refreshProjects();
-  } catch (err) {
-    toast(err.message || '保存项目失败', true);
-  } finally {
-    savingProject.value = false;
-  }
+async function onProjectSaved({ project, created }) {
+  if (created && project?.id) setActiveProject(project.id);
+  await refreshProjects();
 }
 
 async function toggleProjectPin(proj) {
@@ -1238,59 +1144,5 @@ async function refreshSidebar() {
 .ws-arch-toggle:hover {
   background: var(--bg-hover);
   color: var(--text-primary);
-}
-
-/* 新建 / 编辑项目弹窗 */
-.ws-modal-backdrop {
-  position: fixed;
-  inset: 0;
-  z-index: 3500;
-  background: rgba(9, 13, 22, 0.52);
-  backdrop-filter: blur(4px);
-  display: grid;
-  place-items: center;
-  padding: 16px;
-}
-.ws-modal {
-  width: 100%;
-  max-width: 460px;
-  padding: 18px 20px;
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-}
-.ws-modal-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-}
-.ws-modal-head h3 {
-  margin: 0;
-  font-size: 16px;
-}
-.ws-modal-body {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-.ws-field {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-}
-.ws-dir-row {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-.ws-switch-row {
-  padding-top: 2px;
-}
-.ws-modal-foot {
-  display: flex;
-  justify-content: flex-end;
-  gap: 8px;
-  padding-top: 6px;
-  border-top: 1px solid var(--border-soft);
 }
 </style>
