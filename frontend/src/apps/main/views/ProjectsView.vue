@@ -77,7 +77,7 @@
             </div>
             <div v-if="p.agents?.length" class="agent-chips">
               <span v-for="a in p.agents" :key="a.id" class="agent-chip" :title="a.instructions || a.role">
-                <span class="status-dot" :class="a.workerAvailable ? 'online' : ''" />
+                <AgentIcon :name="a.worker || a.workerName" :size="13" />
                 <strong>{{ a.workerName || a.worker }}</strong>
                 <span class="muted">· {{ a.role }}</span>
               </span>
@@ -145,7 +145,7 @@
             </div>
             <div v-if="p.agents?.length" class="agent-chips">
               <span v-for="a in p.agents" :key="a.id" class="agent-chip" :title="a.instructions || a.role">
-                <span class="status-dot" :class="a.workerAvailable ? 'online' : ''" />
+                <AgentIcon :name="a.worker || a.workerName" :size="13" />
                 <strong>{{ a.workerName || a.worker }}</strong>
                 <span class="muted">· {{ a.role }}</span>
               </span>
@@ -196,7 +196,31 @@
           </label>
           <label class="field">
             <span class="small muted">工作目录（可选）</span>
-            <input v-model="form.workdir" class="input mono" placeholder="例如：D:\project\my-app" />
+            <div class="workdir-picker">
+              <input
+                v-model="form.workdir"
+                class="input mono workdir-input"
+                placeholder="点击右侧选择文件夹，或粘贴路径…"
+                @click="!form.workdir && isDesktop && pickWorkdir()"
+              />
+              <button
+                v-if="form.workdir"
+                class="btn ghost sm"
+                type="button"
+                title="清空目录"
+                @click="form.workdir = ''"
+              >
+                <X :size="13" />
+              </button>
+              <button
+                v-if="isDesktop"
+                class="btn sm"
+                type="button"
+                @click="pickWorkdir"
+              >
+                <FolderOpen :size="14" /> 选择目录
+              </button>
+            </div>
           </label>
           <div class="row-between">
             <UiSwitch v-model="form.pinned" label="置顶该项目" />
@@ -266,13 +290,15 @@
 
 <script setup>
 import { ref, computed, onMounted } from 'vue';
-import { Plus, RefreshCw, Pin, Users } from 'lucide-vue-next';
+import { Plus, RefreshCw, Pin, Users, FolderOpen, X } from 'lucide-vue-next';
 import { api } from '../../../services/api.js';
+import { desktop, isDesktop } from '../../../services/desktop.js';
 import { toast } from '../../../composables/useToast.js';
 import { confirmDialog } from '../../../composables/useConfirm.js';
 import { fmtTime } from '../../../utils/format.js';
 import UiSelect from '../../../components/ui/UiSelect.vue';
 import UiSwitch from '../../../components/ui/UiSwitch.vue';
+import AgentIcon from '../../../components/AgentIcon.vue';
 
 defineEmits(['open-task']);
 
@@ -284,6 +310,16 @@ const includeArchived = ref(false);
 
 const formOpen = ref(false);
 const form = ref({ id: '', name: '', description: '', workdir: '', pinned: false, status: 'active' });
+
+async function pickWorkdir() {
+  if (!desktop?.selectFolder) return;
+  try {
+    const dir = await desktop.selectFolder();
+    if (dir) form.value.workdir = dir;
+  } catch (err) {
+    toast(err.message || '打开文件夹选择器失败', true);
+  }
+}
 
 const agentsModalOpen = ref(false);
 const activeProject = ref(null);
@@ -483,6 +519,8 @@ onMounted(() => void loadAll());
 .modal-body { display: flex; flex-direction: column; gap: 10px; }
 .modal-foot { display: flex; justify-content: flex-end; gap: 8px; }
 .field { display: flex; flex-direction: column; gap: 5px; }
+.workdir-picker { display: flex; align-items: center; gap: 6px; }
+.workdir-input { flex: 1; min-width: 0; }
 .row-between { display: flex; align-items: center; justify-content: space-between; }
 .assigned-list { display: flex; flex-direction: column; gap: 8px; max-height: 220px; overflow-y: auto; }
 .assigned-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; }

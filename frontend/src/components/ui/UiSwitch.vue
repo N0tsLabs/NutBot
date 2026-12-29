@@ -51,40 +51,40 @@ function toggle() {
 }
 .ui-switch-track {
   position: relative;
-  width: 34px;
-  height: 19px;
+  width: 36px;
+  height: 20px;
   border-radius: 999px;
   background: var(--border-strong);
-  transition: background 0.18s ease;
+  transition: background 0.2s ease;
   flex: none;
 }
 .ui-switch-wrap.sm .ui-switch-track {
-  width: 28px;
+  width: 30px;
   height: 16px;
 }
 .ui-switch-thumb {
   position: absolute;
   top: 2px;
   left: 2px;
-  width: 15px;
-  height: 15px;
+  width: 16px;
+  height: 16px;
   border-radius: 50%;
   background: #ffffff;
-  box-shadow: var(--shadow-xs);
-  transition: transform 0.18s var(--ease-out);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+  transition: transform 0.2s var(--ease-out);
 }
 .ui-switch-wrap.sm .ui-switch-thumb {
   width: 12px;
   height: 12px;
 }
 .ui-switch-wrap.checked .ui-switch-track {
-  background: var(--accent);
+  background: var(--success, #2bac76);
 }
 .ui-switch-wrap.checked .ui-switch-thumb {
-  transform: translateX(15px);
+  transform: translateX(16px);
 }
 .ui-switch-wrap.sm.checked .ui-switch-thumb {
-  transform: translateX(12px);
+  transform: translateX(14px);
 }
 .ui-switch-label {
   text-align: left;

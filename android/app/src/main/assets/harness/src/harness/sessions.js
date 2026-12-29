@@ -276,6 +276,8 @@ export function createTask(core, input = {}) {
     rootId,
     depth,
     role: String(input.role || '').slice(0, 40),
+    originMessageId: String(input.originMessageId || '').slice(0, 80),
+    originQuote: String(input.originQuote || '').slice(0, 240),
     createdAt: new Date().toISOString(),
   });
   return session;

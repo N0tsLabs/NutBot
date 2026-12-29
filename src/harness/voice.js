@@ -260,6 +260,8 @@ export class VoiceService {
     this.voiceRunId = '';
     this.voiceSessionId = 'main';
     this.runEpoch = 0;
+    /** 最近一次语音发起指令的时间：后台任务异步回传结果到 main 时，若中控台仍活跃则自动语音播报。 */
+    this.lastVoiceCommandAt = 0;
     /** KWS 命中后，同一句话的整句 ASR 结果只负责取命令，不再重复应答。 */
     this.pendingKwsFinal = false;
     this.pendingKwsFinalAt = 0;
@@ -278,6 +280,8 @@ export class VoiceService {
     this.partial = '';
     this._rawPartial = '';
     this.partialAt = 0;
+    this.streamSpeechBuffer = '';
+    this.streamedForRunId = '';
     this.inputDevice = '';
     this.level = null;
     this.spectrum = [];
@@ -501,6 +505,8 @@ export class VoiceService {
     this.partial = '';
     this._rawPartial = '';
     this.partialAt = 0;
+    this.streamSpeechBuffer = '';
+    this.streamedForRunId = '';
     this.lastSentText = '';
     this.lastSentAt = 0;
     this.phase = 'idle';
@@ -789,7 +795,20 @@ export class VoiceService {
       // 撤掉还没出声的应答，甚至掐断刚起播的应答，把麦克风让给用户。
       this.noteWakeContinuation(partial);
       // AI 正在朗读时，麦克风收到的 partial 很可能是扬声器回声，不往“你”里显示。
-      if (this.speaking) return;
+      if (this.speaking) {
+        const cfg = this.config();
+        // 开启允许说话打断时：朗读回复期间一旦检测到非回声的 2 字以上人声预览，立刻停播并切回聆听！
+        if (
+          this.speakingKind === 'reply'
+          && cfg.bargeIn !== false
+          && !this.isEcho(partial)
+          && compactSpeech(partial).length >= 2
+        ) {
+          this.interrupt();
+        } else {
+          return;
+        }
+      }
       if (!this.isAwakeForSpeech()) {
         this.partial = '';
         return;
@@ -1118,7 +1137,9 @@ export class VoiceService {
       this.pendingWakeContinuation = true;
       return this.holdWakeAckForSpeech();
     }
-    if (!wake.woke && !previewLooksLikeWake(partial, config.wakeWord) && compactSpeech(partial).length >= 2) {
+    // 仅当预览已经长于唤醒词本身（>= 4 字）且开头完全不像唤醒词时，才判为环境提及误触发；
+    // 避免流式 ASR 把 2~3 字唤醒词临时写成近音字（如“小建国”）时把真实唤醒应答掐掉。
+    if (!wake.woke && !previewLooksLikeWake(partial, config.wakeWord) && compactSpeech(partial).length >= 4) {
       this.pendingWakeAmbient = true;
       return this.holdWakeAckForSpeech();
     }
@@ -1394,6 +1415,7 @@ export class VoiceService {
       try { chat.stop(); } catch { /* ignore */ }
     }
     this.pendingCommand = true;
+    this.lastVoiceCommandAt = now;
     this.phase = keepAck ? 'speaking' : 'thinking';
     this.armConversation(120_000);
     this.emitState();
@@ -1478,6 +1500,18 @@ export class VoiceService {
     return attempt(retries);
   }
 
+  _dispatchSpeech(text, config) {
+    const clean = String(text || '')
+      .replace(/```[\s\S]*?```/g, ' 代码已展示在屏幕上。 ')
+      .replace(/<think>[\s\S]*?<\/think>/gi, '')
+      .replace(/[*_`#>~]/g, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (!clean) return;
+    if (config.ttsProvider === 'edge' || this.consoleOpen) this.speakClient(clean);
+    else this.speak(clean);
+  }
+
   onChatEvent(event) {
     const config = this.config();
     // 朗读只要求中控台窗口打开；失焦时也应该继续把回复读完。
@@ -1485,13 +1519,50 @@ export class VoiceService {
     // 只认语音服务所在的主会话，不朗读手机、任务、子 Agent 等其它会话的进度文本。
     const sid = event.sessionId || event.message?.sessionId || 'main';
     if (sid !== this.voiceSessionId) return;
+
+    // 1. 流式 delta 边吐字边合成：首个短句遇到逗号/句号立刻开播，大幅压低首字语音延迟
+    if (event.type === 'delta') {
+      if (!this.voiceRunId || (event.runId && event.runId !== this.voiceRunId)) return;
+      if (config.chatEnabled !== true || config.autoSpeak === false) return;
+      const chunk = String(event.text || '');
+      if (!chunk) return;
+      this.streamSpeechBuffer += chunk;
+      // 跳过未闭合的 <think> 或代码块
+      if ((this.streamSpeechBuffer.includes('<think>') && !this.streamSpeechBuffer.includes('</think>'))
+        || ((this.streamSpeechBuffer.match(/```/g) || []).length % 2 === 1)) {
+        return;
+      }
+      const isFirstClause = this.streamedForRunId !== this.voiceRunId;
+      const boundaryRe = isFirstClause ? /[，,：:。！？.!?；;\n]/ : /[。！？.!?；;\n]/;
+      const minLen = isFirstClause ? 7 : 12;
+      while (true) {
+        const match = this.streamSpeechBuffer.match(boundaryRe);
+        if (!match || match.index === undefined) break;
+        const cut = match.index + 1;
+        if (cut < minLen && this.streamSpeechBuffer.length < 48) break;
+        const phrase = this.streamSpeechBuffer.slice(0, cut).trim();
+        this.streamSpeechBuffer = this.streamSpeechBuffer.slice(cut);
+        if (phrase) {
+          this.streamedForRunId = this.voiceRunId;
+          this.lastSentText = '';
+          this.lastSentAt = 0;
+          this._dispatchSpeech(phrase, config);
+        }
+      }
+      return;
+    }
+
     if (event.type === 'run.end') {
       if (!event.runId || event.runId !== this.voiceRunId) return;
+      // 把流式缓冲区残留的最后半句补播完
+      if (this.streamedForRunId === this.voiceRunId && this.streamSpeechBuffer.trim() && config.autoSpeak !== false) {
+        this._dispatchSpeech(this.streamSpeechBuffer, config);
+      }
+      this.streamSpeechBuffer = '';
+      this.streamedForRunId = '';
       this.voiceRunId = '';
-      // 本轮已经结束（含模型报错/无声结束）：下一轮再说同一句是正常重试，不是瞬时幻听。
       this.lastSentText = '';
       this.lastSentAt = 0;
-      // 没有可朗读的文本（或关闭了自动朗读）时，run.end 负责把思考态收回来。
       if (this.pendingCommand) {
         this.pendingCommand = false;
         if (this.phase === 'thinking') {
@@ -1501,19 +1572,28 @@ export class VoiceService {
       }
       return;
     }
+
     if (event.type !== 'message' || event.message?.role !== 'assistant' || event.message.kind !== 'text') return;
-    // 仅朗读本轮语音命令触发的 runId。用户在别处打字、后台任务或旧回合的回复都不抢扬声器。
-    if (!this.voiceRunId || event.message.runId !== this.voiceRunId) return;
+    const matchesActiveVoiceRun = Boolean(this.voiceRunId && event.message.runId === this.voiceRunId);
+    const isAsyncVoiceFollowUp = Boolean(
+      !this.voiceRunId
+      && this.lastVoiceCommandAt
+      && Date.now() - this.lastVoiceCommandAt < 10 * 60_000
+      && this.consoleOpen
+      && this.consoleActive
+      && event.message.runId
+    );
+    if (!matchesActiveVoiceRun && !isAsyncVoiceFollowUp) return;
     if (config.chatEnabled !== true) return;
     const text = String(event.message.text || '').trim();
     if (text === '已停止。') return;
-    // 助手已经完整答过一轮：用户下一轮再下同样的命令是正常重复，不是识别幻听。
+    // 跳过系统原始横幅（“《任务》提交验收：…” / “《任务》需要你决定：…”），由助理紧接着的自然语言汇报来播报
+    if (isAsyncVoiceFollowUp && /^《.+?》(?:提交验收|需要你决定)[：:]/.test(text)) return;
     if (text) {
       this.lastSentText = '';
       this.lastSentAt = 0;
     }
     if (config.autoSpeak === false) {
-      // 关闭自动朗读时也要把「思考中」收回来，否则界面会一直停在 thinking。
       this.pendingCommand = false;
       if (this.phase === 'thinking' && this.speakingKind !== 'ack') {
         this.phase = this.listening ? 'listening' : 'idle';
@@ -1521,10 +1601,10 @@ export class VoiceService {
       }
       return;
     }
+    // 如果本轮已经通过 delta 流式分段播报过，则不再重复整段朗读
+    if (matchesActiveVoiceRun && this.streamedForRunId === this.voiceRunId) return;
     if (!text) return;
-    // 中控台打开时由网页端统一播放（Edge 或浏览器系统语音）；后端直出只留给没有网页控制台的场景。
-    if (config.ttsProvider === 'edge' || this.consoleOpen) this.speakClient(text);
-    else this.speak(text);
+    this._dispatchSpeech(text, config);
   }
 
   /**
@@ -1662,6 +1742,8 @@ export class VoiceService {
     this.speakGeneration = (this.speakGeneration || 0) + 1;
     this.runEpoch = (this.runEpoch || 0) + 1;
     this.voiceRunId = '';
+    this.streamSpeechBuffer = '';
+    this.streamedForRunId = '';
     this.speechQueue = [];
     if (this.pendingAck?.timer) clearTimeout(this.pendingAck.timer);
     this.pendingAck = null;

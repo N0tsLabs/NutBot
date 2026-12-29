@@ -6,8 +6,8 @@
  */
 import { randomUUID } from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
-import { homedir } from 'node:os';
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { N0tsError } from '../../core/errors.js';
 import {
@@ -23,7 +23,7 @@ import {
 import { commandVersion, createLineReader, resolveExecutable, spawnProcess } from './process.js';
 import { createJsonlParser } from './adapters/jsonl.js';
 
-const CACHE_TTL_MS = 60_000;
+const CACHE_TTL_MS = 10 * 60_000;
 
 function replaceAll(text, vars) {
   return String(text).replace(/\{(\w+)\}/g, (match, key) => (
@@ -748,6 +748,110 @@ export class WorkerService {
       builtin: item.id === 'builtin',
       version: item.version,
     }));
+  }
+
+  /** 真实端到端连通性测试：检测安装、鉴权，并实际发一条极简探活指令验证 Harness 是否畅通。 */
+  async testWorker(id) {
+    const started = Date.now();
+    const def = workerDefinition(id);
+    if (!def) {
+      return { ok: false, id, latencyMs: 0, error: `未知引擎：${id}` };
+    }
+    if (def.builtin) {
+      const models = this.core.state?.models?.();
+      const hasDefault = Boolean(models?.default?.provider && models?.default?.model);
+      return {
+        ok: hasDefault,
+        id: 'builtin',
+        latencyMs: Date.now() - started,
+        detail: hasDefault ? `就绪 · ${models.default.model}` : '',
+        error: hasDefault ? '' : '尚未配置默认对话模型',
+      };
+    }
+    const st = this.status(def.id, true);
+    if (!st?.installed) {
+      return { ok: false, id: def.id, latencyMs: Date.now() - started, error: '本机未安装该 CLI' };
+    }
+    const authStatus = st.auth?.status || '';
+    if (authStatus && !['logged_in', 'api_key', 'gateway', 'ready'].includes(authStatus)) {
+      return {
+        ok: false,
+        id: def.id,
+        latencyMs: Date.now() - started,
+        error: st.auth?.detail || '尚未登录或配置鉴权',
+      };
+    }
+    try {
+      const res = await this.run(def.id, {
+        prompt: 'Reply with OK only.',
+        workdir: tmpdir(),
+        autoApprove: false,
+        timeoutMs: 45_000,
+      });
+      const latencyMs = Date.now() - started;
+      if (res?.ok) {
+        const modelTag = res.model ? ` · ${res.model}` : '';
+        return {
+          ok: true,
+          id: def.id,
+          latencyMs,
+          detail: `通畅${modelTag}`,
+          sample: String(res.lastText || '').slice(0, 80),
+        };
+      }
+      return {
+        ok: false,
+        id: def.id,
+        latencyMs,
+        error: String(res?.error || '执行未返回有效结果').slice(0, 220),
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        id: def.id,
+        latencyMs: Date.now() - started,
+        error: String(err?.message || err).slice(0, 220),
+      };
+    }
+  }
+
+  /** 一键修复或重装异常 Harness（如 OpenCode 损坏数据库自动备份重建 + 重装），完成后自动复测。 */
+  async repairWorker(id) {
+    const def = workerDefinition(id);
+    if (!def || def.builtin) {
+      throw new N0tsError(`不支持修复该引擎：${id || '(空)'}`, { code: 'worker_repair_unsupported', status: 400 });
+    }
+    const actions = [];
+    if (def.id === 'opencode') {
+      const dbDir = join(homedir(), '.local', 'share', 'opencode');
+      const dbFile = join(dbDir, 'opencode.db');
+      if (existsSync(dbFile)) {
+        const bak = join(dbDir, `opencode.db.bak-${Date.now()}`);
+        try {
+          renameSync(dbFile, bak);
+          actions.push(`已备份损坏数据库至 ${bak}`);
+        } catch {
+          try { rmSync(dbFile, { force: true }); actions.push('已清理损坏数据库'); } catch { /* ignore */ }
+        }
+        for (const ext of ['-wal', '-shm']) {
+          try { rmSync(`${dbFile}${ext}`, { force: true }); } catch { /* ignore */ }
+        }
+      }
+    }
+    // 如果未安装或不是单纯数据库问题，执行重装
+    if (!this.status(def.id, true)?.installed || (def.id !== 'opencode' && def.install?.npm)) {
+      const inst = await this.install(def.id);
+      actions.push(inst?.ok ? '已重新安装 CLI' : `重装提示：${inst?.error || '未完成'}`);
+    }
+    this.detect(def.id, true);
+    const test = await this.testWorker(def.id);
+    return {
+      ok: Boolean(test?.ok),
+      id: def.id,
+      actions,
+      test,
+      workers: this.list({ force: false }),
+    };
   }
 
   /** 检测结果只在本机；用于诊断和“测试”按钮。 */

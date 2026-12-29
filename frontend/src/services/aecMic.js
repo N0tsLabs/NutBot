@@ -52,9 +52,9 @@ export function createAecMicCapture({ onSpectrum, noiseLevel = 'standard' } = {}
       const targetGain = rms >= threshold ? 1 : Math.max(0.08, (rms / threshold) * 0.55);
       gateGain = gateGain * 0.65 + targetGain * 0.35;
     } else {
-      // standard：轻量门限，压掉空调/风扇持续底噪但绝不吞人声轻音
-      const threshold = 0.004;
-      const targetGain = rms >= threshold ? 1 : Math.max(0.28, rms / threshold);
+      // standard：轻量门限，压掉空调/风扇持续底噪但绝不吞唤醒词首字轻音
+      const threshold = 0.0025;
+      const targetGain = rms >= threshold ? 1 : Math.max(0.45, rms / threshold);
       gateGain = gateGain * 0.7 + targetGain * 0.3;
     }
     if (gateGain >= 0.995) return float32;

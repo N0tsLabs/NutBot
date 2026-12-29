@@ -2165,6 +2165,65 @@ export function createAssistantTools({ core, sessionId = 'main', workspace = '' 
       },
     },
 
+    web_fetch: {
+      description:
+        '只读轻量联网查询（免审批，适合在主会话直接查天气、汇率、公开接口或网页正文，不必开后台任务也不必跑命令行）。'
+        + '例如查天气可直接请求 https://wttr.in/Shanghai?format=j1 或 https://api.open-meteo.com/...；仅允许公开 http/https 地址。',
+      approval: false,
+      parameters: {
+        type: 'object',
+        properties: {
+          url: { type: 'string', description: '要读取的公开 http/https URL' },
+        },
+        required: ['url'],
+        additionalProperties: false,
+      },
+      async run(args = {}) {
+        const rawUrl = String(args.url || '').trim();
+        let parsed;
+        try {
+          parsed = new URL(rawUrl);
+        } catch {
+          throw new N0tsError('无效的 URL', { code: 'tool_bad_args', status: 400 });
+        }
+        if (!['http:', 'https:'].includes(parsed.protocol)) {
+          throw new N0tsError('只支持 http/https 协议', { code: 'tool_bad_args', status: 400 });
+        }
+        const host = parsed.hostname.toLowerCase();
+        if (
+          host === 'localhost'
+          || host === '127.0.0.1'
+          || host === '::1'
+          || /^10\.|^192\.168\.|^169\.254\.|^172\.(1[6-9]|2\d|3[01])\./.test(host)
+        ) {
+          throw new N0tsError('web_fetch 不允许访问本机或内网地址', { code: 'tool_bad_args', status: 400 });
+        }
+        const res = await fetch(parsed.toString(), {
+          method: 'GET',
+          headers: { 'User-Agent': 'N0tsBot/1.0', Accept: 'application/json,text/plain,text/html;q=0.8' },
+          signal: AbortSignal.timeout(8000),
+        });
+        const contentType = String(res.headers.get('content-type') || '');
+        let text = await res.text();
+        if (/text\/html/i.test(contentType)) {
+          text = text
+            .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+            .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+            .replace(/<[^>]+>/g, ' ')
+            .replace(/\s+/g, ' ')
+            .trim();
+        }
+        return {
+          ok: res.ok,
+          status: res.status,
+          url: res.url || parsed.toString(),
+          contentType,
+          body: text.slice(0, 8000),
+          truncated: text.length > 8000,
+        };
+      },
+    },
+
     send_photo: {
       description: '把电脑上的一张图片发到聊天里给用户看，比如自己截的屏、生成的图。手机上截图请直接用 phone_screenshot（会自动发到聊天）。',
       approval: false,

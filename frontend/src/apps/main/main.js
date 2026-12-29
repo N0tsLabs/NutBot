@@ -5,6 +5,6 @@ import { initTheme } from '../../composables/useTheme.js';
 import { initDesktopShellClass } from '../../services/desktop.js';
 import App from './App.vue';
 
-initTheme('light');
+initTheme('dark');
 initDesktopShellClass();
 createApp(App).mount('#app');

@@ -12,8 +12,9 @@ body {
   background: var(--bg-app);
   color: var(--text-primary);
   font-family: var(--font-sans);
-  font-size: 14px;
+  font-size: 13.5px;
   line-height: 1.55;
+  letter-spacing: 0.01em;
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
 }
@@ -39,7 +40,7 @@ button:disabled {
 }
 
 a {
-  color: var(--accent);
+  color: var(--link, var(--accent));
   text-decoration: none;
 }
 
@@ -88,6 +89,7 @@ pre,
   font-size: 13px;
   font-weight: 500;
   white-space: nowrap;
+  flex-shrink: 0;
   transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease, transform 0.1s ease;
 }
 .btn:hover:not(:disabled) {
@@ -218,12 +220,83 @@ pre,
   background: var(--danger);
 }
 
+/* Orca 风格琥珀金旋转环（正在运行态） */
+.orca-spinner {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  border: 1.8px solid var(--working-track);
+  border-top-color: var(--working);
+  animation: orcaSpin 0.85s linear infinite;
+  display: inline-block;
+  flex: none;
+}
+.orca-spinner.sm {
+  width: 10px;
+  height: 10px;
+  border-width: 1.6px;
+}
+@keyframes orcaSpin {
+  to { transform: rotate(360deg); }
+}
+
+.tabular {
+  font-variant-numeric: tabular-nums;
+}
+
 .card {
   background: var(--bg-surface);
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
-  box-shadow: var(--shadow-xs);
 }
+
+/* VS Code Dark+ / Light+ 风格语法高亮 Token（highlight.js） */
+.hljs-comment,
+.hljs-quote { color: #6a9955; font-style: italic; }
+.hljs-keyword,
+.hljs-selector-tag,
+.hljs-literal,
+.hljs-section,
+.hljs-link { color: #c586c0; }
+.hljs-function .hljs-keyword,
+.hljs-type,
+.hljs-built_in,
+.hljs-class .hljs-title { color: #4ec9b0; }
+.hljs-title,
+.hljs-title.function_,
+.hljs-name { color: #dcdcaa; }
+.hljs-string,
+.hljs-meta .hljs-string,
+.hljs-regexp,
+.hljs-addition { color: #ce9178; }
+.hljs-number,
+.hljs-symbol,
+.hljs-bullet { color: #b5cea8; }
+.hljs-attr,
+.hljs-attribute,
+.hljs-variable,
+.hljs-template-variable,
+.hljs-params,
+.hljs-property { color: #9cdcfe; }
+.hljs-tag { color: #569cd6; }
+.hljs-deletion { color: #f48771; }
+.hljs-meta { color: #9a9a9a; }
+
+html[data-theme="light"] .hljs-comment,
+html[data-theme="light"] .hljs-quote { color: #008000; }
+html[data-theme="light"] .hljs-keyword,
+html[data-theme="light"] .hljs-selector-tag { color: #af00db; }
+html[data-theme="light"] .hljs-type,
+html[data-theme="light"] .hljs-built_in { color: #267f99; }
+html[data-theme="light"] .hljs-title,
+html[data-theme="light"] .hljs-title.function_ { color: #795e26; }
+html[data-theme="light"] .hljs-string,
+html[data-theme="light"] .hljs-regexp { color: #a31515; }
+html[data-theme="light"] .hljs-number { color: #098658; }
+html[data-theme="light"] .hljs-attr,
+html[data-theme="light"] .hljs-variable,
+html[data-theme="light"] .hljs-property { color: #001080; }
+html[data-theme="light"] .hljs-tag { color: #800000; }
 
 .muted {
   color: var(--text-secondary);
@@ -298,6 +371,20 @@ body .page-view .pair-code strong { font-size: 24px; letter-spacing: .12em; }
   body .composer .send-btn { width: 36px; height: 36px; }
   body .composer .composer-input { max-height: 23dvh; }
 }
+/* 全局窄屏防崩塌兜底：页头、标签栏、徽章与按钮永不竖排折断 */
+.page-head {
+  flex-wrap: wrap;
+  gap: 10px 14px;
+}
+.tabs {
+  flex-wrap: wrap;
+}
+.tab-btn,
+.badge {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }
 }

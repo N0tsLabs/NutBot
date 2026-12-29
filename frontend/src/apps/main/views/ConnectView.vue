@@ -1,5 +1,5 @@
 <template>
-  <div class="page-view">
+  <div ref="scrollRef" class="page-view">
     <header class="page-head">
       <div>
         <h2>设备与渠道连接</h2>
@@ -92,15 +92,71 @@
 
       <div class="card p-card">
         <div class="p-head">
-          <strong>内置浏览器控制</strong>
-          <span class="badge" :class="browseStatus?.available ? 'success' : ''">
-            {{ browseStatus?.available ? '可用' : '未连接' }}
+          <strong>OpenCode Browse · 真实浏览器控制</strong>
+          <span class="badge" :class="browseBadgeClass">
+            {{ browseBadgeText }}
           </span>
         </div>
-        <p class="muted small" style="margin:0;">供助理与中控台实时访问网页、截图与自动化操作。</p>
-        <div style="display:flex; gap:8px; margin-top:auto;">
-          <button class="btn sm" type="button" @click="connectBrowser">连接浏览器</button>
-          <button class="btn ghost sm" type="button" @click="repairBrowser">修复环境</button>
+        <p class="muted small" style="margin:0;">
+          基于 OpenCode Browse 插件（MCP + 浏览器扩展），让助理直接操作你日常浏览器（复用已登录状态）。
+        </p>
+
+        <!-- 实时连接详情 -->
+        <div v-if="browseStatus" class="browse-meta small">
+          <div class="browse-row">
+            <span class="muted">Browse CLI</span>
+            <span :class="browseStatus.installed ? 'ok-text' : 'warn-text'">
+              {{ browseStatus.installed ? '已安装' : '未安装' }}
+            </span>
+          </div>
+          <div class="browse-row">
+            <span class="muted">MCP 接入</span>
+            <span :class="browseStatus.configured ? 'ok-text' : 'muted'">
+              {{ browseStatus.configured ? '已启用' : '未启用（点下方连接）' }}
+            </span>
+          </div>
+          <div v-if="browseStatus.browser" class="browse-row">
+            <span class="muted">已连浏览器</span>
+            <span class="mono">{{ browseStatus.browser.name }}（{{ browseStatus.browser.tabs || 0 }} 个标签）</span>
+          </div>
+          <div v-if="browseStatus.extension?.version" class="browse-row">
+            <span class="muted">扩展版本</span>
+            <span class="mono">v{{ browseStatus.extension.version }}</span>
+          </div>
+        </div>
+
+        <div v-if="browseStatus?.warning" class="small warn-text">{{ browseStatus.warning }}</div>
+        <div v-if="browseStatus?.error && !browseStatus?.connected" class="small danger-text">{{ browseStatus.error }}</div>
+        <div v-if="browseStatus?.fix && !browseStatus?.connected" class="small muted">
+          {{ browseStatus.fix }}
+          <a
+            v-if="browseStatus.installUrl"
+            :href="browseStatus.installUrl"
+            target="_blank"
+            rel="noreferrer"
+            class="qr-link"
+            style="margin-left:4px;"
+          >获取扩展</a>
+        </div>
+
+        <div style="display:flex; gap:8px; flex-wrap:wrap; margin-top:auto; padding-top:4px;">
+          <button
+            class="btn sm"
+            :class="{ primary: !browseStatus?.connected }"
+            type="button"
+            :disabled="browserBusy"
+            @click="connectBrowser"
+          >
+            {{ browserBusy === 'connect' ? '连接中…' : (browseStatus?.connected ? '重新检测' : '连接浏览器') }}
+          </button>
+          <button
+            class="btn ghost sm"
+            type="button"
+            :disabled="browserBusy"
+            @click="repairBrowser"
+          >
+            {{ browserBusy === 'repair' ? '修复中…' : '修复环境' }}
+          </button>
         </div>
       </div>
     </div>
@@ -310,6 +366,7 @@ import SlideDrawer from '../../../components/SlideDrawer.vue';
 import { store, refreshDevices } from '../../../composables/useAppStore.js';
 import { api } from '../../../services/api.js';
 import { toast } from '../../../composables/useToast.js';
+import { useKeepScroll } from '../../../composables/useKeepScroll.js';
 import { confirmDialog } from '../../../composables/useConfirm.js';
 import UiSelect from '../../../components/ui/UiSelect.vue';
 import UiSwitch from '../../../components/ui/UiSwitch.vue';
@@ -351,6 +408,8 @@ const CATALOG = [
 ];
 
 const tab = ref('devices');
+const scrollRef = ref(null);
+useKeepScroll(scrollRef);
 const channels = ref([]);
 const joinPass = ref('');
 const selectedPlatform = ref('qq');
@@ -360,6 +419,23 @@ const deviceRoles = ref([]);
 const phones = ref([]);
 const phonePair = ref(null);
 const browseStatus = ref(null);
+const browserBusy = ref('');
+
+const browseBadgeText = computed(() => {
+  const s = browseStatus.value;
+  if (!s) return '检测中';
+  if (s.connected) return '已连接';
+  if (!s.installed) return '未安装 CLI';
+  if (!s.configured) return '未接入 MCP';
+  return '未连接扩展';
+});
+
+const browseBadgeClass = computed(() => {
+  const s = browseStatus.value;
+  if (s?.connected) return 'success';
+  if (s?.installed && !s?.connected) return 'warn';
+  return '';
+});
 
 const form = ref({
   name: 'qq',
@@ -473,22 +549,38 @@ async function forgetPhone(id) {
 }
 
 async function connectBrowser() {
+  if (browserBusy.value) return;
+  browserBusy.value = 'connect';
   try {
-    await api('/api/browse/connect', { method: 'POST', body: {} });
-    toast('浏览器已连接');
-    await loadAll();
+    const res = await api('/api/browse/connect', { method: 'POST', body: {} });
+    browseStatus.value = res;
+    if (res?.connected) {
+      toast(`已连接浏览器：${res.browser?.name || 'OpenCode Browse'}`);
+    } else {
+      toast(res?.error || res?.fix || 'Browse MCP 已启用，但未检测到浏览器扩展连接', true);
+    }
   } catch (err) {
     toast(err.message, true);
+  } finally {
+    browserBusy.value = '';
   }
 }
 
 async function repairBrowser() {
+  if (browserBusy.value) return;
+  browserBusy.value = 'repair';
   try {
-    await api('/api/browse/repair', { method: 'POST', body: {} });
-    toast('已触发浏览器环境修复');
-    await loadAll();
+    const res = await api('/api/browse/repair', { method: 'POST', body: {} });
+    browseStatus.value = res;
+    if (res?.connected) {
+      toast(`修复完成，已连接：${res.browser?.name || 'OpenCode Browse'}`);
+    } else {
+      toast(res?.error || res?.fix || '已尝试修复，仍未检测到浏览器扩展', true);
+    }
   } catch (err) {
     toast(err.message, true);
+  } finally {
+    browserBusy.value = '';
   }
 }
 
@@ -654,4 +746,21 @@ onUnmounted(() => stopPoll());
 .field { display: flex; flex-direction: column; gap: 5px; }
 .assign-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .danger-text { color: #ef4444; }
+.ok-text { color: var(--success, #22c55e); font-weight: 500; }
+.warn-text { color: var(--warning, #f59e0b); }
+.browse-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 9px 11px;
+  border-radius: 8px;
+  background: var(--bg-soft, rgba(128, 128, 128, 0.06));
+  border: 1px solid var(--border-soft);
+}
+.browse-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
 </style>

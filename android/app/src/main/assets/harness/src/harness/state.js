@@ -431,6 +431,10 @@ export class HarnessState {
     if (patch.continuous !== undefined) next.continuous = Boolean(patch.continuous);
     if (patch.bargeIn !== undefined) next.bargeIn = Boolean(patch.bargeIn);
     if (patch.echoGuard !== undefined) next.echoGuard = Boolean(patch.echoGuard);
+    if (patch.noiseSuppression !== undefined) {
+      const level = String(patch.noiseSuppression || '').toLowerCase();
+      next.noiseSuppression = ['off', 'standard', 'high'].includes(level) ? level : 'standard';
+    }
     if (patch.sttFormat !== undefined) next.sttFormat = patch.sttFormat === 'lines' ? 'lines' : 'json';
     // 声纹（文字版，最小实现）：只作为减少误唤醒的辅助信号，不是安全边界。
     if (patch.voiceprintEnabled !== undefined) next.voiceprintEnabled = Boolean(patch.voiceprintEnabled);

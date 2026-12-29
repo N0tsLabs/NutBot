@@ -1,5 +1,5 @@
 <template>
-  <div class="page-view">
+  <div ref="scrollRef" class="page-view">
     <header class="page-head">
       <div>
         <h2>记忆管理</h2>
@@ -16,6 +16,9 @@
     </header>
 
     <div class="tabs">
+      <button type="button" class="tab-btn" :class="{ active: tab === 'you' }" @click="switchTab('you')">
+        关于你 ({{ knownProfileCount }}/{{ totalProfileCount }})
+      </button>
       <button type="button" class="tab-btn" :class="{ active: tab === 'facts' }" @click="switchTab('facts')">
         长期记忆 ({{ items.length }})
       </button>
@@ -25,6 +28,42 @@
       <button type="button" class="tab-btn" :class="{ active: tab === 'episodes' }" @click="switchTab('episodes')">
         情景记忆 ({{ episodes.length }})
       </button>
+    </div>
+
+    <!-- Tab 0：关于你（标准化个人画像卡片，对话中自动维护） -->
+    <div v-if="tab === 'you'" class="you-section">
+      <div class="you-banner card">
+        <div>
+          <strong>助理对你的基础了解</strong>
+          <div class="muted small" style="margin-top:2px;">
+            {{ missingProfileCount ? `还有 ${missingProfileCount} 项待了解` : '已经很了解你了' }} ·
+            随着日常对话推进，助理会自动提取并持续更新这些画像，也可以随时手动补充或修改。
+          </div>
+        </div>
+      </div>
+
+      <div class="profile-grid">
+        <div
+          v-for="field in profileCards"
+          :key="field.key"
+          class="card profile-card"
+          :class="{ known: Boolean(field.value) }"
+        >
+          <div class="profile-top">
+            <span class="profile-label">{{ field.label }}</span>
+            <span v-if="field.value" class="badge success">已了解</span>
+            <span v-else class="badge">待了解</span>
+          </div>
+          <div class="profile-value" :class="{ empty: !field.value }">
+            {{ field.value || '还不知道' }}
+          </div>
+          <div class="profile-foot">
+            <button class="btn ghost sm" type="button" @click="openProfileEdit(field)">
+              {{ field.value ? '修改' : '补充' }}
+            </button>
+          </div>
+        </div>
+      </div>
     </div>
 
     <div v-if="tab === 'facts'" class="mem-toolbar">
@@ -38,7 +77,7 @@
       </div>
     </div>
 
-    <div v-if="loading" class="muted small" style="padding:24px;text-align:center;">读取中…</div>
+    <div v-if="loading && tab !== 'you'" class="muted small" style="padding:24px;text-align:center;">读取中…</div>
 
     <div v-else-if="tab === 'facts'" class="mem-grid">
       <div v-if="!items.length" class="card empty-card muted">暂无匹配的记忆条目</div>
@@ -71,7 +110,7 @@
       </div>
     </div>
 
-    <div v-else class="mem-grid">
+    <div v-else-if="tab === 'episodes'" class="mem-grid">
       <div v-if="!episodes.length" class="card empty-card muted">暂无情景记忆</div>
       <div v-for="(ep, idx) in episodes" :key="ep.id || idx" class="card mem-card">
         <div class="mem-text">{{ ep.summary || ep.text || ep.title || JSON.stringify(ep) }}</div>
@@ -81,18 +120,122 @@
         </div>
       </div>
     </div>
+
+    <!-- 编辑个人画像弹窗 -->
+    <Teleport to="body">
+      <div v-if="profileEdit.open" class="mem-modal-backdrop" @click.self="profileEdit.open = false">
+        <div class="mem-modal card">
+          <div class="mem-modal-head">
+            <h3>{{ profileEdit.value ? '修改' : '补充' }}「{{ profileEdit.label }}」</h3>
+            <button class="btn ghost sm" type="button" @click="profileEdit.open = false">关闭</button>
+          </div>
+          <textarea
+            v-model="profileEdit.draft"
+            class="input"
+            rows="3"
+            :placeholder="profileEdit.placeholder"
+            @keydown.ctrl.enter="saveProfileField"
+          />
+          <div class="mem-modal-foot">
+            <button class="btn ghost sm" type="button" @click="profileEdit.open = false">取消</button>
+            <button class="btn primary sm" type="button" :disabled="profileEdit.saving" @click="saveProfileField">
+              {{ profileEdit.saving ? '保存中…' : '保存' }}
+            </button>
+          </div>
+        </div>
+      </div>
+    </Teleport>
   </div>
 </template>
 
 <script setup>
-import { ref, onMounted } from 'vue';
+import { ref, reactive, computed, onMounted } from 'vue';
 import { RefreshCw } from 'lucide-vue-next';
 import { api } from '../../../services/api.js';
+import { store, refreshAll } from '../../../composables/useAppStore.js';
 import { toast } from '../../../composables/useToast.js';
 import { confirmDialog } from '../../../composables/useConfirm.js';
 import { fmtTime } from '../../../utils/format.js';
+import { useKeepScroll } from '../../../composables/useKeepScroll.js';
 
-const tab = ref('facts');
+const PROFILE_SCHEMA = [
+  { key: '__userName', label: '称呼', placeholder: '例如：小明 / 老板 / 你的名字' },
+  { key: 'gender', label: '性别', placeholder: '例如：男 / 女' },
+  { key: 'work', label: '工作', placeholder: '例如：全栈开发工程师 / 独立开发者' },
+  { key: 'city', label: '城市', placeholder: '例如：上海 / 北京 / 深圳' },
+  { key: 'habits', label: '习惯', placeholder: '例如：习惯先看结论、喜欢用深色主题' },
+  { key: 'preferences', label: '偏好', placeholder: '例如：偏好简洁直接的回复，代码用 Vue 3' },
+  { key: 'routines', label: '作息', placeholder: '例如：早上 9 点开工，晚上 11 点后不打扰' },
+  { key: 'interests', label: '兴趣', placeholder: '例如：AI Agent、效率工具、科技产品' },
+  { key: 'hobbies', label: '爱好', placeholder: '例如：摄影、跑步、游戏' },
+  { key: 'goals', label: '目标', placeholder: '例如：打造全自动个人助理工作台' },
+  { key: 'important_people', label: '重要的人', placeholder: '例如：家人、合作伙伴等' },
+];
+
+const tab = ref('you');
+const scrollRef = ref(null);
+useKeepScroll(scrollRef);
+const userNameVal = ref('');
+const profileMap = reactive({});
+const profileEdit = reactive({
+  open: false,
+  key: '',
+  label: '',
+  placeholder: '',
+  value: '',
+  draft: '',
+  saving: false,
+});
+
+const profileCards = computed(() =>
+  PROFILE_SCHEMA.map((f) => ({
+    ...f,
+    value: f.key === '__userName' ? userNameVal.value : (profileMap[f.key] || ''),
+  }))
+);
+const totalProfileCount = computed(() => PROFILE_SCHEMA.length);
+const knownProfileCount = computed(() => profileCards.value.filter((c) => Boolean(c.value)).length);
+const missingProfileCount = computed(() => totalProfileCount.value - knownProfileCount.value);
+
+function openProfileEdit(field) {
+  profileEdit.key = field.key;
+  profileEdit.label = field.label;
+  profileEdit.placeholder = field.placeholder;
+  profileEdit.value = field.value;
+  profileEdit.draft = field.value;
+  profileEdit.open = true;
+}
+
+async function saveProfileField() {
+  profileEdit.saving = true;
+  const val = profileEdit.draft.trim();
+  try {
+    if (profileEdit.key === '__userName') {
+      await api('/api/harness', {
+        method: 'PUT',
+        body: { identity: { userName: val } },
+      });
+      userNameVal.value = val;
+      await refreshAll();
+    } else if (!val) {
+      await api(`/api/memory?key=${encodeURIComponent(`profile/${profileEdit.key}`)}`, { method: 'DELETE' });
+      delete profileMap[profileEdit.key];
+    } else {
+      await api('/api/memory', {
+        method: 'POST',
+        body: { key: `profile/${profileEdit.key}`, value: val, tags: ['profile'] },
+      });
+      profileMap[profileEdit.key] = val;
+    }
+    profileEdit.open = false;
+    toast('已更新个人画像');
+    await loadMemory();
+  } catch (err) {
+    toast(err.message || '保存失败', true);
+  } finally {
+    profileEdit.saving = false;
+  }
+}
 function memoryText(item) {
   let value = item.value ?? item;
   const profile = item.key === 'identity/profile' || item.key?.startsWith('profile/');
@@ -121,14 +264,26 @@ async function loadMemory() {
   loading.value = true;
   try {
     const q = query.value.trim();
-    const [fRes, tRes, eRes] = await Promise.all([
+    const [fRes, pRes, hRes, tRes, eRes] = await Promise.all([
       api(`/api/memory${q ? `?q=${encodeURIComponent(q)}` : ''}`),
+      api('/api/memory?prefix=profile%2F&limit=50').catch(() => ({ items: [] })),
+      api('/api/harness').catch(() => null),
       api('/api/memory/today'),
       api('/api/memory/episodes'),
     ]);
     items.value = fRes.facts || fRes.items || fRes.memories || [];
     todayItems.value = tRes.entries || tRes.items || tRes.facts || [];
     episodes.value = eRes.episodes || eRes.items || [];
+
+    userNameVal.value = hRes?.identity?.userName || store.identity?.userName || '';
+    for (const k of Object.keys(profileMap)) delete profileMap[k];
+    for (const entry of (pRes?.items || pRes?.facts || [])) {
+      const k = String(entry?.key || '').replace(/^profile\//, '');
+      if (!k || k === 'rules') continue;
+      const v = entry?.value;
+      const text = typeof v === 'string' ? v : (v?.text || v?.content || '');
+      if (text) profileMap[k] = String(text);
+    }
   } catch (err) {
     toast(err.message, true);
   } finally {
@@ -206,4 +361,19 @@ onMounted(() => void loadMemory());
 .mem-meta { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-top: auto; }
 .danger-text { color: #ef4444; }
 .empty-card { grid-column: 1 / -1; padding: 40px; text-align: center; }
+.you-section { display: flex; flex-direction: column; gap: 14px; }
+.you-banner { padding: 14px 16px; display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.profile-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 10px; }
+.profile-card { padding: 13px 14px; display: flex; flex-direction: column; gap: 8px; }
+.profile-card.known { border-color: var(--border-strong); }
+.profile-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.profile-label { font-size: 13px; font-weight: 600; color: var(--text-primary); }
+.profile-value { font-size: 13px; line-height: 1.5; color: var(--text-secondary); word-break: break-word; min-height: 22px; }
+.profile-value.empty { color: var(--text-muted); font-style: italic; }
+.profile-foot { display: flex; justify-content: flex-end; margin-top: auto; }
+.mem-modal-backdrop { position: fixed; inset: 0; z-index: 3500; background: rgba(9, 13, 22, 0.52); backdrop-filter: blur(4px); display: grid; place-items: center; padding: 16px; }
+.mem-modal { width: 100%; max-width: 440px; padding: 18px 20px; display: flex; flex-direction: column; gap: 12px; }
+.mem-modal-head { display: flex; align-items: center; justify-content: space-between; }
+.mem-modal-head h3 { margin: 0; font-size: 15.5px; }
+.mem-modal-foot { display: flex; justify-content: flex-end; gap: 8px; }
 </style>

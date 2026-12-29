@@ -64,9 +64,50 @@
 
     <!-- 悬浮式极简三栏 HUD：中央小球是绝对主角，左右精简辅助，无大块空白框 -->
     <div class="deck-stage">
-      <!-- 左翼：后台任务 + 当前计划 + 最近工具流水 -->
+      <!-- 左翼：活跃项目 + CLI 引擎矩阵 + 后台任务 + 最近工具 -->
       <aside class="wing left">
-        <div class="wing-card card">
+        <div class="wing-card card hud-frame">
+          <div class="hud-head">
+            <span class="eyebrow mono">PROJECTS</span>
+            <h3>活跃项目</h3>
+            <span class="badge mono">{{ activeProjects.length }}</span>
+          </div>
+          <div v-if="!activeProjects.length" class="muted small">暂无项目 · 可口述建项</div>
+          <div v-else class="mini-list">
+            <div v-for="p in activeProjects.slice(0, 4)" :key="p.id" class="proj-hud-row">
+              <span v-if="projectRunningCount(p)" class="orca-spinner sm" />
+              <span v-else class="status-dot online" />
+              <span class="mini-text">{{ p.name }}</span>
+              <span v-if="p.agents?.length" class="hud-agent-icons">
+                <AgentIcon v-for="ag in p.agents.slice(0, 3)" :key="ag.id || ag.worker" :name="ag.worker || ag.workerName" :size="12" />
+              </span>
+            </div>
+          </div>
+        </div>
+
+        <div class="wing-card card hud-frame">
+          <div class="hud-head">
+            <span class="eyebrow mono">AGENTS</span>
+            <h3>引擎矩阵</h3>
+            <span class="badge mono">{{ installedWorkers.length }}</span>
+          </div>
+          <div v-if="!installedWorkers.length" class="muted small">仅内置执行器就绪</div>
+          <div v-else class="agent-matrix">
+            <div
+              v-for="w in installedWorkers.slice(0, 8)"
+              :key="w.id"
+              class="agent-cell"
+              :class="{ busy: busyWorkerIds.has(w.id) }"
+              :title="`${w.name}${w.version ? ' ' + w.version : ''}`"
+            >
+              <AgentIcon :name="w.id" :size="13" />
+              <span class="agent-cell-name">{{ shortAgentName(w.name) }}</span>
+              <span v-if="busyWorkerIds.has(w.id)" class="orca-spinner sm" />
+            </div>
+          </div>
+        </div>
+
+        <div class="wing-card card hud-frame">
           <div class="hud-head">
             <span class="eyebrow mono">TASKS</span>
             <h3>后台任务</h3>
@@ -135,63 +176,43 @@
           @toggle="toggleVoicePtt"
         />
 
-        <div class="voice-control">
+        <div v-if="!store.voice.enabled || store.voice.engaged || store.voice.lastError || store.voice.lastWarning" class="voice-control">
           <button v-if="!store.voice.enabled" type="button" class="btn primary sm" @click="toggleVoicePtt">开启语音对话</button>
-          <button v-else-if="store.voice.engaged" class="btn ghost sm" type="button" @click="toggleVoicePtt">结束对话</button>
+          <button v-else-if="store.voice.engaged" class="btn ghost sm end-btn" type="button" @click="toggleVoicePtt">结束对话</button>
           <span v-if="store.voice.lastError || store.voice.lastWarning" class="small" role="alert">{{ store.voice.lastError || store.voice.lastWarning }}</span>
         </div>
 
-        <!-- 统一丝滑对话与执行流舞台：实时展示“你说的话 -> 思考/工具调用 -> 助理流式回复”，无突变跳动 -->
+        <!-- 极简四态悬浮字幕流：刚打开空白 → 唤醒听你说 → 正在处理 → AI 回复 -->
         <Transition name="telemetry-pop">
-          <div v-if="showFlowStage" class="deck-flow-stage card" :class="{ active: hasTelemetry }" aria-live="polite">
+          <div v-if="showFlowStage" class="deck-flow-stage" aria-live="polite">
             <Transition name="flow-item">
               <div v-if="activeUserUtterance" class="flow-user-row">
                 <span class="flow-role user">你</span>
                 <span class="flow-user-text">
-                  {{ activeUserUtterance }}
-                  <span v-if="isUserSpeakingLive" class="stream-cursor" aria-hidden="true" />
+                  {{ activeUserUtterance }}<span v-if="isUserSpeakingLive" class="stream-cursor" aria-hidden="true" />
                 </span>
               </div>
             </Transition>
 
             <Transition name="flow-item">
-              <ThinkingBlock
-                v-if="store.chat.thinkingText"
-                :text="store.chat.thinkingText"
-                :streaming="Boolean(store.chat.pending && !store.chat.streaming)"
-                :default-open="true"
-              />
-            </Transition>
-
-            <TransitionGroup v-if="liveSteps.length" name="step-flow" tag="div" class="telemetry-steps">
-              <ToolCallCard
-                v-for="step in liveSteps"
-                :key="step.id"
-                :name="step.name"
-                :args="step.args"
-                :result="step.result"
-                :status="step.status"
-                :ok="step.ok !== false"
-                :ms="step.ms"
-              />
-            </TransitionGroup>
-
-            <Transition name="flow-item">
               <div
-                v-if="store.chat.pending && !displayAnswerText && !store.chat.thinkingText && !liveSteps.length"
+                v-if="store.chat.pending && !deckStreamTokens.length"
                 class="telemetry-thinking"
               >
-                <span class="thinking-pulse" />
-                <span>正在思考与组织回复…</span>
+                <span class="orca-spinner sm" />
+                <span>正在处理…</span>
               </div>
             </Transition>
 
             <Transition name="flow-item">
-              <div v-if="displayAnswerText" class="flow-assistant-row">
+              <div v-if="deckStreamTokens.length" class="flow-assistant-row">
                 <span class="flow-role ai">{{ assistantShortName }}</span>
                 <div class="telemetry-reply">
-                  <span>{{ displayAnswerText }}</span>
-                  <span v-if="store.chat.pending" class="stream-cursor" aria-hidden="true" />
+                  <span
+                    v-for="tok in deckStreamTokens"
+                    :key="tok.id"
+                    class="deck-stream-token"
+                  >{{ tok.text }}</span><span v-if="store.chat.pending" class="stream-cursor" aria-hidden="true" />
                 </div>
               </div>
             </Transition>
@@ -199,12 +220,41 @@
         </Transition>
       </main>
 
-      <!-- 右翼：在线设备 + 语音识别流水 + 当前模型 + 待确认 -->
+      <!-- 右翼：实时算力遥测 + 多端互联 + 日程/目标 + 声学与识别 -->
       <aside class="wing right">
-        <div class="wing-card card">
+        <div class="wing-card card hud-frame">
+          <div class="hud-head">
+            <span class="eyebrow mono">TELEMETRY</span>
+            <h3>算力遥测</h3>
+            <span class="badge mono tabular">{{ metrics.pingMs }}ms</span>
+          </div>
+          <div class="telemetry-grid">
+            <div class="tel-metric">
+              <div class="tel-row">
+                <span class="faint small mono">CPU</span>
+                <strong class="mono tabular">{{ metrics.cpuPct }}%</strong>
+              </div>
+              <svg class="sparkline" viewBox="0 0 120 26" preserveAspectRatio="none" aria-hidden="true">
+                <polyline class="spark-area" :points="cpuAreaPoints" />
+                <polyline class="spark-line" :points="cpuLinePoints" />
+              </svg>
+            </div>
+            <div class="tel-metric">
+              <div class="tel-row">
+                <span class="faint small mono">MEM</span>
+                <strong class="mono tabular">{{ metrics.memUsedGb }}/{{ metrics.memTotalGb }}G</strong>
+              </div>
+              <div class="tel-bar">
+                <div class="tel-bar-fill" :style="{ width: `${metrics.memPct}%` }" />
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="wing-card card hud-frame">
           <div class="hud-head">
             <span class="eyebrow mono">NODES</span>
-            <h3>在线设备</h3>
+            <h3>多端互联</h3>
             <span class="badge mono">{{ store.devices.length }}</span>
           </div>
           <div class="node-list">
@@ -213,37 +263,42 @@
               <span class="node-name">{{ d.name || d.id }}</span>
               <span class="faint small mono">{{ d.platform || 'desktop' }}</span>
             </div>
-          </div>
-        </div>
-
-        <div class="wing-card card">
-          <div class="hud-head">
-            <span class="eyebrow mono">VOICE LOG</span>
-            <h3>识别记录</h3>
-            <span class="badge mono">{{ heardHistory.length }}</span>
-          </div>
-          <div v-if="!heardHistory.length" class="muted small">唤醒词：{{ store.voice.wakeWord || '小坚果' }}</div>
-          <div v-else class="mini-list">
-            <div v-for="(h, i) in heardHistory" :key="i" class="heard-row small">
-              “{{ h.displayText || h.text || h }}”
+            <div v-for="ch in metrics.channels" :key="ch.id" class="node-item">
+              <span class="status-dot" :class="ch.connected ? 'online' : ''" />
+              <span class="node-name">{{ ch.name }}</span>
+              <span class="faint small mono">IM</span>
             </div>
           </div>
         </div>
 
-        <div class="wing-card card">
+        <div class="wing-card card hud-frame">
           <div class="hud-head">
-            <span class="eyebrow mono">MODEL</span>
-            <h3>当前引擎</h3>
+            <span class="eyebrow mono">STATUS</span>
+            <h3>管家与声学</h3>
+            <span class="badge mono tabular">{{ micDbText }}</span>
           </div>
-          <div class="small mono" style="color:var(--text-primary);">
-            {{ currentModelLabel || '默认模型' }}
-          </div>
-          <div class="faint small" style="margin-top:3px;">
-            权限：{{ store.chat.approvalMode === 'auto' ? '完全权限' : '需要确认' }}
+          <div class="mini-list">
+            <div class="mini-row">
+              <span class="status-dot" :class="store.voice.engaged ? 'online' : ''" />
+              <span class="mini-text">声纹锁人 · 3D-Speaker</span>
+              <span class="faint small">{{ store.voice.engaged ? '已锁定' : '待命' }}</span>
+            </div>
+            <div v-if="store.chat.goal" class="mini-row">
+              <span class="status-dot waiting" />
+              <span class="mini-text">目标：{{ store.chat.goal.title || '进行中' }}</span>
+            </div>
+            <div v-else-if="metrics.nextSchedule" class="mini-row">
+              <span class="status-dot online" />
+              <span class="mini-text">定时：{{ metrics.nextSchedule.name }}</span>
+              <span class="faint small mono">{{ metrics.nextSchedule.cron }}</span>
+            </div>
+            <div v-if="heardHistory.length" class="heard-row small">
+              最近：“{{ heardHistory[0].displayText || heardHistory[0].text || heardHistory[0] }}”
+            </div>
           </div>
         </div>
 
-        <div v-if="store.approvals.length" class="wing-card card urgent-card">
+        <div v-if="store.approvals.length" class="wing-card card hud-frame urgent-card">
           <div class="hud-head">
             <span class="eyebrow mono">APPROVALS</span>
             <h3>待确认</h3>
@@ -314,6 +369,7 @@
 import { ref, reactive, computed, watch, onMounted, onUnmounted } from 'vue';
 import { Activity, ShieldAlert, MonitorPlay, Sun, Moon, X, Settings } from 'lucide-vue-next';
 import BrandLogo from '../../components/BrandLogo.vue';
+import AgentIcon from '../../components/AgentIcon.vue';
 import ToastContainer from '../../components/ToastContainer.vue';
 import UiConfirm from '../../components/ui/UiConfirm.vue';
 import ThinkingBlock from '../../components/chat/ThinkingBlock.vue';
@@ -378,6 +434,12 @@ const voicePhase = computed(() => {
   if (!voice.running || voice.phase === 'loading') return 'loading';
   return voice.engaged ? 'listening' : 'idle';
 });
+const deckOpenedAt = Date.now();
+function isSessionMsg(m) {
+  const ts = new Date(m?.at || m?.createdAt || 0).getTime();
+  return Number.isFinite(ts) && ts >= deckOpenedAt;
+}
+
 function collectLatestAssistantTurn() {
   const msgs = store.chat.messages || [];
   const collected = [];
@@ -385,6 +447,7 @@ function collectLatestAssistantTurn() {
   for (let i = msgs.length - 1; i >= 0; i--) {
     const m = msgs[i];
     if (m.internal) continue;
+    if (!isSessionMsg(m)) break;
     if (m.role === 'user') break;
     if (m.role !== 'assistant' || m.kind !== 'text' || !m.text) continue;
     if (!targetRunId && m.runId) targetRunId = m.runId;
@@ -403,11 +466,38 @@ const liveAnswerText = computed(() => {
   return [committed, stream].filter(Boolean).join('\n');
 });
 const displayAnswerText = computed(() => liveAnswerText.value || lastAnswer.value);
+const deckStreamTokens = ref([]);
+let deckConsumedLen = 0;
+let deckTokenSeq = 0;
+watch(
+  displayAnswerText,
+  (val) => {
+    const text = String(val || '');
+    if (!text) {
+      deckStreamTokens.value = [];
+      deckConsumedLen = 0;
+      return;
+    }
+    if (text.length < deckConsumedLen || !text.startsWith(deckStreamTokens.value.map((t) => t.text).join(''))) {
+      const pieces = text.match(/(\s+|\S{1,3})/g) || [text];
+      deckStreamTokens.value = pieces.map((p) => ({ id: ++deckTokenSeq, text: p }));
+      deckConsumedLen = text.length;
+      return;
+    }
+    const delta = text.slice(deckConsumedLen);
+    if (!delta) return;
+    deckConsumedLen = text.length;
+    const pieces = delta.match(/(\s+|\S{1,3})/g) || [delta];
+    deckStreamTokens.value = [...deckStreamTokens.value, ...pieces.map((p) => ({ id: ++deckTokenSeq, text: p }))];
+  },
+  { immediate: true },
+);
 const isUserSpeakingLive = computed(() => Boolean(store.voice.engaged && voicePhase.value === 'listening' && String(store.voice.partial || '').trim()));
 const latestUserMessage = computed(() => {
   const msgs = store.chat.messages || [];
   for (let i = msgs.length - 1; i >= 0; i -= 1) {
     const m = msgs[i];
+    if (!isSessionMsg(m)) break;
     if (m.role === 'user' && m.text) return String(m.text).trim();
   }
   return '';
@@ -416,8 +506,12 @@ const activeUserUtterance = computed(() => {
   if (isUserSpeakingLive.value) return String(store.voice.partial || '').trim();
   return latestUserMessage.value;
 });
-const showFlowStage = computed(() => Boolean(hasTelemetry.value || displayAnswerText.value || isUserSpeakingLive.value));
-watch(() => [store.voice.enabled, store.voice.consoleOpen, store.voice.wakeReply, store.voice.edgeRate], playback.warm);
+const showFlowStage = computed(() => Boolean(store.chat.pending || displayAnswerText.value || activeUserUtterance.value));
+watch(
+  () => [store.voice.enabled, store.voice.consoleOpen, store.voice.wakeReply, store.voice.ttsProvider, store.voice.edgeVoice, store.voice.edgeRate],
+  playback.warm,
+  { immediate: true },
+);
 watch(
   () => store.voice.noiseSuppression,
   (level) => {
@@ -440,6 +534,65 @@ watch(
   },
   { immediate: true },
 );
+const activeProjects = computed(() =>
+  (store.projects || []).filter((p) => p.status !== 'archived').sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)))
+);
+const installedWorkers = computed(() =>
+  (store.workers || []).filter((w) => !w.builtin && w.installed)
+);
+const busyWorkerIds = computed(() => {
+  const set = new Set();
+  for (const t of activeTasks.value) {
+    if (['running', 'waiting'].includes(t.status) && t.worker) set.add(t.worker);
+  }
+  return set;
+});
+function projectRunningCount(p) {
+  const ids = new Set((p.sessions || []).map((s) => s.id));
+  return activeTasks.value.filter((t) => ['running', 'waiting'].includes(t.status) && (ids.has(t.id) || t.projectId === p.id)).length;
+}
+function shortAgentName(name) {
+  return String(name || '').replace(/\s+(Code|CLI|Harness)$/i, '').slice(0, 10);
+}
+
+const metrics = reactive({
+  cpuPct: 0,
+  memPct: 0,
+  memUsedGb: 0,
+  memTotalGb: 0,
+  pingMs: 0,
+  nextSchedule: null,
+  channels: [],
+});
+const cpuHistory = ref(Array(20).fill(0));
+const cpuLinePoints = computed(() =>
+  cpuHistory.value.map((v, i) => `${(i / 19) * 120},${24 - (Math.min(100, Math.max(0, v)) / 100) * 22}`).join(' ')
+);
+const cpuAreaPoints = computed(() => `0,26 ${cpuLinePoints.value} 120,26`);
+const micDbText = computed(() => {
+  const rms = Number(store.voice.level?.rms || 0);
+  if (rms <= 0.0005) return '-∞ dB';
+  const db = Math.max(-60, Math.min(0, Math.round(20 * Math.log10(rms))));
+  return `${db} dB`;
+});
+let metricsTimer = null;
+async function pollMetrics() {
+  if (store.bootState !== 'ready') return;
+  const t0 = performance.now();
+  try {
+    const res = await api('/api/system/metrics');
+    if (!res?.ok) return;
+    metrics.pingMs = Math.max(1, Math.round(performance.now() - t0));
+    metrics.cpuPct = res.cpuPct || 0;
+    metrics.memPct = res.memPct || 0;
+    metrics.memUsedGb = res.memUsedGb || 0;
+    metrics.memTotalGb = res.memTotalGb || 0;
+    metrics.nextSchedule = res.nextSchedule || null;
+    metrics.channels = Array.isArray(res.channels) ? res.channels : [];
+    cpuHistory.value = [...cpuHistory.value.slice(1), metrics.cpuPct];
+  } catch { /* ignore */ }
+}
+
 const activeTasks = computed(() =>
   (store.liveTasks.length ? store.liveTasks : (store.chat.sessions.tasks || [])).filter((t) =>
     ['running', 'waiting', 'idle'].includes(t.status)
@@ -612,6 +765,8 @@ onMounted(() => {
   clockTimer = setInterval(() => { clockText.value = fmtClock(); }, 1000);
   frameTimer = setInterval(() => { void pollBrowserFrame(); }, 1400);
   leaseTimer = setInterval(() => { void pingConsoleLease(); }, 3000);
+  metricsTimer = setInterval(() => { void pollMetrics(); }, 2200);
+  setTimeout(() => { void pollMetrics(); }, 800);
   window.addEventListener('keydown', onSpaceDown);
   window.addEventListener('keyup', onSpaceUp);
   window.addEventListener('focus', enterDeck);
@@ -625,6 +780,7 @@ onUnmounted(() => {
   clearInterval(clockTimer);
   clearInterval(frameTimer);
   clearInterval(leaseTimer);
+  clearInterval(metricsTimer);
   window.removeEventListener('keydown', onSpaceDown);
   window.removeEventListener('keyup', onSpaceUp);
   leaveDeck();
@@ -752,32 +908,213 @@ function closeDeck() {
 .voice-control { display: flex; align-items: center; gap: 8px; overflow-wrap: anywhere; }
 .voice-control:empty { display: none; }
 .deck-flow-stage {
-  width: min(650px, 100%);
+  width: min(680px, 100%);
   max-height: 240px;
   overflow-y: auto;
-  padding: 13px 16px;
-  background: var(--bg-glass);
-  backdrop-filter: blur(20px);
-  border: 1px solid var(--border-soft);
-  box-shadow: var(--shadow-sm);
+  padding: 6px 14px 10px;
+  background: transparent;
+  border: none;
+  box-shadow: none;
   display: flex;
   flex-direction: column;
+  align-items: stretch;
   gap: 10px;
-  transition: border-color 0.28s ease, box-shadow 0.28s ease, transform 0.28s var(--ease-out);
 }
 .deck-flow-stage.active {
-  border-color: var(--accent-border);
-  box-shadow: var(--shadow-md);
+  border-color: transparent;
+  box-shadow: none;
 }
-.flow-user-row,
+.flow-role {
+  flex: none;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 999px;
+  line-height: 1.5;
+  letter-spacing: 0.04em;
+}
+.flow-role.user {
+  background: rgba(148, 163, 184, 0.16);
+  color: var(--text-secondary);
+  border: 1px solid var(--border-soft);
+}
+.flow-role.ai {
+  background: var(--accent-soft);
+  color: var(--accent);
+  border: 1px solid var(--accent-border);
+}
+.flow-user-row {
+  align-self: flex-end;
+  max-width: 86%;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px 6px 8px;
+  border-radius: 12px;
+  background: var(--bg-muted);
+  border: 1px solid var(--border-soft);
+  font-size: 13px;
+  color: var(--text-secondary);
+  text-align: left;
+}
+.flow-user-text {
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
 .flow-assistant-row {
+  align-self: flex-start;
+  width: 100%;
   display: flex;
   align-items: flex-start;
   gap: 10px;
+  padding: 10px 14px;
+  border-radius: 12px;
+  background: var(--bg-glass);
+  border: 1px solid var(--border-soft);
+  border-left: 2.5px solid var(--accent);
+  backdrop-filter: blur(14px);
+  text-align: left;
 }
-.flow-user-row {
-  padding-bottom: 8px;
-  border-bottom: 1px solid var(--border-soft);
+.flow-assistant-row .telemetry-reply {
+  flex: 1;
+  min-width: 0;
+  font-size: 14.5px;
+  line-height: 1.68;
+  color: var(--text-primary);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  letter-spacing: 0.015em;
+}
+.deck-stream-token {
+  display: inline;
+  animation: deckTokenReveal 0.36s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+/* J.A.R.V.I.S. 工业仪表盘四角准星与炫酷遥测样式 */
+.hud-frame {
+  position: relative;
+  background: rgba(22, 22, 22, 0.68);
+  backdrop-filter: blur(12px);
+}
+.hud-frame::before,
+.hud-frame::after {
+  content: '';
+  position: absolute;
+  width: 8px;
+  height: 8px;
+  pointer-events: none;
+  border-color: var(--working);
+  opacity: 0.45;
+}
+.hud-frame::before {
+  top: -1px;
+  left: -1px;
+  border-top: 1.5px solid;
+  border-left: 1.5px solid;
+  border-top-left-radius: 4px;
+}
+.hud-frame::after {
+  bottom: -1px;
+  right: -1px;
+  border-bottom: 1.5px solid;
+  border-right: 1.5px solid;
+  border-bottom-right-radius: 4px;
+}
+.proj-hud-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+}
+.hud-agent-icons {
+  margin-left: auto;
+  display: inline-flex;
+  gap: 3px;
+}
+.agent-matrix {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 5px;
+}
+.agent-cell {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 7px;
+  border-radius: 6px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-soft);
+  font-size: 11px;
+  color: var(--text-secondary);
+  transition: border-color 0.2s ease, box-shadow 0.2s ease;
+}
+.agent-cell.busy {
+  border-color: var(--working);
+  color: var(--text-primary);
+  box-shadow: 0 0 10px var(--working-soft);
+}
+.agent-cell-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.telemetry-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+.tel-metric {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.tel-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11.5px;
+}
+.sparkline {
+  width: 100%;
+  height: 26px;
+  display: block;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.025);
+}
+.spark-line {
+  fill: none;
+  stroke: var(--working);
+  stroke-width: 1.6;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+.spark-area {
+  fill: var(--working-soft);
+  stroke: none;
+}
+.tel-bar {
+  height: 5px;
+  border-radius: 999px;
+  background: var(--bg-elevated);
+  overflow: hidden;
+}
+.tel-bar-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--working), var(--success));
+  transition: width 0.4s var(--ease-out);
+}
+@keyframes deckTokenReveal {
+  0% {
+    opacity: 0;
+    filter: blur(4px);
+  }
+  100% {
+    opacity: 1;
+    filter: blur(0);
+  }
 }
 .flow-role {
   flex: none;

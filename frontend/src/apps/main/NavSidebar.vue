@@ -1,303 +1,300 @@
 <template>
-  <aside class="sidebar" :class="{ collapsed }">
-    <div class="sidebar-top">
-      <div class="brand" @click="collapsed && $emit('toggle-collapse')">
-        <BrandLogo :size="28" />
-        <div v-if="!collapsed" class="brand-text">
-          <strong>{{ assistantName }}</strong>
-          <span class="mono">NUTBOT</span>
-        </div>
-      </div>
-      <button
-        class="btn ghost sm icon-btn"
-        type="button"
-        :title="collapsed ? '展开导航' : '收起导航'"
-        @click="$emit('toggle-collapse')"
-      >
-        <PanelLeftClose v-if="!collapsed" :size="16" />
-        <PanelLeftOpen v-else :size="16" />
-      </button>
-    </div>
-
-    <nav class="nav-list" aria-label="主导航">
+  <aside
+    class="icon-rail"
+    :class="{ expanded: railExpanded }"
+    aria-label="主导航"
+  >
+    <nav class="rail-nav">
       <button
         v-for="item in navItems"
         :key="item.id"
         type="button"
-        class="nav-item"
+        class="rail-btn"
         :class="{ active: activeRoute === item.id }"
-        :title="collapsed ? item.label : ''"
+        :data-tip="railExpanded ? null : item.label"
+        :aria-label="item.label"
         @click="$emit('navigate', item.id)"
       >
-        <component :is="item.icon" :size="17" class="nav-icon" />
-        <template v-if="!collapsed">
-          <span class="nav-label">{{ item.label }}</span>
-          <span v-if="item.badge" class="nav-badge" :class="item.badgeTone">{{ item.badge }}</span>
-        </template>
-        <span v-else-if="item.badge" class="nav-dot" :class="item.badgeTone" />
+        <span class="rail-ic-wrap">
+          <component :is="item.icon" :size="17" :stroke-width="1.8" />
+          <span v-if="item.badge" class="rail-dot" :class="item.badgeTone" />
+        </span>
+        <span v-if="railExpanded" class="rail-label">{{ item.shortLabel }}</span>
       </button>
     </nav>
 
-    <div class="sidebar-foot">
+    <div class="rail-foot">
+      <button
+        v-if="activeRoute === 'assistant'"
+        type="button"
+        class="rail-btn foot-btn"
+        :data-tip="railExpanded ? null : (sidebarOpen ? '收起项目栏' : '展开项目栏')"
+        :aria-label="sidebarOpen ? '收起项目栏' : '展开项目栏'"
+        @click="$emit('toggle-sidebar')"
+      >
+        <PanelLeftClose v-if="sidebarOpen" :size="16" :stroke-width="1.8" />
+        <PanelLeftOpen v-else :size="16" :stroke-width="1.8" />
+        <span v-if="railExpanded" class="rail-label">项目栏</span>
+      </button>
+
       <button
         type="button"
-        class="foot-btn deck-btn"
-        :title="collapsed ? '打开中控台' : ''"
+        class="rail-btn foot-btn"
+        :data-tip="railExpanded ? null : '中控台'"
+        aria-label="中控台"
         @click="$emit('open-deck')"
       >
-        <Orbit :size="16" class="deck-ic" />
-        <span v-if="!collapsed">中控台</span>
-        <ChevronRight v-if="!collapsed" :size="14" class="faint" style="margin-left:auto;" />
+        <Orbit :size="16" :stroke-width="1.8" />
+        <span v-if="railExpanded" class="rail-label">中控</span>
       </button>
 
       <button
         type="button"
-        class="foot-btn"
-        :title="collapsed ? deviceSummary : '管理连接设备'"
-        @click="$emit('navigate', 'connect')"
-      >
-        <span class="status-dot" :class="onlineCount > 0 ? 'online' : ''" />
-        <span v-if="!collapsed" class="device-text">{{ deviceSummary }}</span>
-      </button>
-
-      <button
-        type="button"
-        class="foot-btn"
-        :title="theme === 'dark' ? '切换浅色主题' : '切换深色主题'"
+        class="rail-btn foot-btn"
+        :data-tip="railExpanded ? null : (theme === 'dark' ? '切换浅色主题' : '切换深色主题')"
+        :aria-label="theme === 'dark' ? '切换浅色主题' : '切换深色主题'"
         @click="toggleTheme"
       >
-        <Sun v-if="theme === 'dark'" :size="16" />
-        <Moon v-else :size="16" />
-        <span v-if="!collapsed">{{ theme === 'dark' ? '浅色主题' : '深色主题' }}</span>
+        <Sun v-if="theme === 'dark'" :size="16" :stroke-width="1.8" />
+        <Moon v-else :size="16" :stroke-width="1.8" />
+        <span v-if="railExpanded" class="rail-label">{{ theme === 'dark' ? '浅色' : '深色' }}</span>
+      </button>
+
+      <button
+        type="button"
+        class="rail-btn foot-btn"
+        :class="{ active: activeRoute === 'settings' }"
+        :data-tip="railExpanded ? null : '设置'"
+        aria-label="设置"
+        @click="$emit('navigate', 'settings')"
+      >
+        <Settings :size="16" :stroke-width="1.8" />
+        <span v-if="railExpanded" class="rail-label">设置</span>
+      </button>
+
+      <button
+        type="button"
+        class="rail-btn foot-btn rail-collapse-btn"
+        :data-tip="railExpanded ? null : '展开导航栏'"
+        :aria-label="railExpanded ? '收起导航栏' : '展开导航栏'"
+        @click="toggleRail"
+      >
+        <ChevronsLeft v-if="railExpanded" :size="15" :stroke-width="1.8" />
+        <ChevronsRight v-else :size="15" :stroke-width="1.8" />
+        <span v-if="railExpanded" class="rail-label">收起</span>
       </button>
     </div>
   </aside>
 </template>
 
 <script setup>
-import { computed } from 'vue';
+import { ref, computed } from 'vue';
 import {
-  PanelLeftClose, PanelLeftOpen, MessageSquare, FolderKanban, ShieldAlert, Workflow,
-  Brain, Cpu, Clock, Link2, Settings, Orbit, ChevronRight, Sun, Moon,
+  Layers, Bot, Brain, Clock, Cpu, Laptop,
+  Orbit, Sun, Moon, Settings, PanelLeftClose, PanelLeftOpen,
+  ChevronsLeft, ChevronsRight,
 } from 'lucide-vue-next';
 import { store } from '../../composables/useAppStore.js';
 import { useTheme } from '../../composables/useTheme.js';
-import BrandLogo from '../../components/BrandLogo.vue';
 
 defineProps({
   activeRoute: { type: String, default: 'assistant' },
-  collapsed: { type: Boolean, default: false },
+  sidebarOpen: { type: Boolean, default: true },
 });
 
-defineEmits(['navigate', 'toggle-collapse', 'open-deck']);
+defineEmits(['navigate', 'toggle-sidebar', 'open-deck']);
 
 const { theme, toggleTheme } = useTheme();
 
-const assistantName = computed(() => store.harness?.profile?.name || '坚果助手');
+const RAIL_STORAGE_KEY = 'n0ts:railExpanded';
+function readInitialRailExpanded() {
+  try {
+    const raw = localStorage.getItem(RAIL_STORAGE_KEY);
+    if (raw === null) return true; // 默认展开
+    return raw !== '0' && raw !== 'false';
+  } catch {
+    return true;
+  }
+}
+
+const railExpanded = ref(readInitialRailExpanded());
+
+function toggleRail() {
+  railExpanded.value = !railExpanded.value;
+  try {
+    localStorage.setItem(RAIL_STORAGE_KEY, railExpanded.value ? '1' : '0');
+  } catch {}
+}
+
 const approvalsCount = computed(() => (store.approvals || []).length);
 const runningTasksCount = computed(() =>
   (store.liveTasks || []).filter((t) => ['running', 'waiting'].includes(t.status)).length
 );
-const onlineCount = computed(() => (store.devices || []).filter((d) => d.online !== false).length);
-const deviceSummary = computed(() =>
-  onlineCount.value ? `${onlineCount.value} 台设备在线` : '本机运行中'
-);
 
 const navItems = computed(() => [
-  { id: 'assistant', label: '对话', icon: MessageSquare },
-  { id: 'projects', label: '项目', icon: FolderKanban },
   {
-    id: 'approvals',
-    label: '审批',
-    icon: ShieldAlert,
-    badge: approvalsCount.value || 0,
-    badgeTone: 'warn',
+    id: 'assistant',
+    label: '工作台',
+    shortLabel: '对话',
+    icon: Layers,
+    badge: approvalsCount.value || runningTasksCount.value || 0,
+    badgeTone: approvalsCount.value ? 'warn' : 'working',
   },
-  {
-    id: 'tasks',
-    label: '任务与执行',
-    icon: Workflow,
-    badge: runningTasksCount.value || 0,
-    badgeTone: 'accent',
-  },
-  { id: 'memory', label: '记忆', icon: Brain },
-  { id: 'models', label: '模型与员工', icon: Cpu },
-  { id: 'automation', label: '自动化', icon: Clock },
-  { id: 'connect', label: '连接', icon: Link2 },
-  { id: 'settings', label: '设置', icon: Settings },
+  { id: 'assistant-profile', label: '我的助理', shortLabel: '助理', icon: Bot },
+  { id: 'memory', label: '长期记忆', shortLabel: '记忆', icon: Brain },
+  { id: 'automation', label: '自动化与定时', shortLabel: '定时', icon: Clock },
+  { id: 'models', label: '模型与引擎', shortLabel: '引擎', icon: Cpu },
+  { id: 'connect', label: '多设备与渠道', shortLabel: '设备', icon: Laptop },
 ]);
 </script>
 
 <style scoped>
-.sidebar {
-  width: 232px;
+.icon-rail {
+  width: var(--rail-w, 46px);
   flex: none;
-  background: var(--bg-sidebar);
-  border-right: 1px solid var(--border);
+  background: var(--bg-rail);
+  border-right: 1px solid var(--border-soft);
   display: flex;
   flex-direction: column;
-  padding: 14px 10px;
-  gap: 14px;
-  transition: width 0.2s var(--ease-out);
-  overflow: hidden;
+  align-items: center;
+  padding: 8px 0;
+  gap: 6px;
+  z-index: 20;
+  user-select: none;
+  transition: width 0.18s var(--ease-out);
 }
-.sidebar.collapsed {
+.icon-rail.expanded {
   width: 62px;
-  align-items: center;
 }
-.sidebar-top {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 2px 4px;
-}
-.brand {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  min-width: 0;
-  cursor: pointer;
-}
-.brand-icon {
-  width: 26px;
-  height: 26px;
-  border-radius: 7px;
-  flex: none;
-}
-.brand-text {
-  display: flex;
-  flex-direction: column;
-  line-height: 1.15;
-}
-.brand-text strong {
-  font-size: 14px;
-  font-weight: 650;
-}
-.brand-text span {
-  font-size: 9.5px;
-  letter-spacing: 0.14em;
-  color: var(--text-muted);
-}
-.icon-btn {
-  width: 30px;
-  height: 30px;
-  padding: 0;
-}
-.nav-list {
+
+.rail-nav {
   flex: 1;
+  min-height: 0;
   display: flex;
   flex-direction: column;
-  gap: 3px;
-  overflow-y: auto;
-}
-.nav-item {
-  position: relative;
-  display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 3px;
   width: 100%;
-  height: 38px;
-  padding: 0 11px;
-  border-radius: var(--radius-sm);
-  color: var(--text-secondary);
-  font-size: 13.5px;
-  font-weight: 500;
-  text-align: left;
-  transition: background 0.14s ease, color 0.14s ease;
+  padding: 0 5px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-width: none;
 }
-.collapsed .nav-item {
+.rail-nav::-webkit-scrollbar {
+  display: none;
+}
+
+.rail-foot {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  width: 100%;
+  padding: 7px 5px 0;
+  border-top: 1px solid var(--border-soft);
+}
+
+.rail-btn {
+  position: relative;
+  width: 34px;
+  height: 34px;
+  border-radius: 8px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
   justify-content: center;
-  padding: 0;
+  gap: 3px;
+  color: var(--text-muted);
+  flex: none;
+  transition: background 0.14s ease, color 0.14s ease, width 0.18s var(--ease-out), height 0.18s var(--ease-out);
 }
-.nav-item:hover {
+.icon-rail.expanded .rail-btn {
+  width: 50px;
+  height: 44px;
+  padding: 4px 2px;
+}
+.icon-rail.expanded .rail-btn.foot-btn {
+  height: 38px;
+  gap: 2px;
+}
+.rail-btn:hover {
   background: var(--bg-hover);
   color: var(--text-primary);
 }
-.nav-item.active {
-  background: var(--bg-surface);
+.rail-btn.active {
+  background: var(--bg-elevated);
   color: var(--text-primary);
-  box-shadow: var(--shadow-xs);
 }
-.nav-item.active .nav-icon {
-  color: var(--accent);
+
+.rail-ic-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 1;
 }
-.nav-icon {
-  flex: none;
+
+.rail-label {
+  font-size: 10px;
+  line-height: 1.1;
+  font-weight: 500;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+  opacity: 0.88;
 }
-.nav-label {
-  flex: 1;
+.rail-btn.active .rail-label,
+.rail-btn:hover .rail-label {
+  opacity: 1;
 }
-.nav-badge {
-  min-width: 19px;
-  height: 19px;
-  padding: 0 6px;
-  border-radius: 999px;
-  display: grid;
-  place-items: center;
-  font-size: 11px;
-  font-weight: 600;
+
+.rail-collapse-btn {
+  margin-top: 2px;
+  opacity: 0.78;
 }
-.nav-badge.warn {
-  background: var(--warning);
-  color: #fff;
+.rail-collapse-btn:hover {
+  opacity: 1;
 }
-.nav-badge.accent {
-  background: var(--accent-soft);
-  color: var(--accent);
-}
-.nav-dot {
+
+/* 仅在收起状态显示悬停提示标签 */
+.rail-btn[data-tip]::after {
+  content: attr(data-tip);
   position: absolute;
-  top: 7px;
-  right: 8px;
-  width: 7px;
-  height: 7px;
+  left: calc(100% + 10px);
+  top: 50%;
+  transform: translateY(-50%) translateX(-4px);
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-strong);
+  color: var(--text-primary);
+  font-size: 11.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.12s ease, transform 0.12s ease;
+  box-shadow: var(--shadow-sm);
+  z-index: 200;
+}
+.rail-btn[data-tip]:hover::after {
+  opacity: 1;
+  transform: translateY(-50%) translateX(0);
+}
+
+.rail-dot {
+  position: absolute;
+  top: -2px;
+  right: -3px;
+  width: 6px;
+  height: 6px;
   border-radius: 50%;
 }
-.nav-dot.warn { background: var(--warning); }
-.nav-dot.accent { background: var(--accent); }
-
-.sidebar-foot {
-  border-top: 1px solid var(--border-soft);
-  padding-top: 10px;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
+.rail-dot.working {
+  background: var(--working);
+  box-shadow: 0 0 0 2px var(--bg-rail);
 }
-.foot-btn {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  width: 100%;
-  height: 34px;
-  padding: 0 10px;
-  border-radius: var(--radius-sm);
-  color: var(--text-secondary);
-  font-size: 12.5px;
-  text-align: left;
-  transition: background 0.14s ease, color 0.14s ease;
-}
-.collapsed .foot-btn {
-  justify-content: center;
-  padding: 0;
-}
-.foot-btn:hover {
-  background: var(--bg-hover);
-  color: var(--text-primary);
-}
-.deck-btn {
-  border: 1px solid var(--accent-border);
-  background: var(--accent-soft);
-  color: var(--text-primary);
-  font-weight: 500;
-}
-.deck-ic {
-  color: var(--accent);
-  flex: none;
-}
-.device-text {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+.rail-dot.warn {
+  background: var(--warning);
+  box-shadow: 0 0 0 2px var(--bg-rail);
 }
 </style>

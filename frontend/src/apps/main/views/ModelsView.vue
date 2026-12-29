@@ -1,9 +1,9 @@
 <template>
-  <div class="page-view">
+  <div ref="scrollRef" class="page-view">
     <header class="page-head">
       <div>
-        <h2>模型、外部执行引擎与员工</h2>
-        <p class="muted small">管理对话模型服务商、可调度的本机外部 Agent CLI（Codex / OpenCode / Claude Code 等）与固定员工</p>
+        <h2>模型与外部 Harness</h2>
+        <p class="muted small">配置对话模型服务商、管理本机已安装的外部 Agent Harness（Codex / Claude Code / Gemini / DeepSeek 等）与决策圆桌</p>
       </div>
       <button class="btn ghost sm" type="button" @click="loadAll">
         <RefreshCw :size="14" /> 刷新
@@ -15,10 +15,7 @@
         对话模型 ({{ configuredProviders.length }})
       </button>
       <button type="button" class="tab-btn" :class="{ active: tab === 'workers' }" @click="tab = 'workers'">
-        外部执行引擎 ({{ workers.length }})
-      </button>
-      <button type="button" class="tab-btn" :class="{ active: tab === 'team' }" @click="tab = 'team'">
-        固定员工 ({{ employees.length }})
+        外部 Harness ({{ readyWorkers.length }}/{{ workers.filter((w) => !w.builtin).length }})
       </button>
       <button type="button" class="tab-btn" :class="{ active: tab === 'roundtable' }" @click="tab = 'roundtable'">
         决策圆桌
@@ -65,6 +62,7 @@
         <div v-for="p in filteredConfigured" :key="p.id" class="card p-card">
           <div class="p-head">
             <div class="p-title-wrap">
+              <AgentIcon :name="p.id || p.name" :size="18" boxed />
               <strong class="p-title">{{ p.name || p.id }}</strong>
               <span v-if="defaultModel?.provider === p.id" class="badge accent">默认</span>
             </div>
@@ -101,68 +99,183 @@
       </div>
     </div>
 
-    <!-- 外部执行引擎 -->
-    <div v-else-if="tab === 'workers'">
-      <div class="worker-toolbar">
-        <div class="worker-filters">
-          <button type="button" class="tab-btn" :class="{ active: workerFilter === 'all' }" @click="workerFilter = 'all'">
-            全部 ({{ workers.length }})
+    <!-- 外部 Harness（三态清晰分组：已就绪可用 / 已安装待登录 / 未安装 + 项目默认配置 + 一键测试） -->
+    <div v-else-if="tab === 'workers'" class="harness-page">
+      <!-- 顶部默认项目 Harness 配置 + 一键全测 -->
+      <div class="card harness-top-bar">
+        <div class="harness-default-box">
+          <div class="harness-default-label">
+            <strong>项目默认 Harness</strong>
+            <span class="muted small">复杂项目任务未显式指定 Agent 时，默认优先交给它执行</span>
+          </div>
+          <UiSelect
+            style="width: 240px;"
+            size="sm"
+            :model-value="defaultWorkerId"
+            :options="defaultWorkerOptions"
+            @update:model-value="onSelectDefaultWorker"
+          />
+        </div>
+        <div class="harness-top-actions">
+          <button
+            class="btn primary sm"
+            type="button"
+            :disabled="testingAll || !readyWorkers.length"
+            @click="testAllWorkers"
+          >
+            {{ testingAll ? `测试中 (${testProgress.done}/${testProgress.total})…` : '一键测试全部' }}
           </button>
-          <button type="button" class="tab-btn" :class="{ active: workerFilter === 'installed' }" @click="workerFilter = 'installed'">
-            已安装 ({{ workers.filter((w) => w.installed).length }})
-          </button>
-          <button type="button" class="tab-btn" :class="{ active: workerFilter === 'domestic' }" @click="workerFilter = 'domestic'">
-            国内 CLI ({{ workers.filter((w) => w.region === 'domestic').length }})
-          </button>
-          <button type="button" class="tab-btn" :class="{ active: workerFilter === 'international' }" @click="workerFilter = 'international'">
-            海外 CLI ({{ workers.filter((w) => w.region === 'international').length }})
+          <button class="btn ghost sm" type="button" @click="refreshWorkers">
+            <RefreshCw :size="13" /> 重新检测本机
           </button>
         </div>
-        <button class="btn ghost sm" type="button" @click="refreshWorkers">
-          <RefreshCw :size="13" /> 重新检测本机
-        </button>
       </div>
 
-      <div class="cards-grid">
-        <div v-for="w in filteredWorkers" :key="w.id" class="card p-card">
-          <div class="p-head">
-            <div class="p-title-wrap">
-              <strong class="p-title">{{ w.name }}</strong>
-              <span v-if="w.region === 'domestic'" class="badge">国产</span>
-              <span v-else-if="w.region === 'international'" class="badge">海外</span>
-              <span v-if="w.isDefault" class="badge accent">默认</span>
+      <!-- 分组 1：已就绪可用 -->
+      <section class="harness-group">
+        <div class="hg-head">
+          <span class="hg-dot ready" />
+          <h3>已就绪可用</h3>
+          <span class="badge success">{{ readyWorkers.length }}</span>
+          <span class="muted small">已安装且鉴权通过，可直接用于项目开发</span>
+        </div>
+
+        <div v-if="!readyWorkers.length" class="card empty-card muted small">
+          暂未检测到可直接使用的外部 Harness，请先在下方登录或安装。
+        </div>
+
+        <div v-else class="card hg-list">
+          <div v-for="w in readyWorkers" :key="w.id" class="hg-row">
+            <div class="hg-main">
+              <AgentIcon :name="w.id" :size="18" boxed />
+              <div class="hg-info">
+                <div class="hg-title-line">
+                  <strong>{{ w.name }}</strong>
+                  <span v-if="w.version" class="mono faint small">v{{ shortVersion(w.version) }}</span>
+                  <span v-if="w.region === 'domestic'" class="badge">国产</span>
+                  <span v-else-if="w.region === 'international'" class="badge">海外</span>
+                  <span v-if="w.isDefault" class="badge accent">项目默认</span>
+                  <span v-if="!w.enabled" class="badge warn">已停用</span>
+                </div>
+                <div class="hg-sub-line small muted">
+                  <span>{{ w.auth?.detail || w.description }}</span>
+                </div>
+                <div v-if="workerTests[w.id]" class="hg-test-line small" :class="workerTests[w.id].ok ? 'ok' : 'err'">
+                  <span v-if="workerTests[w.id].testing">正在发起真实连通性测试…</span>
+                  <span v-else-if="workerTests[w.id].ok">
+                    ✓ {{ workerTests[w.id].detail || '通畅' }}（{{ fmtMs(workerTests[w.id].latencyMs) }}）
+                  </span>
+                  <span v-else>
+                    ✕ 异常：{{ workerTests[w.id].error }}（{{ fmtMs(workerTests[w.id].latencyMs) }}）
+                  </span>
+                </div>
+              </div>
             </div>
-            <span
-              class="badge version-badge"
-              :class="w.available || w.builtin ? 'success' : ''"
-              :title="w.version ? `已安装 ${w.version}` : (w.builtin ? '内置' : (w.installed ? '已安装' : '未安装'))"
-            >
-              {{ w.builtin ? '内置' : w.installed ? (w.version ? `已安装 ${shortVersion(w.version)}` : '已安装') : '未安装' }}
-            </span>
-          </div>
 
-          <p class="muted small" style="margin:0;">{{ w.description }}</p>
-
-          <div v-if="!w.builtin" class="worker-meta">
-            <div v-if="w.command" class="faint small mono">CLI: {{ w.command }} · {{ w.vendor }}</div>
-            <div v-if="w.installed && w.auth" class="auth-row">
-              <span
-                class="badge"
-                :class="['logged_in', 'api_key', 'gateway', 'ready'].includes(w.auth.status) ? 'success' : 'warn'"
+            <div class="hg-actions">
+              <button
+                v-if="workerTests[w.id] && !workerTests[w.id].testing && !workerTests[w.id].ok"
+                class="btn primary sm"
+                type="button"
+                :disabled="repairingId === w.id"
+                @click="repairWorker(w)"
               >
-                {{ w.auth.label }}
-              </span>
-              <span class="faint small" style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;" :title="w.auth.detail">
-                {{ w.auth.detail }}
-              </span>
-            </div>
-            <div v-else-if="!w.installed && w.installHint" class="faint small mono" style="word-break:break-all;">
-              安装: {{ w.installHint }}
+                {{ repairingId === w.id ? '修复中…' : '修复 / 重装' }}
+              </button>
+              <button
+                class="btn sm"
+                type="button"
+                :disabled="Boolean(workerTests[w.id]?.testing) || repairingId === w.id"
+                @click="testSingleWorker(w)"
+              >
+                {{ workerTests[w.id]?.testing ? '测试中…' : '测试' }}
+              </button>
+              <button
+                v-if="!w.isDefault && w.enabled"
+                class="btn ghost sm"
+                type="button"
+                @click="setDefaultWorker(w)"
+              >
+                设为默认
+              </button>
+              <button v-if="w.auth?.canLogin" class="btn ghost sm" type="button" @click="loginWorker(w)">
+                重新登录
+              </button>
+              <button class="btn ghost sm" type="button" @click="toggleWorkerEnabled(w)">
+                {{ w.enabled ? '停用' : '启用' }}
+              </button>
             </div>
           </div>
+        </div>
+      </section>
 
-          <div v-if="!w.builtin" class="p-actions" style="flex-wrap:wrap; margin-top:auto;">
-            <template v-if="!w.installed">
+      <!-- 分组 2：已安装但待登录 -->
+      <section v-if="needLoginWorkers.length" class="harness-group">
+        <div class="hg-head">
+          <span class="hg-dot warn" />
+          <h3>已安装 · 待登录</h3>
+          <span class="badge warn">{{ needLoginWorkers.length }}</span>
+          <span class="muted small">本机已安装 CLI，完成登录后即可启用</span>
+        </div>
+
+        <div class="card hg-list">
+          <div v-for="w in needLoginWorkers" :key="w.id" class="hg-row">
+            <div class="hg-main">
+              <AgentIcon :name="w.id" :size="18" boxed />
+              <div class="hg-info">
+                <div class="hg-title-line">
+                  <strong>{{ w.name }}</strong>
+                  <span v-if="w.version" class="mono faint small">v{{ shortVersion(w.version) }}</span>
+                  <span class="badge warn">待登录</span>
+                </div>
+                <div class="hg-sub-line small muted">
+                  {{ w.auth?.detail || '需要运行登录命令完成认证' }}
+                </div>
+              </div>
+            </div>
+            <div class="hg-actions">
+              <button v-if="w.auth?.canLogin" class="btn primary sm" type="button" @click="loginWorker(w)">
+                去登录
+              </button>
+              <button class="btn ghost sm" type="button" @click="refreshWorkers">检测状态</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 分组 3：未安装（可折叠，保持页面清爽） -->
+      <section v-if="uninstalledWorkers.length" class="harness-group">
+        <div class="hg-head">
+          <span class="hg-dot muted" />
+          <h3>未安装</h3>
+          <span class="badge">{{ uninstalledWorkers.length }}</span>
+          <button
+            type="button"
+            class="btn ghost sm"
+            style="margin-left:auto;"
+            @click="showUninstalled = !showUninstalled"
+          >
+            {{ showUninstalled ? '收起列表' : `展开可安装列表 (${uninstalledWorkers.length})` }}
+          </button>
+        </div>
+
+        <div v-if="showUninstalled" class="card hg-list">
+          <div v-for="w in uninstalledWorkers" :key="w.id" class="hg-row">
+            <div class="hg-main">
+              <AgentIcon :name="w.id" :size="18" boxed />
+              <div class="hg-info">
+                <div class="hg-title-line">
+                  <strong>{{ w.name }}</strong>
+                  <span v-if="w.region === 'domestic'" class="badge">国产</span>
+                  <span v-else-if="w.region === 'international'" class="badge">海外</span>
+                </div>
+                <div class="hg-sub-line small muted">
+                  {{ w.description }}
+                  <span v-if="w.installHint" class="mono faint"> · {{ w.installHint }}</span>
+                </div>
+              </div>
+            </div>
+            <div class="hg-actions">
               <button
                 v-if="w.canInstall"
                 class="btn primary sm"
@@ -175,81 +288,13 @@
               <button v-if="w.installHint" class="btn ghost sm" type="button" @click="copyInstallCmd(w)">
                 复制命令
               </button>
-              <a
-                v-if="w.install?.url"
-                class="btn ghost sm"
-                :href="w.install.url"
-                target="_blank"
-                rel="noreferrer"
-              >
-                官网文档
+              <a v-if="w.install?.url" class="btn ghost sm" :href="w.install.url" target="_blank" rel="noreferrer">
+                官网
               </a>
-            </template>
-            <template v-else>
-              <button
-                v-if="w.auth?.canLogin"
-                class="btn sm"
-                :class="w.auth?.status === 'not_logged_in' ? 'primary' : 'ghost'"
-                type="button"
-                @click="loginWorker(w)"
-              >
-                {{ w.auth?.status === 'not_logged_in' ? '去登录' : '重新登录' }}
-              </button>
-              <button
-                v-if="w.available && !w.isDefault"
-                class="btn ghost sm"
-                type="button"
-                @click="setDefaultWorker(w)"
-              >
-                设为默认
-              </button>
-              <button class="btn ghost sm" type="button" @click="toggleWorkerEnabled(w)">
-                {{ w.enabled ? '停用' : '启用' }}
-              </button>
-            </template>
+            </div>
           </div>
         </div>
-      </div>
-    </div>
-
-    <!-- 固定员工 -->
-    <div v-else-if="tab === 'team'">
-      <div class="worker-toolbar">
-        <span class="muted small">可为不同岗位员工绑定专属对话模型或外部 CLI 执行引擎</span>
-        <button class="btn primary sm" type="button" @click="openCreateEmployee">
-          <Plus :size="14" /> 聘用员工
-        </button>
-      </div>
-      <div class="cards-grid">
-        <div v-for="emp in employees" :key="emp.id" class="card p-card">
-          <div class="p-head">
-            <strong>{{ emp.name }}</strong>
-            <span class="badge accent">{{ emp.role || emp.id }}</span>
-          </div>
-          <p class="muted small" style="margin:0;">{{ emp.description || emp.instructions?.slice(0, 100) }}</p>
-          <div class="field" style="margin-top:auto;">
-            <span class="faint small">绑定执行引擎</span>
-            <UiSelect
-              :model-value="emp.engine || 'auto'"
-              size="sm"
-              :options="[
-                { value: 'auto', label: '跟随默认' },
-                { value: 'builtin', label: '内置执行器' },
-                ...workers.filter((x) => !x.builtin).map((w) => ({
-                  value: w.id,
-                  label: `${w.name} (${w.installed ? '已安装' : '未安装'})`,
-                })),
-              ]"
-              @update:model-value="(val) => updateEmployeeEngine(emp, val)"
-            />
-          </div>
-          <div class="faint small mono">模型：{{ emp.modelLabel || emp.model?.model || '跟随默认' }}</div>
-          <div class="p-actions">
-            <button class="btn ghost sm" type="button" @click="openEditEmployee(emp)">编辑</button>
-            <button class="btn ghost sm danger-text" type="button" @click="removeEmployee(emp)">解雇</button>
-          </div>
-        </div>
-      </div>
+      </section>
     </div>
 
     <!-- 决策圆桌 -->
@@ -498,12 +543,16 @@ import { RefreshCw, Plus } from 'lucide-vue-next';
 import { refreshQuickModels } from '../../../composables/useAppStore.js';
 import { api } from '../../../services/api.js';
 import { toast } from '../../../composables/useToast.js';
+import { useKeepScroll } from '../../../composables/useKeepScroll.js';
 import { confirmDialog } from '../../../composables/useConfirm.js';
 import UiSelect from '../../../components/ui/UiSelect.vue';
 import UiSwitch from '../../../components/ui/UiSwitch.vue';
 import UiCheckbox from '../../../components/ui/UiCheckbox.vue';
+import AgentIcon from '../../../components/AgentIcon.vue';
 
 const tab = ref('models');
+const scrollRef = ref(null);
+useKeepScroll(scrollRef);
 const allProviders = ref([]);
 const defaultModel = ref(null);
 const providerSearch = ref('');
@@ -511,8 +560,12 @@ const balances = ref([]);
 const gatewayInfo = ref(null);
 
 const workers = ref([]);
-const workerFilter = ref('all');
 const installingId = ref('');
+const repairingId = ref('');
+const showUninstalled = ref(false);
+const workerTests = ref({});
+const testingAll = ref(false);
+const testProgress = ref({ done: 0, total: 0 });
 const employees = ref([]);
 const toolOptions = ref([]);
 const rtEnabled = ref(false);
@@ -546,12 +599,138 @@ const filteredConfigured = computed(() => {
   );
 });
 
-const filteredWorkers = computed(() => {
-  if (workerFilter.value === 'installed') return workers.value.filter((w) => w.installed);
-  if (workerFilter.value === 'domestic') return workers.value.filter((w) => w.region === 'domestic');
-  if (workerFilter.value === 'international') return workers.value.filter((w) => w.region === 'international');
-  return workers.value;
+const isWorkerAuthReady = (w) => {
+  if (w.builtin) return true;
+  if (!w.installed) return false;
+  const st = w.auth?.status || '';
+  return !st || ['logged_in', 'api_key', 'gateway', 'ready'].includes(st);
+};
+const readyWorkers = computed(() =>
+  workers.value.filter((w) => !w.builtin && w.installed && isWorkerAuthReady(w))
+);
+const needLoginWorkers = computed(() =>
+  workers.value.filter((w) => !w.builtin && w.installed && !isWorkerAuthReady(w))
+);
+const uninstalledWorkers = computed(() =>
+  workers.value.filter((w) => !w.builtin && !w.installed)
+);
+const defaultWorkerId = computed(() => {
+  const hit = workers.value.find((w) => w.isDefault);
+  return hit ? hit.id : 'builtin';
 });
+const defaultWorkerOptions = computed(() => [
+  { value: 'builtin', label: '内置执行器（仅使用软件模型）' },
+  ...readyWorkers.value.map((w) => ({
+    value: w.id,
+    label: w.name,
+    meta: w.version ? `v${shortVersion(w.version)}` : '',
+  })),
+]);
+
+function fmtMs(ms) {
+  const n = Number(ms) || 0;
+  return n < 1000 ? `${n}ms` : `${(n / 1000).toFixed(1)}s`;
+}
+
+async function onSelectDefaultWorker(id) {
+  if (!id) return;
+  try {
+    const res = await api('/api/workers', {
+      method: 'POST',
+      body: { id, default: id !== 'builtin' },
+    });
+    if (res?.workers) workers.value = res.workers;
+    const picked = workers.value.find((w) => w.id === id);
+    toast(`项目默认 Harness 已设为：${picked?.name || '内置执行器'}`);
+  } catch (err) {
+    toast(err.message, true);
+  }
+}
+
+async function testSingleWorker(w) {
+  workerTests.value = { ...workerTests.value, [w.id]: { testing: true } };
+  try {
+    const res = await api('/api/workers/test', {
+      method: 'POST',
+      body: { id: w.id },
+      timeoutMs: 50000,
+    });
+    workerTests.value = { ...workerTests.value, [w.id]: { ...res, testing: false } };
+    if (res.ok) toast(`${w.name} 连通正常（${fmtMs(res.latencyMs)}）`);
+    else toast(`${w.name} 异常：${res.error || '不可用'}`, true);
+    return res;
+  } catch (err) {
+    const fail = { ok: false, id: w.id, latencyMs: 0, error: err.message, testing: false };
+    workerTests.value = { ...workerTests.value, [w.id]: fail };
+    toast(`${w.name} 测试失败：${err.message}`, true);
+    return fail;
+  }
+}
+
+async function repairWorker(w) {
+  if (repairingId.value) return;
+  repairingId.value = w.id;
+  workerTests.value = { ...workerTests.value, [w.id]: { testing: true } };
+  try {
+    const res = await api('/api/workers/repair', {
+      method: 'POST',
+      body: { id: w.id },
+      timeoutMs: 90000,
+    });
+    if (res?.workers) workers.value = res.workers;
+    if (res?.test) {
+      workerTests.value = { ...workerTests.value, [w.id]: { ...res.test, testing: false } };
+    }
+    if (res?.ok) toast(`${w.name} 已修复并测试通畅`);
+    else toast(`${w.name} 修复后仍异常：${res?.test?.error || '请检查配置'}`, true);
+  } catch (err) {
+    workerTests.value = {
+      ...workerTests.value,
+      [w.id]: { ok: false, id: w.id, latencyMs: 0, error: err.message, testing: false },
+    };
+    toast(`修复失败：${err.message}`, true);
+  } finally {
+    repairingId.value = '';
+  }
+}
+
+async function testAllWorkers() {
+  const list = readyWorkers.value.filter((w) => w.enabled !== false);
+  if (!list.length || testingAll.value) return;
+  testingAll.value = true;
+  testProgress.value = { done: 0, total: list.length };
+  let okCount = 0;
+  let failCount = 0;
+  // 3 并发批量测试，既快又不压爆机器
+  const queue = list.slice();
+  const runNext = async () => {
+    while (queue.length) {
+      const w = queue.shift();
+      workerTests.value = { ...workerTests.value, [w.id]: { testing: true } };
+      try {
+        const res = await api('/api/workers/test', {
+          method: 'POST',
+          body: { id: w.id },
+          timeoutMs: 32000,
+        });
+        workerTests.value = { ...workerTests.value, [w.id]: { ...res, testing: false } };
+        if (res.ok) okCount += 1;
+        else failCount += 1;
+      } catch (err) {
+        workerTests.value = {
+          ...workerTests.value,
+          [w.id]: { ok: false, id: w.id, latencyMs: 0, error: err.message, testing: false },
+        };
+        failCount += 1;
+      } finally {
+        testProgress.value = { ...testProgress.value, done: testProgress.value.done + 1 };
+      }
+    }
+  };
+  await Promise.all([runNext(), runNext(), runNext()]);
+  testingAll.value = false;
+  toast(`全部测试完成：${okCount} 个通畅，${failCount} 个异常`, failCount > 0);
+}
 
 const filteredModalModels = computed(() => {
   const q = modelFilter.value.trim().toLowerCase();
@@ -981,4 +1160,30 @@ onMounted(() => void loadAll());
 .models-checklist { max-height: 200px; overflow-y: auto; border: 1px solid var(--border); border-radius: 8px; padding: 6px 8px; display: flex; flex-direction: column; gap: 4px; }
 .model-check-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 2px 0; }
 .accentText { color: var(--accent); font-weight: 600; }
+
+/* 外部 Harness 三态清爽分组布局 */
+.harness-page { display: flex; flex-direction: column; gap: 18px; max-width: 960px; }
+.harness-top-bar { padding: 14px 18px; display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
+.harness-default-box { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
+.harness-default-label { display: flex; flex-direction: column; gap: 2px; }
+.harness-default-label strong { font-size: 13.5px; }
+.harness-top-actions { display: flex; align-items: center; gap: 8px; }
+.harness-group { display: flex; flex-direction: column; gap: 10px; }
+.hg-head { display: flex; align-items: center; gap: 8px; }
+.hg-head h3 { margin: 0; font-size: 14px; font-weight: 600; }
+.hg-dot { width: 8px; height: 8px; border-radius: 50%; flex: none; }
+.hg-dot.ready { background: var(--success, #22c55e); }
+.hg-dot.warn { background: var(--warning, #f59e0b); }
+.hg-dot.muted { background: var(--text-muted); opacity: 0.5; }
+.hg-list { padding: 4px 0; display: flex; flex-direction: column; }
+.hg-row { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 12px 16px; border-bottom: 1px solid var(--border-soft); }
+.hg-row:last-child { border-bottom: none; }
+.hg-main { display: flex; align-items: flex-start; gap: 12px; min-width: 0; flex: 1; }
+.hg-info { display: flex; flex-direction: column; gap: 3px; min-width: 0; flex: 1; }
+.hg-title-line { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+.hg-sub-line { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hg-test-line { margin-top: 2px; font-weight: 500; }
+.hg-test-line.ok { color: var(--success, #22c55e); }
+.hg-test-line.err { color: var(--danger, #ef4444); }
+.hg-actions { display: flex; align-items: center; gap: 6px; flex: none; flex-wrap: wrap; }
 </style>

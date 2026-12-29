@@ -2,39 +2,30 @@ import { ref } from 'vue';
 import { api } from '../services/api.js';
 
 const THEME_KEY = 'n0ts.theme';
-const currentTheme = ref('light');
+const currentTheme = ref('dark');
 
 export const THEMES = [
-  { id: 'light', name: '浅色工作台', desc: '清爽明亮 · 日间高可读' },
-  { id: 'dark', name: '深色工作台', desc: '沉稳黑曜石 · 科技质感' },
+  { id: 'dark', name: '深色工作台', desc: 'Orca 中性黑曜石 · 极简专注' },
+  { id: 'light', name: '浅色工作台', desc: '清爽中性灰白 · 日间高可读' },
 ];
 
 export function normalizeTheme(value) {
   const v = String(value || '').toLowerCase();
-  if (v === 'dark' || v === 'amber' || v === 'ether') return 'dark';
-  return 'light';
+  if (v === 'light') return 'light';
+  return 'dark';
 }
 
 function renderThemeIconSvg(isDark) {
-  const accent = isDark ? '#38bdf8' : '#2563eb';
-  const ring = isDark ? '#818cf8' : '#4f46e5';
-  const bg0 = isDark ? '#111c33' : '#ffffff';
-  const bg1 = isDark ? '#070b14' : '#e8eff8';
-  const border = isDark ? 'rgba(56,189,248,0.28)' : 'rgba(15,23,42,0.14)';
-  const capFill = isDark ? '#1e293b' : '#e2e8f0';
-  const bodyFill = isDark ? '#0b1324' : '#ffffff';
-  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
-    <defs>
-      <radialGradient id="bg" cx="50%" cy="45%" r="65%"><stop offset="0%" stop-color="${bg0}"/><stop offset="100%" stop-color="${bg1}"/></radialGradient>
-      <linearGradient id="cap" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="${accent}"/><stop offset="100%" stop-color="${ring}"/></linearGradient>
-    </defs>
-    <rect width="256" height="256" rx="58" fill="url(#bg)" stroke="${border}" stroke-width="4"/>
-    <circle cx="128" cy="128" r="104" fill="none" stroke="${accent}" stroke-width="3" stroke-dasharray="5 9" opacity="${isDark ? 0.5 : 0.35}"/>
-    <circle cx="128" cy="128" r="94" fill="none" stroke="${ring}" stroke-width="3.5" stroke-dasharray="44 24 14 24" opacity="${isDark ? 0.7 : 0.52}"/>
-    <rect x="122" y="34" width="12" height="28" rx="6" fill="${accent}"/>
-    <path d="M68 94 L88 64 L168 64 L188 94 L176 108 L80 108 Z" fill="${capFill}" stroke="url(#cap)" stroke-width="5" stroke-linejoin="round"/>
-    <line x1="86" y1="84" x2="170" y2="84" stroke="${accent}" stroke-width="3" opacity="0.65"/>
-    <path d="M78 115 L178 115 L166 176 L128 208 L90 176 Z" fill="${bodyFill}" stroke="${accent}" stroke-width="5" stroke-linejoin="round"/>
+  const bg = isDark ? '#151515' : '#ffffff';
+  const fg = isDark ? '#ececec' : '#141414';
+  const border = isDark ? 'rgba(255,255,255,0.14)' : 'rgba(0,0,0,0.12)';
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="256" height="256">
+    <rect x="2" y="2" width="60" height="60" rx="14" fill="${bg}" stroke="${border}" stroke-width="1.5"/>
+    <g transform="translate(6 6) scale(0.8125)" fill="${fg}">
+      <path d="M32 8l3.5 5.5h-7L32 8Z"/>
+      <path d="M15 24.5L23.5 16h17L49 24.5 46.5 29h-29L15 24.5Z"/>
+      <path d="M19 33h26l-3.2 14.5L32 56l-9.8-8.5L19 33Z"/>
+    </g>
   </svg>`;
 }
 
@@ -70,7 +61,7 @@ export function applyTheme(theme, { persist = true, syncServer = false } = {}) {
   if (typeof document !== 'undefined') {
     document.documentElement.setAttribute('data-theme', next);
     const meta = document.querySelector('meta[name="theme-color"]');
-    if (meta) meta.setAttribute('content', next === 'dark' ? '#090d16' : '#f6f8fb');
+    if (meta) meta.setAttribute('content', next === 'dark' ? '#151515' : '#ffffff');
     syncThemeIcons(next);
   }
   if (persist) {
@@ -86,7 +77,7 @@ export function applyTheme(theme, { persist = true, syncServer = false } = {}) {
   return next;
 }
 
-export function initTheme(defaultTheme = 'light') {
+export function initTheme(defaultTheme = 'dark') {
   let saved = '';
   try {
     saved = localStorage.getItem(THEME_KEY) || '';

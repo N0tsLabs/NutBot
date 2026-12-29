@@ -1,10 +1,10 @@
 <template>
-  <div v-if="text" class="thinking-block" :class="{ open: expanded, streaming }">
-    <button class="thinking-head" type="button" @click="expanded = !expanded">
-      <Sparkles :size="14" class="thinking-icon" :class="{ pulse: streaming }" />
-      <span class="thinking-title">{{ streaming ? '正在深度思考…' : '思考过程' }}</span>
-      <span class="thinking-meta mono">{{ text.length }} 字</span>
-      <ChevronDown :size="14" class="thinking-caret" :class="{ rotated: expanded }" />
+  <div v-if="text" class="thinking-wrap" :class="{ open: expanded }">
+    <button class="thinking-trigger" type="button" @click="expanded = !expanded">
+      <span v-if="streaming" class="orca-spinner sm" />
+      <ChevronRight v-else :size="12" class="thinking-caret" :class="{ rotated: expanded }" />
+      <span class="thinking-title">{{ streaming ? '正在思考…' : '思考过程' }}</span>
+      <span class="thinking-meta tabular">{{ text.length }} 字</span>
     </button>
     <div v-if="expanded" class="thinking-body">
       <pre class="thinking-text">{{ text }}</pre>
@@ -14,7 +14,7 @@
 
 <script setup>
 import { ref, watch } from 'vue';
-import { Sparkles, ChevronDown } from 'lucide-vue-next';
+import { ChevronRight } from 'lucide-vue-next';
 
 const props = defineProps({
   text: { type: String, default: '' },
@@ -33,66 +33,53 @@ watch(
 </script>
 
 <style scoped>
-.thinking-block {
-  border: 1px solid var(--border-soft);
-  border-radius: var(--radius-md);
-  background: var(--bg-muted);
-  overflow: hidden;
-  margin-bottom: 8px;
-}
-.thinking-head {
-  width: 100%;
+.thinking-wrap {
   display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.thinking-trigger {
+  display: inline-flex;
   align-items: center;
-  gap: 8px;
-  padding: 8px 12px;
+  gap: 6px;
+  padding: 3px 6px;
+  border-radius: 6px;
   font-size: 12px;
-  color: var(--text-secondary);
-  text-align: left;
-  transition: background 0.15s ease;
+  color: var(--text-muted);
+  width: fit-content;
+  transition: background 0.12s ease, color 0.12s ease;
 }
-.thinking-head:hover {
+.thinking-trigger:hover {
   background: var(--bg-hover);
-  color: var(--text-primary);
+  color: var(--text-secondary);
 }
-.thinking-icon {
-  color: var(--accent);
-  flex: none;
+.thinking-caret {
+  transition: transform 0.16s var(--ease-out);
 }
-.thinking-icon.pulse {
-  animation: pulseGlow 1.4s ease-in-out infinite;
-}
-@keyframes pulseGlow {
-  0%, 100% { opacity: 0.45; transform: scale(0.95); }
-  50% { opacity: 1; transform: scale(1.08); }
+.thinking-caret.rotated {
+  transform: rotate(90deg);
 }
 .thinking-title {
   font-weight: 500;
 }
 .thinking-meta {
-  margin-left: auto;
   font-size: 11px;
-  color: var(--text-muted);
-}
-.thinking-caret {
-  transition: transform 0.2s var(--ease-out);
-  color: var(--text-muted);
-}
-.thinking-caret.rotated {
-  transform: rotate(180deg);
+  opacity: 0.7;
 }
 .thinking-body {
-  padding: 0 12px 10px;
-  border-top: 1px solid var(--border-soft);
+  margin-left: 8px;
+  padding: 2px 0 4px 12px;
+  border-left: 1.5px solid var(--border-strong);
 }
 .thinking-text {
-  margin: 8px 0 0;
+  margin: 0;
   white-space: pre-wrap;
   word-break: break-word;
+  font-family: var(--font-sans);
   font-size: 12px;
   line-height: 1.6;
-  color: var(--text-secondary);
-  max-height: 280px;
+  color: var(--text-muted);
+  max-height: 240px;
   overflow-y: auto;
 }
 </style>

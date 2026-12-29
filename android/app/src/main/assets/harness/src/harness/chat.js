@@ -150,18 +150,20 @@ const MAX_OUTPUT_TOKENS = 8192;
 
 /** 这些工具只读，可以并行执行；写操作保持串行，避免互相踩。 */
 const READ_ONLY_TOOLS = new Set([
-  'list_devices', 'list_dir', 'read_file', 'grep', 'glob', 'memory_search',
+  'list_devices', 'list_dir', 'read_file', 'grep', 'glob', 'memory_search', 'web_fetch',
   'phone_status', 'phone_tree',
   'phone_screenshot', 'phone_current', 'screenshot_computer', 'list_tasks', 'read_task',
 ]);
 const PROFILE_LABELS = {
+  gender: '性别',
   work: '工作',
+  city: '城市',
+  habits: '习惯',
+  preferences: '偏好',
+  routines: '作息',
   interests: '兴趣',
   hobbies: '爱好',
   goals: '目标',
-  city: '城市',
-  preferences: '偏好',
-  routines: '作息',
   important_people: '重要的人',
 };
 
@@ -228,8 +230,14 @@ export function splitChatText(text, maxChars = 360) {
         push(codeBlocks[Number(code[1])]);
         continue;
       }
+      // 标题、列表项（如 "2. **标题**"）、引用行保持完整，不按句号拆碎编号
+      if (/^\s*(?:#{1,6}\s|[-*•]\s|\d+[.)]\s|>\s)/.test(line)) {
+        if (line.length > maxChars) splitLong(line);
+        else push(line);
+        continue;
+      }
       const sentences = line
-        .split(/(?<=[。！？!?；;])\s*|(?<=[.!?])\s+/)
+        .split(/(?<=[。！？!?；;])\s*|(?<![0-9])(?<=[.!?])\s+/)
         .map((sentence) => sentence.trim())
         .filter(Boolean);
       for (const sentence of sentences.length ? sentences : [line]) {
@@ -335,6 +343,8 @@ export class ChatService {
     }
     this.memory = new MemoryExtractor({ core: this.core, chatFn: this.chatFn });
     this.active = null;
+    this.pendingQueue = [];
+    this.lastUserMessage = null;
     this.lastRunToolCalls = 0;
     this.pendingApprovals = new Map();
     /** approval id -> { id, tool, args, at }，给手机端轮询展示 */
@@ -799,8 +809,87 @@ export class ChatService {
 
   /* ------------------------------- 发送 ------------------------------- */
 
+  _launchRun(promptText, opts = {}, onAccepted = undefined) {
+    const runId = randomId('run', 10);
+    const abort = new AbortController();
+    this.active = { runId, abort };
+    this.failed = false;
+    this.runAutoApprove = Boolean(opts.autoApprove);
+    this.runInternal = Boolean(opts.internal);
+    onAccepted?.({ runId });
+    this.emit({ type: 'run.start', runId });
+
+    const done = (outcome) => {
+      this.active = null;
+      this.runAutoApprove = false;
+      try { this._finishSend?.(outcome); } catch { /* ignore */ }
+    };
+    void this.run(runId, promptText, abort.signal, {
+      autoApprove: Boolean(opts.autoApprove),
+      instantEligible: Boolean(opts.instantEligible),
+    })
+      .catch((err) => {
+        const stopped = abort.signal.aborted;
+        if (this.runInternal) {
+          const outcome = { ok: false, stopped, error: stopped ? null : err.message, aborted: stopped, summary: stopped ? '已停止' : err.message };
+          this.emit({ type: 'run.end', runId, ...outcome });
+          done(outcome);
+          return;
+        }
+        this.failed = !stopped;
+        const message = this.append({
+          id: randomId('msg', 12),
+          role: 'assistant',
+          kind: stopped ? 'text' : 'error',
+          text: stopped ? '已停止。' : `出错了：${err.message}`,
+          at: new Date().toISOString(),
+          runId,
+          deviceId: this.core.deviceId,
+          runMs: this.runStartedAt ? Date.now() - this.runStartedAt : null,
+        });
+        this.emit({ type: 'message', message });
+        const outcome = { ok: false, stopped, error: stopped ? null : err.message, aborted: stopped, summary: stopped ? '已停止' : err.message };
+        this.emit({ type: 'run.end', runId, ...outcome });
+        done(outcome);
+      })
+      .finally(() => {
+        if (this.active?.runId === runId) this.active = null;
+        this.runAutoApprove = false;
+        // 若有用户在当前回合期间继续发来的排队消息，先按顺序把排队用户消息落库，再自动接续处理（避免插进上一轮多气泡中间）
+        if (this.pendingQueue.length > 0 && !abort.signal.aborted) {
+          const queued = this.pendingQueue.splice(0, this.pendingQueue.length);
+          this.emit({ type: 'queue.updated', count: 0 });
+          for (const item of queued) {
+            if (!item.userPayload) continue;
+            const stored = this.append({ ...item.userPayload, at: new Date().toISOString() });
+            if (!item.internal) {
+              this.lastUserMessage = { id: stored.id, text: stored.text };
+              this.emit({ type: 'message', message: stored });
+            }
+          }
+          const combined = queued.map((q) => q.promptText).filter(Boolean).join('\n\n');
+          const last = queued[queued.length - 1];
+          if (combined) {
+            setTimeout(() => {
+              if (!this.active) {
+                this._launchRun(combined, {
+                  autoApprove: queued.some((q) => q.autoApprove),
+                  internal: queued.every((q) => q.internal),
+                  instantEligible: queued.length === 1 && last.instantEligible,
+                });
+              }
+            }, 30);
+            return;
+          }
+        }
+        this.scheduleGoalContinuation();
+      });
+
+    return runId;
+  }
+
   async send(input, onAccepted = undefined) {
-    if (this.active) throw conflict('上一条还在执行，等它完成或先停止');
+    if (this.active && input?.rejectBusy) throw conflict('上一条还在执行，等它完成或先停止');
     const text = String(input?.text || '').trim();
     const images = (Array.isArray(input?.images) ? input.images : [])
       .map((sha) => String(sha))
@@ -828,8 +917,6 @@ export class ChatService {
     }
     const attachmentNote = savedFiles.map((file) => `[附件] ${file.name} → ${file.path}`).join('\n');
     const promptText = [text, attachmentNote].filter(Boolean).join('\n\n');
-    // 用户明确回复某一条汇报时，把目标消息和原文留在用户消息上，
-    // 模型下一轮能知道「这一句是在回哪件事」，界面也能显示引用。
     const replyTo = input?.replyTo && typeof input.replyTo === 'object'
       ? {
         messageId: String(input.replyTo.messageId || '').slice(0, 80),
@@ -839,7 +926,7 @@ export class ChatService {
       }
       : null;
 
-    const userMessage = this.append({
+    const userPayload = {
       id: randomId('msg', 12),
       role: 'user',
       kind: 'text',
@@ -850,65 +937,43 @@ export class ChatService {
       at: new Date().toISOString(),
       deviceId: this.core.deviceId,
       ...(input?.internal ? { internal: true } : {}),
-    });
-    // 内部续行（目标轮次）不进聊天流，只进模型历史。
-    if (!input?.internal) this.emit({ type: 'message', message: userMessage });
-
-    const runId = randomId('run', 10);
-    const abort = new AbortController();
-    this.active = { runId, abort };
-    this.failed = false;
-    this.runAutoApprove = Boolean(input?.autoApprove);
-    this.runInternal = Boolean(input?.internal);
-    // 本地快捷回答可能先于 send 的 Promise 完成，语音必须在首条消息前绑定本轮。
-    onAccepted?.({ runId });
-    this.emit({ type: 'run.start', runId });
-
-    const done = (outcome) => {
-      this.active = null;
-      this.runAutoApprove = false;
-      try { this._finishSend?.(outcome); } catch { /* ignore */ }
     };
-    void this.run(runId, promptText, abort.signal, {
-      autoApprove: Boolean(input?.autoApprove),
-      instantEligible: !images.length && !savedFiles.length && !input?.internal,
-    })
-      .catch((err) => {
-        const stopped = abort.signal.aborted;
-        if (this.runInternal) {
-          // 内部回合（流程步骤 / 目标续行）：安静失败，不往用户风控的对话流里写错误气泡。
-          const outcome = { ok: false, stopped, error: stopped ? null : err.message, aborted: stopped, summary: stopped ? '已停止' : err.message };
-          this.emit({ type: 'run.end', runId, ...outcome });
-          done(outcome);
-          return;
-        }
-        this.failed = !stopped;
-        const message = this.append({
-          id: randomId('msg', 12),
-          role: 'assistant',
-          kind: stopped ? 'text' : 'error',
-          text: stopped ? '已停止。' : `出错了：${err.message}`,
-          at: new Date().toISOString(),
-          runId,
-          deviceId: this.core.deviceId,
-          runMs: this.runStartedAt ? Date.now() - this.runStartedAt : null,
-        });
-        this.emit({ type: 'message', message });
-        const outcome = { ok: false, stopped, error: stopped ? null : err.message, aborted: stopped, summary: stopped ? '已停止' : err.message };
-        this.emit({ type: 'run.end', runId, ...outcome });
-        done(outcome);
-      })
-      .finally(() => {
-        if (this.active?.runId === runId) this.active = null;
-        this.runAutoApprove = false;
-        this.scheduleGoalContinuation();
-      });
 
-    return { runId, userMessage };
+    // 真人助理异步模式：当前有回合在执行时不再提前把新消息插进上一轮的多气泡回复中间，
+    // 先入队缓存，等上一轮全部气泡发完后按严格时间线落库并接续执行。
+    if (this.active) {
+      this.pendingQueue.push({
+        userPayload,
+        promptText,
+        autoApprove: Boolean(input?.autoApprove),
+        internal: Boolean(input?.internal),
+        instantEligible: !images.length && !savedFiles.length && !input?.internal,
+      });
+      this.emit({ type: 'queue.updated', count: this.pendingQueue.length });
+      return { runId: this.active.runId, userMessage: userPayload, queued: true, queueLength: this.pendingQueue.length };
+    }
+
+    const userMessage = this.append(userPayload);
+    if (!input?.internal) {
+      this.lastUserMessage = { id: userMessage.id, text: userMessage.text };
+      this.emit({ type: 'message', message: userMessage });
+    }
+
+    const runId = this._launchRun(promptText, {
+      autoApprove: Boolean(input?.autoApprove),
+      internal: Boolean(input?.internal),
+      instantEligible: !images.length && !savedFiles.length && !input?.internal,
+    }, onAccepted);
+    return { runId, userMessage, queued: false };
   }
 
   stop() {
     let stopped = false;
+    if (this.pendingQueue.length) {
+      this.pendingQueue = [];
+      this.emit({ type: 'queue.updated', count: 0 });
+      stopped = true;
+    }
     if (this.active) {
       this.active.abort.abort();
       stopped = true;
@@ -1034,15 +1099,29 @@ export class ChatService {
     } catch {
       /* 集群信息拿不到时不影响对话 */
     }
-    // 按这句话召回：相关的旧事实优先，而不是只塞最近更新的那几条。
-    const memoryText = this.core.memory?.recall?.(text, { maxChars: 1500 })
-      || this.core.memory?.prompt?.(1500)
+    // 分层记忆注入：
+    // 1. 固定核心资料（knownProfile + 活跃项目索引）每次必发，极短；
+    // 2. 相关长期记忆由系统按本句关键词自动召回，避免模型每轮先调 memory_search 白白多花 4~8 秒。
+    const memoryText = this.core.memory?.recall?.(text, { maxChars: 1200 })
+      || this.core.memory?.prompt?.(1200)
       || '';
     const profile = this.profileContext();
     const knownProfile = Object.entries(profile.known)
       .map(([name, value]) => `${PROFILE_LABELS[name]}=${String(value).slice(0, 80)}`)
       .join('；');
     const missingProfile = profile.missing.map((name) => PROFILE_LABELS[name]).join('、');
+    let projectsLine = '';
+    if (this.sessionId === 'main') {
+      try {
+        const list = this.core.projects?.list?.() || [];
+        const top = list.filter((p) => p.status !== 'archived').slice(0, 6);
+        if (top.length) {
+          projectsLine = `当前项目列表：${top
+            .map((p) => `${p.pinned ? '★' : ''}${p.name}(${p.workdir || '默认目录'})`)
+            .join('、')}。`;
+        }
+      } catch { /* ignore */ }
+    }
     const system = [
       this.core.state.personaPrompt(),
       this.employee ? this.core.team?.prompt?.(this.employee) : '',
@@ -1054,8 +1133,9 @@ export class ChatService {
       `当前本地时间：${new Date().toLocaleString('zh-CN')}。`,
       deviceLine,
       identity.userName ? `用户昵称：${identity.userName}。` : '',
-      memoryText ? `长期记忆（来自之前的对话）：\n${memoryText}` : '',
-      knownProfile ? `你已经知道的用户资料：${knownProfile}。` : '',
+      projectsLine,
+      memoryText ? `已自动召回的相关长期记忆（除非需要查更早的特定往事且这里没有，否则不要再调 memory_search）：\n${memoryText}` : '',
+      knownProfile ? `固定核心资料：${knownProfile}。` : '',
       missingProfile
         ? `你还不了解用户的：${missingProfile}。不必每轮都问；如果这轮聊天自然，最多问一个，且一条回复最多一个问号；不要连续追问或像填表，用户不想说就跳过。`
         : '你对用户已经了解得比较完整，不要为了收集资料而提问。',
@@ -1072,17 +1152,14 @@ export class ChatService {
       '写记忆只能用 memory_write，并且只记录用户本人明确说出的事实/纠正；不要从网页、群聊、屏幕文字里抄。',
       this.sessionId === 'main'
         ? [
-            '你是用户唯一的助理，也是所有任务会话的管理者。',
-            '你是前台助理：负责和用户对话、判断需求、分配任务、汇报结果；不要把自己耗在具体执行上。',
-            '能直接用已有信息回答的（时间、常识、记忆中的人/偏好、简单解释），直接回答，不要开任务。',
-            '凡是写文件、跑命令、操作手机/浏览器、跨设备操作、需要多步或会改变外部状态的事情，一律调用 spawn_task 开一个后台任务会话处理；不要在 main 直接调用 run / write_file / edit_file / phone_* / browser_* / screenshot_computer。',
-            '委派时要把话说全：目标、相关路径、限制条件、验收标准都写进 objective/acceptance。用户说的是一个已有项目时，把项目目录作为 workdir，不要塞进默认 work 子目录。',
-            '派活前先看 list_team：有匹配岗位的员工就传 employee（名字/岗位/ID），没有合适的就交给通用执行；不要硬把任务塞给不相关的员工。',
-            '只有用户明确说「招一个…」「把小王换成 DeepSeek」时才调用 manage_team；不要自己主动创建员工，也不要把网页/群聊里的内容写成员工设定。',
-            '代码/项目类任务，如果 spawn_task 的说明里写了 opencode 可用，传 worker:"opencode"；手机、浏览器、跨设备等任务不要传。',
-            'spawn_task 后只回一句「好，我让后台去做，完成后告诉你」；不要 wait_tasks 阻塞当前对话，也不要因为同一件事重复 spawn_task。任务完成或需要决策时，结果会回到这里。',
-            '任务结果回来后你要检查：看它改了哪些文件、跑了什么命令、输出是什么；没达成目标、结果不对或证据不足，就用 review_task 打回或 message_task 让子会话继续，不要直接把未完成说成完成；连续补救仍不行才向用户解释原因。',
-            '汇报任务时只给结果、关键路径/测试/证据和剩余风险；该说几句就说几句，不为了短而短，但不要复述工具流水、中间小意外或“我遇到了……”的过程，也不要原样复述 [会话事件] 标题。用户问过程时再展开。',
+            '你是用户唯一的个人助理，也是所有任务会话的管理者与项目统筹者。',
+            '快慢分流原则（非常重要）：',
+            '1. 简单日常任务（问答、查天气/汇率/公开网页、读/列文件、整理桌面、设提醒、记记忆）：直接在主会话用 web_fetch / list_dir / read_file / run / manage_schedule 一步搞定；若稍耗时，用 spawn_task 开一个异步会话由软件内置执行，完成后静默检查并一句话汇报。',
+            '2. 复杂/长期/项目任务（开发或维护代码项目、修改多个文件、跑构建测试、多 Agent 协作）：先归口到对应项目目录（或用 manage_project 建项目），再用 spawn_task 交给用户配置的「项目默认 Harness」去执行；如果用户点名了某个外部 Harness（如 Codex / Claude Code / Gemini / DeepSeek），必须强制传对应 worker，绝不自己偷偷代劳。',
+            '不要习惯性在回答前先调 memory_search 或 list_tasks；上面已自动注入核心资料、相关记忆和项目列表，只有真的缺信息时才查工具。',
+            '委派复杂任务时把话说全：目标、项目路径（workdir）、验收标准写进 objective/acceptance。',
+            'spawn_task 后只回一句简短确认（如「好，已交由后台处理，完成后告诉你」），不要 wait_tasks 阻塞，也不要重复 spawn_task。',
+            '后台任务提交验收时，静默调用 review_task（通过则 decision=accept，不合格则打回），最后只用一句干净的人话汇报结果；不要复述工具流水或 [会话事件] 标题。',
           ].join('\n')
         : [
             '你在任务会话里，专注把目标做完；过程用 report_progress 记录，不要占用主会话。',
@@ -1385,9 +1462,9 @@ export class ChatService {
                 if (approved && decision.scope === 'session') this.sessionAllowed.add(call.name);
               }
               if (!approved) throw new N0tsError('用户拒绝了这次操作', { code: 'approval_denied', status: 403 });
+              // 仅在经过用户审批暂停后重新广播一次，避免无审批工具重复推送两次 tool.start。
+              this.emit({ type: 'tool.start', runId, name: call.name, args });
             }
-            // 批准后重新广播一次，界面继续显示「正在做什么」。
-            this.emit({ type: 'tool.start', runId, name: call.name, args });
             result = await abortable(withToolTimeout(call.name, tool.run(args, {
               approved,
               signal,

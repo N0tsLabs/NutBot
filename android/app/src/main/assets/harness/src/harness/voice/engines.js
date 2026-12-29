@@ -338,6 +338,17 @@ class SherpaWindowsEngine extends WindowsEngine {
   }
 
   /** 请求监听器把未完成的语音片段冲刷并做最终识别；成功送达返回 true。 */
+  writePcm(buffer) {
+    const child = this.pttChild || this.wakeChild;
+    if (!child?.stdin || child.stdin.destroyed || !child.stdin.writable || !buffer?.length) return false;
+    try {
+      child.stdin.write(`pcm:${Buffer.from(buffer).toString('base64')}\n`);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   drainPtt() {
     const child = this.pttChild;
     if (!child?.stdin || child.stdin.destroyed || !child.stdin.writable) return false;

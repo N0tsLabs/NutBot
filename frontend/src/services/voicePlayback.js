@@ -1,16 +1,27 @@
 import { api } from './api.js';
 
-// 单次合成上限为 1200 个 UTF-16 码元。优先在标点处换段，完整播完才回执。
+// 为了让首句尽快出声：首段超过 32 字时优先在第一个句末标点切分，后续按 180~1200 字切段。
 export function speechParts(text) {
   const parts = [];
-  while (text.length > 1200) {
-    const end = text.slice(0, 1200).search(/[。！？.!?；;\n][^。！？.!?；;\n]*$/);
-    let cut = end >= 600 ? end + 1 : 1200;
-    if (/[\uD800-\uDBFF]/.test(text[cut - 1])) cut--;
-    parts.push(text.slice(0, cut));
-    text = text.slice(cut);
+  let rest = String(text || '').trim();
+  if (!rest) return parts;
+
+  if (rest.length > 32) {
+    const firstEnd = rest.slice(0, 90).search(/[。！？.!?；;\n]/);
+    if (firstEnd >= 6) {
+      parts.push(rest.slice(0, firstEnd + 1).trim());
+      rest = rest.slice(firstEnd + 1).trim();
+    }
   }
-  if (text.trim()) parts.push(text);
+
+  while (rest.length > 1200) {
+    const end = rest.slice(0, 1200).search(/[。！？.!?；;\n][^。！？.!?；;\n]*$/);
+    let cut = end >= 600 ? end + 1 : 1200;
+    if (/[\uD800-\uDBFF]/.test(rest[cut - 1])) cut--;
+    parts.push(rest.slice(0, cut));
+    rest = rest.slice(cut);
+  }
+  if (rest.trim()) parts.push(rest);
   return parts;
 }
 
@@ -21,22 +32,32 @@ export function createVoicePlayback(clientId, config, warn) {
   let warmKey = '';
   let warmAudio;
 
-  const synthesize = async (text, local, signal) => {
+  const synthesize = async (text, local, signal, { fastAck = false } = {}) => {
     const attempt = () => api('/api/voice/tts', {
-      method: 'POST', binary: true, signal, timeoutMs: local ? 3500 : 10000,
+      method: 'POST', binary: true, signal, timeoutMs: local ? 3000 : (fastAck ? 1800 : 9000),
       body: { text, local, voice: config.edgeVoice, rate: config.edgeRate },
     }).catch(() => null);
-    const first = await attempt();
-    if (first || local || signal?.aborted) return first;
-    return attempt();
+
+    const retries = local || fastAck ? 1 : 3;
+    for (let i = 0; i < retries; i += 1) {
+      if (signal?.aborted) return null;
+      const blob = await attempt();
+      if (blob) return blob;
+      if (i + 1 < retries) {
+        await new Promise((r) => setTimeout(r, 220 * (i + 1)));
+      }
+    }
+    return null;
   };
 
   function warm() {
     if (!config.enabled || !config.wakeReply || !config.consoleOpen) return;
-    const key = [config.wakeReply, config.edgeRate].join('|');
+    const useSystem = config.ttsProvider === 'system';
+    // 预热唤醒应答（「在的」）也使用你选中的神经音色，既零延迟又不再变机械音
+    const key = [config.wakeReply, config.ttsProvider, config.edgeVoice, config.edgeRate].join('|');
     if (key === warmKey) return;
     warmKey = key;
-    warmAudio = synthesize(config.wakeReply, true).then((blob) => {
+    warmAudio = synthesize(config.wakeReply, useSystem).then((blob) => {
       if (!blob && key === warmKey) warmKey = '';
       return blob;
     });
@@ -86,11 +107,11 @@ export function createVoicePlayback(clientId, config, warn) {
     if (!event.consoleOpen || (event.clientId && event.clientId !== clientId)) return;
     const { speechId, text, ack } = event;
     const { signal } = batch;
-    const local = Boolean(ack || event.local || config.ttsProvider === 'system');
+    // 唤醒应答不再强制降级 local=true，统一遵循用户选中的 ttsProvider（默认 Edge 神经语音）
+    const local = Boolean(config.ttsProvider === 'system' || (event.local && !ack));
     const parts = speechParts(text);
     const load = (part) => ack && warmKey && part === config.wakeReply
-      ? warmAudio : synthesize(part, local, signal);
-    // 立即并行预合成首段：流式回复的下一句在前一句播放期间即已完成合成，消除句间卡顿。
+      ? warmAudio : synthesize(part, local, signal, { fastAck: Boolean(ack) });
     const prefetchedFirst = parts.length ? load(parts[0]) : null;
     queue = queue.then(async () => {
       if (signal.aborted || !parts.length) return;
@@ -99,7 +120,6 @@ export function createVoicePlayback(clientId, config, warn) {
         for (const [i, part] of parts.entries()) {
           const blob = await audio;
           if (signal.aborted) return;
-          // 只预取下一段，打断后不再合成后面的长回答。
           if (i + 1 < parts.length) audio = load(parts[i + 1]);
           if (blob) {
             try { await play(blob, part, signal); continue; }

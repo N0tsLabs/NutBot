@@ -135,11 +135,19 @@ let consolePresenceTimer = null;
 let tray = null;
 /** @type {BrowserWindow | null} 自定义托盘面板 */
 let trayWindow = null;
+const { BUILTIN_STAGE_BOOTSTRAP } = require('./builtin-browser-overlay.cjs');
+
 /** @type {WebContentsView | null} 内置浏览器；只在桌面版存在。 */
 let builtinView = null;
 let builtinBounds = null;
 let builtinAttached = false;
 let builtinPicking = false;
+/** 内置浏览器是否已贴合到右侧边栏（未贴合时不弹出右下角浮窗） */
+let builtinDocked = false;
+let builtinDockWaiters = [];
+/** 'observe'（默认只读观察，悬停可接管）| 'takeover'（用户主动接管） */
+let builtinControlMode = 'observe';
+let builtinCursorPos = { x: 180, y: 140 };
 let coreProcess = null;
 let coreInfo = null;
 /** @type {any} */
@@ -428,7 +436,7 @@ function createWindow() {
     event.preventDefault();
     if (/^https?:/i.test(url)) shell.openExternal(url);
   });
-  if (isDev) mainWindow.webContents.openDevTools({ mode: 'detach' });
+  if (isDev && process.env.N0TS_DEVTOOLS === '1') mainWindow.webContents.openDevTools({ mode: 'detach' });
 }
 
 /* --------------------------- 内置浏览器（桌面版） --------------------------- */
@@ -478,7 +486,17 @@ function ensureBuiltinView() {
   wc.on('page-title-updated', () => builtinSend('updated', { title: wc.getTitle(), url: wc.getURL() }));
   wc.on('did-navigate', (_event, url) => builtinSend('updated', { title: wc.getTitle(), url }));
   wc.on('did-start-loading', () => builtinSend('loading', { loading: true }));
-  wc.on('did-stop-loading', () => builtinSend('loading', { loading: false, title: wc.getTitle(), url: wc.getURL() }));
+  wc.on('did-stop-loading', () => {
+    builtinSend('loading', { loading: false, title: wc.getTitle(), url: wc.getURL() });
+    void syncBuiltinStage(wc);
+  });
+  wc.on('dom-ready', () => { void syncBuiltinStage(wc); });
+  wc.on('did-navigate-in-page', () => { void syncBuiltinStage(wc); });
+  wc.on('console-message', (_event, _level, message) => {
+    const msg = String(message || '');
+    if (msg === '__N0TS_BROWSER_CTRL__:takeover') void setBuiltinControlMode('takeover');
+    else if (msg === '__N0TS_BROWSER_CTRL__:observe') void setBuiltinControlMode('observe');
+  });
   wc.on('did-fail-load', (_event, code, description, validatedURL) => {
     if (code !== -3) builtinSend('error', { error: `${description || '加载失败'} (${code})`, url: validatedURL });
   });
@@ -490,10 +508,74 @@ function ensureBuiltinView() {
   return builtinView;
 }
 
+async function syncBuiltinStage(wc, opts = {}) {
+  if (!wc || wc.isDestroyed()) return false;
+  const url = String(wc.getURL() || '');
+  if (!url || url === 'about:blank') return false;
+  try {
+    await wc.executeJavaScript(BUILTIN_STAGE_BOOTSTRAP, true);
+    await wc.executeJavaScript(`(() => {
+      const s = window.__n0tsAiStage;
+      if (!s) return;
+      s.setMode(${JSON.stringify(builtinControlMode)});
+      s.setPosition(${Number(builtinCursorPos.x) || 180}, ${Number(builtinCursorPos.y) || 140});
+      ${opts.label ? `s.setLabel(${JSON.stringify(String(opts.label))}); s.bumpActive(3500);` : ''}
+    })()`, true);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function setBuiltinControlMode(mode) {
+  builtinControlMode = mode === 'takeover' ? 'takeover' : 'observe';
+  const wc = builtinView?.webContents;
+  if (wc && !wc.isDestroyed()) {
+    await syncBuiltinStage(wc);
+  }
+  builtinSend('mode', { mode: builtinControlMode });
+  return { ok: true, controlMode: builtinControlMode };
+}
+
+function resolveBuiltinDockWaiters() {
+  const waiters = builtinDockWaiters.splice(0);
+  for (const fn of waiters) {
+    try { fn(); } catch {}
+  }
+}
+
+function waitForBuiltinDock(timeoutMs = 550) {
+  if (builtinDocked) return Promise.resolve(true);
+  return new Promise((resolve) => {
+    let settled = false;
+    const done = (ok) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(ok);
+    };
+    const timer = setTimeout(() => {
+      builtinDockWaiters = builtinDockWaiters.filter((fn) => fn !== onDock);
+      done(false);
+    }, timeoutMs);
+    const onDock = () => done(true);
+    builtinDockWaiters.push(onDock);
+  });
+}
+
 function builtinStatus() {
   const view = builtinView;
   if (!view || view.webContents.isDestroyed()) {
-    return { ok: true, available: true, visible: false, url: '', title: '', canGoBack: false, canGoForward: false };
+    return {
+      ok: true,
+      available: true,
+      visible: false,
+      url: '',
+      title: '',
+      canGoBack: false,
+      canGoForward: false,
+      controlMode: builtinControlMode,
+    };
   }
   const wc = view.webContents;
   const history = wc.navigationHistory;
@@ -506,6 +588,7 @@ function builtinStatus() {
     loading: wc.isLoading(),
     canGoBack: Boolean(history?.canGoBack?.() ?? wc.canGoBack?.()),
     canGoForward: Boolean(history?.canGoForward?.() ?? wc.canGoForward?.()),
+    controlMode: builtinControlMode,
   };
 }
 
@@ -567,16 +650,31 @@ function showBuiltinView(bounds, notify = true) {
   if (!mainWindow) return builtinStatus();
   const view = ensureBuiltinView();
   if (!view) return builtinStatus();
-  builtinBounds = clampBuiltinBounds(bounds);
-  view.setBounds(builtinBounds);
-  view.setVisible(true);
-  // 渲染层回报 bounds 时不要再发 open，否则会形成 open → sendBounds → open 的循环。
+  if (!notify && bounds) {
+    // 渲染层侧边栏汇报的真实位置：贴合显示
+    builtinBounds = clampBuiltinBounds(bounds);
+    builtinDocked = true;
+    view.setBounds(builtinBounds);
+    view.setVisible(true);
+    resolveBuiltinDockWaiters();
+    return builtinStatus();
+  }
+  if (bounds) {
+    builtinBounds = clampBuiltinBounds(bounds);
+    view.setBounds(builtinBounds);
+    view.setVisible(true);
+  } else if (builtinDocked && builtinBounds) {
+    view.setBounds(builtinBounds);
+    view.setVisible(true);
+  }
+  // 通知渲染层自动滑出右侧浏览器边栏（未贴合前不强行在右下角弹浮窗）
   if (notify) builtinSend('open', { ...builtinStatus(), bounds: builtinBounds });
   return builtinStatus();
 }
 
 function hideBuiltinView() {
   void cancelBuiltinPick();
+  builtinDocked = false;
   try {
     builtinView?.setVisible(false);
   } catch {
@@ -588,6 +686,7 @@ function hideBuiltinView() {
 
 function destroyBuiltinView() {
   void cancelBuiltinPick();
+  builtinDocked = false;
   try {
     builtinView?.setVisible(false);
     if (builtinView && builtinAttached) mainWindow?.contentView.removeChildView(builtinView);
@@ -630,23 +729,33 @@ async function builtinAction(action, args = {}) {
     return { ok: true, cancelled: true };
   }
 
-  showBuiltinView(args?.bounds);
+  showBuiltinView(args?.bounds, true);
+  if (!args?.bounds && !builtinDocked) {
+    // 等待右侧边栏自动滑出并贴合 bounds，避免闪现右下角浮窗
+    await waitForBuiltinDock(520);
+  }
 
   if (act === 'navigate') {
     await cancelBuiltinPick();
     const url = String(args?.url || '').trim();
     if (!/^(https?:|about:blank)/i.test(url)) throw new Error('只支持 http/https 网址');
+    builtinSend('ai-action', { action: 'navigate', label: `正在打开 ${url}`, url });
     await Promise.race([
       wc.loadURL(url),
       new Promise((_, reject) => setTimeout(() => reject(new Error('页面加载超时')), 30_000)),
     ]);
     await new Promise((resolve) => setTimeout(resolve, 250));
+    await syncBuiltinStage(wc, { label: '页面已加载' });
+    builtinSend('ai-action', { action: 'idle', label: '', url: wc.getURL() });
     return builtinStatus();
   }
   if (act === 'pick') {
     if (builtinPicking) return { ok: true, picking: true };
     builtinPicking = true;
+    const prevMode = builtinControlMode;
     try {
+      // 拾取元素时临时放行鼠标交互
+      await wc.executeJavaScript('window.__n0tsAiStage && window.__n0tsAiStage.setMode("takeover")', true).catch(() => {});
       const picked = await wc.executeJavaScript(
         `(() => { const api = ${builtinPickRuntime}; return api.builtinPickInPage(); })()`,
         true,
@@ -660,6 +769,7 @@ async function builtinAction(action, args = {}) {
       };
     } finally {
       builtinPicking = false;
+      await wc.executeJavaScript(`window.__n0tsAiStage && window.__n0tsAiStage.setMode(${JSON.stringify(prevMode)})`, true).catch(() => {});
     }
   }
   if (act === 'inspect') {
@@ -678,9 +788,19 @@ async function builtinAction(action, args = {}) {
     };
   }
   if (act === 'snapshot') {
-    return await wc.executeJavaScript(BUILTIN_SNAPSHOT_SCRIPT, true);
+    builtinSend('ai-action', { action: 'snapshot', label: 'AI 正在阅读页面内容…' });
+    await syncBuiltinStage(wc);
+    await wc.executeJavaScript(
+      'window.__n0tsAiStage && window.__n0tsAiStage.scanPage("AI 正在阅读页面…")',
+      true,
+    ).catch(() => {});
+    const snap = await wc.executeJavaScript(BUILTIN_SNAPSHOT_SCRIPT, true);
+    builtinSend('ai-action', { action: 'idle', label: '' });
+    return snap;
   }
   if (act === 'screenshot') {
+    builtinSend('ai-action', { action: 'screenshot', label: 'AI 正在截取页面…' });
+    await syncBuiltinStage(wc, { label: 'AI 正在截取页面…' });
     // WebContentsView 在窗口被遮挡/未合成时 capturePage 会报 display surface 不可用；
     // CDP 的 Page.captureScreenshot 更稳定。
     let data = '';
@@ -692,6 +812,7 @@ async function builtinAction(action, args = {}) {
       const image = await wc.capturePage();
       data = image.toPNG().toString('base64');
     }
+    builtinSend('ai-action', { action: 'idle', label: '' });
     return {
       ...builtinStatus(),
       dataUrl: data ? `data:image/png;base64,${data}` : '',
@@ -723,21 +844,53 @@ async function builtinAction(action, args = {}) {
     const selector = ref ? `[data-n0ts-ref="${ref}"]` : String(args?.selector || '');
     if (!selector) throw new Error('click/fill 需要 ref 或 selector');
     const value = String(args?.value ?? '');
-    const result = await wc.executeJavaScript(`(() => {
+    await syncBuiltinStage(wc);
+    builtinSend('ai-action', {
+      action: act,
+      label: act === 'click' ? 'AI 正在点击元素…' : `AI 正在输入「${value.slice(0, 18)}」…`,
+    });
+    const result = await wc.executeJavaScript(`(async () => {
       const el = document.querySelector(${JSON.stringify(selector)});
       if (!el) return { ok: false, error: '找不到元素' };
-      el.scrollIntoView({ block: 'center', inline: 'center' });
+      el.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'center' });
+      await new Promise((r) => setTimeout(r, 240));
+      const rect = el.getBoundingClientRect();
+      const cx = rect.left + Math.max(4, Math.min(rect.width - 4, rect.width * 0.5));
+      const cy = rect.top + Math.max(4, Math.min(rect.height - 4, rect.height * 0.5));
+      const stage = window.__n0tsAiStage;
+      const hintText = String(el.innerText || el.value || el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.tagName).trim().slice(0, 16);
+      if (stage) {
+        stage.highlightRect(rect, 1100);
+        await stage.moveTo(cx, cy, ${act === 'click'
+          ? "`点击「${hintText || '元素'}」`"
+          : "`输入「${String(value).slice(0, 14)}」`"}, 380);
+        stage.clickRipple(cx, cy);
+        await new Promise((r) => setTimeout(r, 160));
+      }
       ${act === 'click'
-        ? `el.click(); return { ok: true, tag: el.tagName.toLowerCase(), text: String(el.innerText || el.value || '').slice(0, 120) };`
-        : `const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
-      if (setter && el instanceof HTMLInputElement) setter.call(el, ${JSON.stringify(value)});
-      else if (setter && el instanceof HTMLTextAreaElement) setter.call(el, ${JSON.stringify(value)});
-      else if (el.isContentEditable) el.textContent = ${JSON.stringify(value)};
-      else el.value = ${JSON.stringify(value)};
-      el.dispatchEvent(new Event('input', { bubbles: true }));
+        ? `el.click();
+      return { ok: true, tag: el.tagName.toLowerCase(), text: String(el.innerText || el.value || '').slice(0, 120), cursor: { x: cx, y: cy } };`
+        : `el.focus?.();
+      const targetVal = ${JSON.stringify(value)};
+      const setVal = (v) => {
+        const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+        if (setter && el instanceof HTMLInputElement) setter.call(el, v);
+        else if (setter && el instanceof HTMLTextAreaElement) setter.call(el, v);
+        else if (el.isContentEditable) el.textContent = v;
+        else el.value = v;
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+      };
+      const step = Math.max(1, Math.ceil(targetVal.length / 18));
+      for (let i = step; i < targetVal.length; i += step) {
+        setVal(targetVal.slice(0, i));
+        await new Promise((r) => setTimeout(r, 26));
+      }
+      setVal(targetVal);
       el.dispatchEvent(new Event('change', { bubbles: true }));
-      return { ok: true, tag: el.tagName.toLowerCase(), value: String(el.value ?? el.textContent ?? '').slice(0, 120) };`}
+      return { ok: true, tag: el.tagName.toLowerCase(), value: String(el.value ?? el.textContent ?? '').slice(0, 120), cursor: { x: cx, y: cy } };`}
     })()`, true);
+    if (result?.cursor) builtinCursorPos = result.cursor;
+    builtinSend('ai-action', { action: 'idle', label: '' });
     return { ...result, ...builtinStatus() };
   }
   throw new Error(`不支持的浏览器动作：${action}`);
@@ -755,6 +908,7 @@ async function handleBuiltinBrowserMessage(message) {
 ipcMain.handle('n0ts:builtin-browser:show', (_event, bounds) => showBuiltinView(bounds, false));
 ipcMain.handle('n0ts:builtin-browser:hide', () => hideBuiltinView());
 ipcMain.handle('n0ts:builtin-browser:status', () => builtinStatus());
+ipcMain.handle('n0ts:builtin-browser:set-mode', (_event, mode) => setBuiltinControlMode(mode));
 ipcMain.handle('n0ts:builtin-browser:action', async (_event, action, args) => builtinAction(action, args));
 ipcMain.handle('n0ts:builtin-browser:close', () => {
   destroyBuiltinView();
@@ -1408,7 +1562,7 @@ function createConsoleWindow(focus = true) {
   });
   win.on('moved', () => scheduleSaveConsoleBounds(win));
   win.on('resized', () => scheduleSaveConsoleBounds(win));
-  if (isDev) win.webContents.openDevTools({ mode: 'detach' });
+  if (isDev && process.env.N0TS_DEVTOOLS === '1') win.webContents.openDevTools({ mode: 'detach' });
   return win;
 }
 

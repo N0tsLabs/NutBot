@@ -8,10 +8,10 @@
  */
 import { createReadStream, existsSync, mkdirSync, readFileSync, readdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { basename, dirname, extname, join, normalize, resolve, sep } from 'node:path';
-import { homedir, tmpdir } from 'node:os';
+import { cpus, freemem, homedir, tmpdir, totalmem } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { createGzip } from 'node:zlib';
-import { execFile } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { promisify } from 'node:util';
 import { VERSION, saveLocalSettings } from '../core/config.js';
 import { badRequest, N0tsError, notFound, unauthorized } from '../core/errors.js';
@@ -260,13 +260,18 @@ export function createApi(core) {
     ['GET', '/api/builtin-browser/status', 'admin', builtinBrowserStatus],
     ['POST', '/api/builtin-browser/action', 'admin', builtinBrowserAction],
     ['GET', '/api/workspace/tree', 'admin', workspaceTreeApi],
+    ['GET', '/api/workspace/diff', 'admin', workspaceDiffApi],
+    ['POST', '/api/workspace/git-init', 'admin', workspaceGitInitApi],
     ['GET', '/api/workspace/file', 'admin', workspaceFileApi],
     ['GET', '/api/workers', 'admin', listWorkersApi],
     ['POST', '/api/workers', 'admin', updateWorkerApi],
     ['POST', '/api/workers/install', 'admin', installWorkerApi],
     ['POST', '/api/workers/login', 'admin', loginWorkerApi],
+    ['POST', '/api/workers/test', 'admin', testWorkerApi],
+    ['POST', '/api/workers/repair', 'admin', repairWorkerApi],
     ['GET', '/api/gateway', 'admin', gatewayStatusApi],
     ['GET', '/api/live', 'admin', liveApi],
+    ['GET', '/api/system/metrics', 'admin', systemMetricsApi],
     ['GET', '/api/opencode/status', 'admin', openCodeStatus],
     ['POST', '/api/opencode/enable', 'admin', openCodeEnable],
     ['POST', '/api/opencode/sync', 'admin', openCodeSync],
@@ -2794,7 +2799,7 @@ async function voiceTts({ core, body, res }) {
     if (fallback) {
       buffer = fallback;
       contentType = 'audio/wav';
-      voiceTtsCache.set(key, { buffer, type: contentType });
+      // 绝不把机械音兜底写进神经语音缓存，避免后续一直读到机械音。
     }
   }
   if (!buffer) {
@@ -2846,8 +2851,8 @@ async function voiceTts({ core, body, res }) {
       voiceTtsCache.set(key, { buffer, type: contentType });
       if (voiceTtsCache.size > 40) voiceTtsCache.delete(voiceTtsCache.keys().next().value);
     } catch (err) {
-      // 两次都失败才短时降级（15 秒），且不把机械音写进神经语音缓存。
-      edgeTtsBrokenUntil = Date.now() + 15_000;
+      // 短时降级 4 秒（避免一次偶发抖动导致后续多句全部变机械音），且不写入缓存。
+      edgeTtsBrokenUntil = Date.now() + 4_000;
       const fallback = await systemTtsWav(text, rate).catch(() => null);
       if (!fallback) {
         throw new N0tsError(`语音合成失败：${err.message}`, { code: 'voice_tts_failed', status: 502 });
@@ -3410,7 +3415,17 @@ async function browseStatus({ core }) {
   try {
     data = browsePayload(await core.mcp.call('browse', 'status', {}));
   } catch (err) {
-    error = err.message;
+    // 如果 MCP 已配置但尚未建立连接（例如刚重启或旧路径），尝试重连一次
+    if (err?.code === 'mcp_not_connected') {
+      try {
+        await core.mcp.reload();
+        data = browsePayload(await core.mcp.call('browse', 'status', {}));
+      } catch (retryErr) {
+        error = retryErr.message;
+      }
+    } else {
+      error = err.message;
+    }
   }
   const browsers = data?.extension?.browsers || [];
   const browser = browsers.find((item) => item.default) || browsers[0] || null;
@@ -3519,6 +3534,24 @@ function loginWorkerApi({ core, body }) {
   const def = workerDefinition(id);
   if (!def) throw badRequest(`没有这个执行引擎：${id || '(空)'}`);
   return core.workers.launchLogin(def.id);
+}
+
+async function testWorkerApi({ core, body }) {
+  assertInitialized(core);
+  if (!core.workers) throw notFound('执行引擎服务还没准备好');
+  const id = String(body?.id || body?.worker || '').trim();
+  const def = workerDefinition(id);
+  if (!def) throw badRequest(`没有这个执行引擎：${id || '(空)'}`);
+  return core.workers.testWorker(def.id);
+}
+
+async function repairWorkerApi({ core, body }) {
+  assertInitialized(core);
+  if (!core.workers) throw notFound('执行引擎服务还没准备好');
+  const id = String(body?.id || body?.worker || '').trim();
+  const def = workerDefinition(id);
+  if (!def) throw badRequest(`没有这个执行引擎：${id || '(空)'}`);
+  return core.workers.repairWorker(def.id);
 }
 
 function listProjectsApi({ core, url }) {
@@ -3737,7 +3770,7 @@ async function browseConnect({ core }) {
   core.state.upsertMcp({
     name: 'browse',
     transport: 'stdio',
-    command: 'browse',
+    command: browseBinary(),
     args: ['mcp'],
     enabled: true,
     autoApprove: false,
@@ -3830,6 +3863,140 @@ function resolveInsideWorkspace(root, relPath = '') {
     throw badRequest('路径超出工作区范围');
   }
   return target;
+}
+
+let prevCpuTimes = null;
+function sampleCpuPercent() {
+  const list = cpus();
+  let idle = 0;
+  let total = 0;
+  for (const c of list) {
+    const t = c.times;
+    idle += t.idle;
+    total += t.user + t.nice + t.sys + t.idle + t.irq;
+  }
+  const prev = prevCpuTimes;
+  prevCpuTimes = { idle, total };
+  if (!prev || total <= prev.total) return 0;
+  const diffTotal = total - prev.total;
+  const diffIdle = idle - prev.idle;
+  return Math.max(0, Math.min(100, Math.round((1 - diffIdle / diffTotal) * 100)));
+}
+
+function systemMetricsApi({ core }) {
+  assertInitialized(core);
+  const totalBytes = totalmem();
+  const freeBytes = freemem();
+  const usedBytes = Math.max(0, totalBytes - freeBytes);
+  const memPct = totalBytes ? Math.round((usedBytes / totalBytes) * 100) : 0;
+  const cpuPct = sampleCpuPercent();
+  const schedules = (core.scheduler?.list?.() || []).filter((s) => s.enabled !== false);
+  const channels = (core.channels?.list?.() || []).map((c) => ({
+    id: c.id || c.platform,
+    name: c.name || c.platform,
+    platform: c.platform,
+    connected: c.connected !== false && c.enabled !== false,
+  }));
+  return {
+    ok: true,
+    cpuPct,
+    cpuCores: cpus().length,
+    memPct,
+    memUsedGb: Number((usedBytes / (1024 ** 3)).toFixed(1)),
+    memTotalGb: Number((totalBytes / (1024 ** 3)).toFixed(1)),
+    uptimeSec: Math.round(process.uptime()),
+    scheduleCount: schedules.length,
+    nextSchedule: schedules[0] ? { name: schedules[0].name || schedules[0].id, cron: schedules[0].cron || schedules[0].human || '' } : null,
+    channels,
+  };
+}
+
+function workspaceDiffApi({ core, url }) {
+  assertInitialized(core);
+  const requestedWorkdir = String(url.searchParams.get('workdir') || '').trim();
+  // 没有显式传入项目目录时，绝不默认暴露软件自身源码目录的 Git 变更
+  if (!requestedWorkdir) {
+    return { ok: true, isGit: false, noProject: true, root: '', branch: '', files: [], diff: '' };
+  }
+  if (!existsSync(requestedWorkdir)) {
+    return { ok: true, isGit: false, root: requestedWorkdir, branch: '', files: [], diff: '' };
+  }
+  const root = requestedWorkdir;
+  const targetFile = String(url.searchParams.get('file') || '').trim();
+  const git = (args) => {
+    try {
+      return execFileSync('git', args, {
+        cwd: root,
+        encoding: 'utf8',
+        windowsHide: true,
+        timeout: 4000,
+        maxBuffer: 2 * 1024 * 1024,
+      });
+    } catch {
+      return null;
+    }
+  };
+  const inside = git(['rev-parse', '--is-inside-work-tree']);
+  if (inside === null || inside.trim() !== 'true') {
+    return { ok: true, isGit: false, root, branch: '', files: [], diff: '' };
+  }
+  const branch = (git(['symbolic-ref', '--short', 'HEAD']) || git(['rev-parse', '--abbrev-ref', 'HEAD']) || 'main').trim();
+  const statusOut = git(['status', '--porcelain=v1', '-uall']) || '';
+  const numstatOut = (git(['diff', '--numstat']) || '') + '\n' + (git(['diff', '--cached', '--numstat']) || '');
+  const statMap = new Map();
+  for (const line of numstatOut.split(/\r?\n/)) {
+    const parts = line.split('\t');
+    if (parts.length < 3) continue;
+    const added = Number(parts[0]) || 0;
+    const deleted = Number(parts[1]) || 0;
+    const file = parts[2].trim();
+    const prev = statMap.get(file) || { added: 0, deleted: 0 };
+    statMap.set(file, { added: prev.added + added, deleted: prev.deleted + deleted });
+  }
+  const files = [];
+  for (const rawLine of statusOut.split(/\r?\n/)) {
+    if (!rawLine || rawLine.length < 4) continue;
+    const code = rawLine.slice(0, 2);
+    const rel = rawLine.slice(3).trim().replace(/^"|"$/g, '');
+    const st = code.includes('?') ? '?' : code.includes('D') ? 'D' : code.includes('A') ? 'A' : 'M';
+    const counts = statMap.get(rel) || { added: 0, deleted: 0 };
+    files.push({ path: rel, status: st, added: counts.added, deleted: counts.deleted });
+  }
+  let diff = '';
+  if (targetFile) {
+    diff = git(['diff', 'HEAD', '--', targetFile]) || git(['diff', '--', targetFile]) || '';
+    if (!diff) {
+      const full = join(root, targetFile);
+      if (existsSync(full)) {
+        try {
+          const content = readFileSync(full, 'utf8').slice(0, 80_000);
+          diff = content.split(/\r?\n/).map((l) => `+${l}`).join('\n');
+        } catch {
+          diff = '';
+        }
+      }
+    }
+  }
+  return { ok: true, isGit: true, root, branch, files: files.slice(0, 200), diff: diff.slice(0, 120_000) };
+}
+
+function workspaceGitInitApi({ core, body }) {
+  assertInitialized(core);
+  const workdir = String(body?.workdir || '').trim();
+  if (!workdir || !existsSync(workdir)) {
+    throw badRequest('项目目录不存在，无法初始化 Git 仓库');
+  }
+  try {
+    execFileSync('git', ['init'], {
+      cwd: workdir,
+      encoding: 'utf8',
+      windowsHide: true,
+      timeout: 8000,
+    });
+  } catch (err) {
+    throw badRequest(`初始化 Git 失败：${err?.message || err}`);
+  }
+  return { ok: true, workdir };
 }
 
 function workspaceTreeApi({ core, url }) {

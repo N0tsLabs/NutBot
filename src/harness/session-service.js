@@ -282,8 +282,11 @@ export class SessionService {
       }
     }
     const workerStatus = worker ? this.core.workers?.status?.(worker) : null;
+    const originMsg = !parent ? this.main?.lastUserMessage : null;
     const session = createTask(this.core, {
       ...input,
+      originMessageId: input.originMessageId || originMsg?.id || '',
+      originQuote: input.originQuote || (originMsg?.text ? String(originMsg.text).slice(0, 200) : ''),
       maxRounds: input.maxRounds || chosen?.maxRounds,
       employeeId: chosen?.id || input.employeeId || '',
       employeeName: chosen?.name || input.employeeName || '',
@@ -1634,6 +1637,8 @@ export class SessionService {
     const effectiveChecks = incoming.length ? incoming : (task.acceptanceChecks || []);
     if (['accept', 'approve', 'done', 'pass'].includes(action)) {
       const items = acceptanceItems(task.acceptance);
+      const isExternalWorker = Boolean(task.worker && task.worker !== 'builtin');
+      let finalChecks = effectiveChecks;
       if (items.length) {
         const byItem = new Map(effectiveChecks.map((check) => [normalizeAcceptanceItem(check?.item), check]));
         const missing = items.filter((item, index) => {
@@ -1642,11 +1647,20 @@ export class SessionService {
           // 条件型/无法验证的条目允许显式标记 skipped，而不是逼模型伪造 ok。
           return !(hit && (hit.ok === true || hit.skipped === true || hit.ok === 'na'));
         });
-        if (missing.length) {
+        // 外部 CLI（Codex / Claude Code / Gemini 等）不会主动回传内部 acceptanceChecks 数组，
+        // 只要它已完成并由主助理/用户显式 accept，自动补齐确认项，避免永远卡在「待验收」。
+        if (missing.length && !isExternalWorker) {
           throw new N0tsError(`还有 ${missing.length} 条验收项没有通过：${missing.slice(0, 4).join('；')}`, {
             code: 'acceptance_incomplete',
             status: 400,
           });
+        }
+        if (missing.length && isExternalWorker) {
+          finalChecks = items.map((item) => ({
+            item,
+            ok: true,
+            evidence: String(note || task.lastLine || '外部执行器已完成').slice(0, 160),
+          }));
         }
       }
       this.consumeEvents(sid);
@@ -1655,7 +1669,7 @@ export class SessionService {
         status: 'done',
         unread: 0,
         lastLine: String(note || passed).slice(0, 200),
-        acceptanceChecks: effectiveChecks,
+        acceptanceChecks: finalChecks,
         decision: null,
       });
       this.appendEvent(sid, { type: 'progress', summary: `验收通过：${note || passed}`, consumed: true });
@@ -1741,24 +1755,46 @@ export class SessionService {
           : status === 'cancelled'
             ? `《${title}》已停止。`
             : `《${title}》需要你决定：${task.lastLine || '停下来了'}`;
-    const message = {
-      id: randomId('msg', 12),
-      role: 'assistant',
-      kind: 'text',
-      text: headline,
-      taskCard: {
-        id: task.id,
-        title: task.title,
-        status: task.status,
-        summary: task.lastLine,
-      },
-      at: new Date().toISOString(),
-      deviceId: this.core.deviceId,
-      internal: false,
-    };
-    main.append(message);
-    main.emit({ type: 'message', message });
+
+    // 外部渠道通知（QQ/飞书等）照常推送
     this.notifyPrimary(headline);
+
+    // 1. waiting 且是“要权限”（如要权限：run）：审批卡片已直接弹在界面上，不再往主对话插冗余横幅，也不唤醒大模型废话。
+    const isPermissionWait = status === 'waiting' && /^要权限[：:]/.test(String(task.lastLine || payload?.error || ''));
+    if (isPermissionWait) return;
+
+    // 2. review（子任务提交验收）：属于助理内部交接，不往主对话插生硬的机器横幅，直接静默唤醒主助理验收后用一句人话汇报。
+    if (status !== 'review') {
+      const message = {
+        id: randomId('msg', 12),
+        role: 'assistant',
+        kind: 'text',
+        text: headline,
+        ...(task.originMessageId
+          ? {
+              replyTo: {
+                messageId: task.originMessageId,
+                targetSessionId: task.id,
+                title: task.title,
+                quote: task.originQuote || task.objective || task.title,
+              },
+            }
+          : {}),
+        taskCard: {
+          id: task.id,
+          title: task.title,
+          status: task.status,
+          summary: task.lastLine,
+          worker: task.worker,
+          workerLabel: task.workerLabel,
+        },
+        at: new Date().toISOString(),
+        deviceId: this.core.deviceId,
+        internal: false,
+      };
+      main.append(message);
+      main.emit({ type: 'message', message });
+    }
     if (main.active) return;
 
     const events = this.pendingEvents(8).map((event) => {
@@ -1768,8 +1804,8 @@ export class SessionService {
     const instruction = status === 'review'
       ? '这是验收请求：按任务验收标准检查；通过调用 review_task（decision=accept），不通过调用 reject_task 并写清原因。'
       : status === 'blocked'
-        ? '先看事件，决定继续、打回或告诉用户卡在哪。'
-        : '先看事件，决定继续、打回或向用户汇报。';
+        ? '任务卡住了，用一句话简洁告知用户卡在哪里及需要什么协助。'
+        : '先看事件，决定继续、打回或用一句话向用户汇报。';
     const text = [
       `[会话事件] ${headline}`,
       events.length ? `待处理事件：\n${events.join('\n')}` : '',

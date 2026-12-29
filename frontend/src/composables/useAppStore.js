@@ -15,6 +15,10 @@ export const store = reactive({
   config: null,
   identity: null,
   devices: [],
+  projects: [],
+  workers: [],
+  activeProjectId: '',
+  focusedTaskId: '',
   approvals: [],
   liveTasks: [],
   flows: { defs: [], runs: [] },
@@ -132,6 +136,32 @@ export async function refreshLive() {
   } catch {
     /* ignore */
   }
+}
+
+export async function refreshProjects() {
+  try {
+    const data = await api('/api/projects');
+    store.projects = Array.isArray(data.projects) ? data.projects : [];
+  } catch {
+    /* ignore */
+  }
+}
+
+export async function refreshWorkers(force = false) {
+  try {
+    const data = await api(force ? '/api/workers?refresh=1' : '/api/workers');
+    store.workers = Array.isArray(data.workers) ? data.workers : [];
+  } catch {
+    /* ignore */
+  }
+}
+
+export function setActiveProject(projectId = '') {
+  store.activeProjectId = projectId || '';
+}
+
+export function focusTask(taskId = '') {
+  store.focusedTaskId = taskId || '';
 }
 
 export async function refreshQuickModels() {
@@ -252,10 +282,12 @@ export function connectEvents() {
   src.addEventListener('task.updated', () => {
     scheduleSessionRefresh();
     scheduleLiveRefresh();
+    void refreshProjects();
   });
   src.addEventListener('state.updated', (event) => {
     scheduleSessionRefresh();
     scheduleLiveRefresh();
+    void refreshProjects();
     if (!JSON.parse(event.data || '{}').remote) return;
     // 远端事件可能早于数据到达。实际合并后再读一次，订正打开的聊天和任务。
     clearTimeout(remoteRefreshTimer);
@@ -376,27 +408,34 @@ export function connectEvents() {
       if (!store.chat.liveRun) {
         store.chat.liveRun = { runId: payload.runId || '', startedAt: Date.now(), steps: [], thinking: '', done: false };
       }
-      store.chat.liveRun.steps.push({
-        id: `tool-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        kind: 'tool',
-        name: payload.name,
-        args: payload.args || {},
-        status: 'running',
-        startedAt: Date.now(),
-      });
+      // 防止同一工具在审批前后重复压入两条步骤
+      const existing = store.chat.liveRun.steps.find(
+        (s) => s.kind === 'tool' && s.name === payload.name && (s.status === 'running' || s.status === 'waiting')
+      );
+      if (existing) {
+        existing.status = 'running';
+        if (payload.args) existing.args = payload.args;
+      } else {
+        store.chat.liveRun.steps.push({
+          id: `tool-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          kind: 'tool',
+          name: payload.name,
+          args: payload.args || {},
+          status: 'running',
+          startedAt: Date.now(),
+        });
+      }
       return;
     }
 
     if (payload.type === 'tool') {
       const run = store.chat.liveRun;
       if (run) {
-        const step = [...run.steps].reverse().find((s) => s.kind === 'tool' && s.name === payload.name && s.status === 'running');
-        if (step) {
-          step.status = payload.ok === false ? 'failed' : 'done';
-          step.ok = payload.ok !== false;
-          step.ms = Number(payload.ms) || Math.max(0, Date.now() - (step.startedAt || Date.now()));
-          step.result = payload.result;
-        }
+        // FIFO 匹配最先开始且未完成的同名步骤，并从 liveRun 移除（已由 role:'tool' 消息接管有序展示，避免重复）
+        const idx = run.steps.findIndex(
+          (s) => s.kind === 'tool' && s.name === payload.name && ['running', 'waiting', 'denied'].includes(s.status)
+        );
+        if (idx >= 0) run.steps.splice(idx, 1);
       }
       store.chat.activity = '';
       return;
@@ -404,10 +443,22 @@ export function connectEvents() {
 
     if (payload.type === 'approval') {
       store.chat.sessionApprovals.push({ id: payload.id, tool: payload.tool, args: payload.args || {} });
-      if (store.chat.liveRun) {
+      if (!store.chat.liveRun) {
+        store.chat.liveRun = { runId: payload.runId || '', startedAt: Date.now(), steps: [], thinking: '', done: false };
+      }
+      // 复用已有同名 tool 步骤原地切换为 waiting，不再额外 push 一条重复项
+      const existing = store.chat.liveRun.steps.find(
+        (s) => s.kind === 'tool' && s.name === payload.tool && s.status === 'running' && !s.approvalId
+      );
+      if (existing) {
+        existing.status = 'waiting';
+        existing.approvalId = payload.id;
+        if (payload.args) existing.args = payload.args;
+      } else {
         store.chat.liveRun.steps.push({
           id: `approval-${payload.id}`,
-          kind: 'approval',
+          approvalId: payload.id,
+          kind: 'tool',
           name: payload.tool,
           args: payload.args || {},
           status: 'waiting',
@@ -419,11 +470,19 @@ export function connectEvents() {
 
     if (payload.type === 'approval.resolved') {
       store.chat.sessionApprovals = store.chat.sessionApprovals.filter((a) => a.id !== payload.id);
+      if (payload.approved && payload.scope === 'session') {
+        setApprovalMode('auto');
+      }
       if (store.chat.liveRun) {
-        const step = store.chat.liveRun.steps.find((s) => s.id === `approval-${payload.id}`);
-        if (step) {
-          step.status = payload.approved ? 'approved' : 'denied';
-          step.ok = Boolean(payload.approved);
+        const idx = store.chat.liveRun.steps.findIndex(
+          (s) => s.approvalId === payload.id || s.id === `approval-${payload.id}`
+        );
+        if (idx >= 0) {
+          if (payload.approved) {
+            store.chat.liveRun.steps[idx].status = 'running';
+          } else {
+            store.chat.liveRun.steps.splice(idx, 1);
+          }
         }
       }
       return;
@@ -431,12 +490,19 @@ export function connectEvents() {
 
     if (payload.message?.internal) return;
     if (payload.type === 'message' && payload.message) {
-      upsertMessage(payload.message);
-      if (payload.message.role === 'assistant') {
+      const incoming = { ...payload.message };
+      if (incoming.role === 'assistant') {
+        if (!incoming.elapsedMs && store.chat.liveRun?.startedAt) {
+          incoming.elapsedMs = Math.max(100, Date.now() - store.chat.liveRun.startedAt);
+        }
+        if (!incoming.model && store.chat.quickModels?.default?.model) {
+          incoming.model = store.chat.quickModels.default.model;
+        }
         store.chat.streaming = '';
         store.chat.thinkingText = '';
         store.chat.activity = '';
       }
+      upsertMessage(incoming);
       return;
     }
 
@@ -452,15 +518,7 @@ export function connectEvents() {
       store.chat.streaming = '';
       store.chat.thinkingText = '';
       store.chat.activity = '';
-      if (store.chat.liveRun) {
-        store.chat.liveRun.done = true;
-        const endedId = store.chat.liveRun.runId;
-        setTimeout(() => {
-          if (store.chat.liveRun?.runId === endedId) {
-            store.chat.liveRun = null;
-          }
-        }, 1200);
-      }
+      store.chat.liveRun = null;
       setTimeout(() => {
         void refreshChat(current).catch((err) => toast(err.message, true));
         void api('/api/goal').then((data) => { store.chat.goal = data.goal; }).catch(() => {});
@@ -478,6 +536,8 @@ export async function refreshAll() {
     refreshSessions(),
     refreshApprovals(),
     refreshDevices(),
+    refreshProjects(),
+    refreshWorkers(),
     refreshLive(),
     refreshChat().catch((err) => toast(err.message, true)),
   ]);

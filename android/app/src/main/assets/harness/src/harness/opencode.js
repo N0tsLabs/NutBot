@@ -361,6 +361,7 @@ export class OpenCodeWorker {
     child.stdout.setEncoding('utf8');
     child.stderr.setEncoding('utf8');
     let buffer = '';
+    let nonJsonOut = [];
     let stderr = '';
     let stderrBuffer = '';
     let sessionId = String(input.sessionId || '');
@@ -396,7 +397,8 @@ export class OpenCodeWorker {
         try {
           handle(JSON.parse(text));
         } catch {
-          // 极少数日志行不是 JSON，忽略。
+          nonJsonOut.push(text.replace(/\x1b\[[0-9;]*m/g, ''));
+          if (nonJsonOut.length > 20) nonJsonOut.shift();
         }
       }
     });
@@ -454,7 +456,7 @@ export class OpenCodeWorker {
           sessionId,
           lastText,
           usage,
-          error: error || stderr.trim(),
+          error: error || stderr.trim() || (code !== 0 ? nonJsonOut.join(' · ').slice(-400) : ''),
         });
       };
       child.on('error', (err) => finish(null, err.message));

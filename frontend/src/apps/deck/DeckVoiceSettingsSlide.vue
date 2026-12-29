@@ -39,16 +39,8 @@
           />
         </div>
         <div v-if="form.ttsProvider === 'edge'" class="field">
-          <label class="small muted">音色选择</label>
-          <UiSelect
-            v-model="form.edgeVoice"
-            :options="[
-              { value: 'zh-CN-XiaoxiaoNeural', label: '晓晓 · 温暖女声' },
-              { value: 'zh-CN-XiaoyiNeural', label: '晓伊 · 活泼女声' },
-              { value: 'zh-CN-YunxiNeural', label: '云希 · 阳光男声' },
-              { value: 'zh-CN-YunyangNeural', label: '云扬 · 专业男声' },
-            ]"
-          />
+          <label class="small muted">音色选择（点击选中，点右侧试听）</label>
+          <VoicePickerList v-model="form.edgeVoice" />
         </div>
         <div class="field">
           <label class="small muted">环境降噪等级</label>
@@ -88,6 +80,7 @@ import { reactive, ref, computed, watch } from 'vue';
 import SlideDrawer from '../../components/SlideDrawer.vue';
 import UiSelect from '../../components/ui/UiSelect.vue';
 import UiSwitch from '../../components/ui/UiSwitch.vue';
+import VoicePickerList from '../../components/VoicePickerList.vue';
 import { api } from '../../services/api.js';
 import { store } from '../../composables/useAppStore.js';
 import { toast } from '../../composables/useToast.js';

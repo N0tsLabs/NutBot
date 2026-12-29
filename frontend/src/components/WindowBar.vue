@@ -63,10 +63,8 @@ const close = () => desktop?.windowControl?.('close');
   height: var(--window-bar-h);
   display: flex;
   align-items: stretch;
-  background: var(--bg-glass);
+  background: var(--bg-rail);
   border-bottom: 1px solid var(--border-soft);
-  backdrop-filter: blur(18px);
-  -webkit-backdrop-filter: blur(18px);
   user-select: none;
   -webkit-app-region: drag;
 }

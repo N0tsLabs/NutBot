@@ -906,3 +906,27 @@ test('语音退出监听口令（退下吧/滚/没事了）直接回到待命，
   assert.equal(service.status().phase, 'idle');
   assert.ok(emitted.some((e) => e.type === 'voice.dismissed'));
 });
+
+test('异步后台任务回传结果：语音发出的任务在后续新 run 汇报结果时自动语音播报，跳过内部验收横幅', async (t) => {
+  const { service, events, emitted, sent } = liveService(t, {}, { ackDelay: 5 });
+  service.onEngineEvent({ type: 'wake', text: '小坚果', source: 'kws' });
+  await sleep(20);
+  service.doneSpeaking(acks(emitted).at(-1).speechId);
+  service.onEngineEvent({ type: 'text', grammar: 'dictation', text: '小坚果查一下上海天气' });
+  assert.deepEqual(sent, ['查一下上海天气']);
+
+  // 第一轮先回复“去查了”并结束 run
+  events.emit('chat.event', replyEvent('test-run', '好，我去查上海天气。'));
+  const first = replies(emitted).at(-1);
+  assert.equal(first.text, '好，我去查上海天气。');
+  events.emit('chat.event', { type: 'run.end', sessionId: 'main', runId: 'test-run', ok: true });
+  service.doneSpeaking(first.speechId);
+  assert.equal(service.voiceRunId, '');
+
+  // 几十秒后后台任务回传：原始系统横幅跳过，助理自然语言总结自动播报
+  events.emit('chat.event', replyEvent('async-task-run', '《查上海天气》提交验收：多云 10℃'));
+  assert.equal(replies(emitted).length, 1, '内部系统横幅不应朗读');
+  events.emit('chat.event', replyEvent('async-task-run', '上海今天多云，气温 2 到 10 度。'));
+  assert.equal(replies(emitted).length, 2, '异步任务汇报的自然语言结果应自动语音播报');
+  assert.equal(replies(emitted).at(-1).text, '上海今天多云，气温 2 到 10 度。');
+});

@@ -63,12 +63,17 @@ contextBridge.exposeInMainWorld('n0tsDesktop', {
     hide: () => ipcRenderer.invoke('n0ts:builtin-browser:hide'),
     status: () => ipcRenderer.invoke('n0ts:builtin-browser:status'),
     action: (action, args) => ipcRenderer.invoke('n0ts:builtin-browser:action', action, args),
+    setControlMode: (mode) => ipcRenderer.invoke('n0ts:builtin-browser:set-mode', mode),
     close: () => ipcRenderer.invoke('n0ts:builtin-browser:close'),
     onEvent: (callback) => {
-      ipcRenderer.on('n0ts:builtin-browser', (_event, payload) => callback(payload));
+      const handler = (_event, payload) => callback(payload);
+      ipcRenderer.on('n0ts:builtin-browser', handler);
+      return () => ipcRenderer.removeListener('n0ts:builtin-browser', handler);
     },
   },
   onBuiltinBrowser: (callback) => {
-    ipcRenderer.on('n0ts:builtin-browser', (_event, payload) => callback(payload));
+    const handler = (_event, payload) => callback(payload);
+    ipcRenderer.on('n0ts:builtin-browser', handler);
+    return () => ipcRenderer.removeListener('n0ts:builtin-browser', handler);
   },
 });

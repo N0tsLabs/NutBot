@@ -3,8 +3,8 @@
     <!-- 左侧分类导航 -->
     <aside class="settings-nav">
       <div class="settings-nav-head">
-        <h2>系统设置</h2>
-        <p class="muted small">外观、助理、语音与系统维护</p>
+        <h2>软件设置</h2>
+        <p class="muted small">外观、工作区、备份与系统维护</p>
       </div>
       <nav class="nav-list">
         <button
@@ -22,7 +22,7 @@
     </aside>
 
     <!-- 右侧单栏精排内容区 -->
-    <main class="settings-body">
+    <main ref="scrollRef" class="settings-body">
       <div class="settings-container">
         <!-- 1. 常规与外观 -->
         <section v-if="activeTab === 'general'" class="settings-section">
@@ -74,179 +74,7 @@
           </div>
         </section>
 
-        <!-- 2. 助理与人设 -->
-        <section v-else-if="activeTab === 'assistant'" class="settings-section">
-          <header class="section-head">
-            <h3>助理与人设</h3>
-            <p class="muted small">定制助理的称呼、语气性格与长期行为约定</p>
-          </header>
-
-          <div class="card group-card">
-            <div class="form-grid">
-              <div class="field">
-                <label class="field-label">助理名称</label>
-                <input v-model="form.assistantName" class="input" placeholder="例如：小克助手 / 坚果助手" />
-                <span class="faint small">保存后同步更新窗口标题、托盘提示与侧边栏</span>
-              </div>
-              <div class="field">
-                <label class="field-label">如何称呼你</label>
-                <input v-model="form.userName" class="input" placeholder="例如：主人 / 你的名字" />
-              </div>
-            </div>
-
-            <div class="field">
-              <label class="field-label">说话风格 / 性格（Persona）</label>
-              <input v-model="form.tone" class="input" placeholder="例如：干练直接、先给结论再给理由" />
-            </div>
-
-            <div class="field">
-              <label class="field-label">亲和度</label>
-              <UiRadioGroup
-                v-model="form.warmth"
-                :options="[
-                  { value: 'warm', label: '温暖亲切' },
-                  { value: 'neutral', label: '中性客观' },
-                  { value: 'professional', label: '专业严谨' },
-                ]"
-              />
-            </div>
-
-            <div class="field">
-              <label class="field-label">补充系统提示词（可选）</label>
-              <textarea v-model="form.systemPrompt" class="input" rows="3" placeholder="给助理的长期行为约定…" />
-            </div>
-
-            <div class="group-footer">
-              <button class="btn primary sm" type="button" @click="saveProfile">保存助理信息</button>
-            </div>
-          </div>
-        </section>
-
-        <!-- 3. 语音与中控台（与中控台设置完全同步） -->
-        <section v-else-if="activeTab === 'voice'" class="settings-section">
-          <header class="section-head">
-            <h3>语音与中控台</h3>
-            <p class="muted small">与中控台共享全部配置：唤醒词、降噪等级、播报音色与麦克风设备</p>
-          </header>
-
-          <div class="card group-card">
-            <div class="setting-row">
-              <div class="row-info">
-                <strong>启用语音监听</strong>
-                <div class="muted small">打开中控台后自动进入低功耗唤醒词待命</div>
-              </div>
-              <UiSwitch v-model="voice.enabled" />
-            </div>
-            <div class="setting-row">
-              <div class="row-info">
-                <strong>自动语音播报回复</strong>
-                <div class="muted small">助理回复后自动通过语音朗读出来</div>
-              </div>
-              <UiSwitch v-model="voice.autoSpeak" />
-            </div>
-            <div class="setting-row">
-              <div class="row-info">
-                <strong>连续对话窗口</strong>
-                <div class="muted small">说完一轮后保持聆听一段时间，无需重复喊唤醒词；说「退下吧 / 没事了 / 闭嘴」可随时退出</div>
-              </div>
-              <UiSwitch v-model="voice.continuous" />
-            </div>
-            <div class="setting-row">
-              <div class="row-info">
-                <strong>允许说话打断播报</strong>
-                <div class="muted small">助理播报时开口说话即可立即打断并切换聆听</div>
-              </div>
-              <UiSwitch v-model="voice.bargeIn" />
-            </div>
-          </div>
-
-          <div class="card group-card">
-            <div class="group-title">唤醒与采集</div>
-            <div class="form-grid">
-              <div class="field">
-                <label class="field-label">唤醒词</label>
-                <input v-model="voice.wakeWord" class="input" placeholder="小坚果" />
-              </div>
-              <div class="field">
-                <label class="field-label">唤醒应答语（留空则静默进入聆听）</label>
-                <input v-model="voice.wakeReply" class="input" placeholder="在的" maxlength="40" />
-              </div>
-            </div>
-
-            <div class="form-grid">
-              <div class="field">
-                <label class="field-label">环境降噪等级</label>
-                <UiSelect
-                  v-model="voice.noiseSuppression"
-                  :options="[
-                    { value: 'off', label: '关闭降噪（保留原始拾音）' },
-                    { value: 'standard', label: '标准降噪（推荐 · 滤除风扇/环境底噪）' },
-                    { value: 'high', label: '强力降噪（嘈杂环境 · 人声带通 + 自适应门限）' },
-                  ]"
-                />
-              </div>
-              <div class="field">
-                <label class="field-label">麦克风输入设备</label>
-                <UiSelect
-                  v-model="voice.inputDevice"
-                  :options="voiceDeviceOptions"
-                />
-              </div>
-            </div>
-
-            <div class="form-grid">
-              <div class="field">
-                <label class="field-label">语音合成引擎</label>
-                <UiSelect
-                  v-model="voice.ttsProvider"
-                  :options="[
-                    { value: 'edge', label: 'Edge 神经语音（推荐）' },
-                    { value: 'system', label: '系统自带语音' },
-                  ]"
-                />
-              </div>
-              <div v-if="voice.ttsProvider === 'edge'" class="field">
-                <label class="field-label">播报音色</label>
-                <UiSelect
-                  v-model="voice.edgeVoice"
-                  :options="[
-                    { value: 'zh-CN-XiaoxiaoNeural', label: '晓晓 · 温暖女声' },
-                    { value: 'zh-CN-XiaoyiNeural', label: '晓伊 · 活泼女声' },
-                    { value: 'zh-CN-YunxiNeural', label: '云希 · 阳光男声' },
-                    { value: 'zh-CN-YunyangNeural', label: '云扬 · 专业男声' },
-                  ]"
-                />
-              </div>
-            </div>
-
-            <div class="group-footer">
-              <button class="btn ghost sm" type="button" @click="testVoice">语音测试</button>
-              <button class="btn primary sm" type="button" @click="saveVoice">保存语音设置</button>
-            </div>
-          </div>
-
-          <div class="card group-card">
-            <div class="group-title">实验性文本匹配测试</div>
-            <p class="muted small" style="margin:0;">可选的文本匹配测试仅使用识别文字，无法核验说话人身份。</p>
-            <div class="inline-input-row">
-              <input
-                v-if="!voiceprintEnabled"
-                v-model="sample"
-                class="input"
-                :placeholder="sampleHint || '请输入至少 6 个字的识别文本'"
-              />
-              <button
-                class="btn sm"
-                type="button"
-                @click="voiceprintEnabled ? disableVoiceprint() : enrollVoiceprint()"
-              >
-                {{ voiceprintEnabled ? '关闭文本匹配' : '录入测试文本' }}
-              </button>
-            </div>
-          </div>
-        </section>
-
-        <!-- 4. 工作区与权限 -->
+        <!-- 2. 工作区与权限 -->
         <section v-else-if="activeTab === 'workspace'" class="settings-section">
           <header class="section-head">
             <h3>工作区与执行权限</h3>
@@ -402,19 +230,21 @@ import { desktop } from '../../../services/desktop.js';
 import SlideDrawer from '../../../components/SlideDrawer.vue';
 import { api, setToken } from '../../../services/api.js';
 import { toast } from '../../../composables/useToast.js';
+import { useKeepScroll } from '../../../composables/useKeepScroll.js';
 import { confirmDialog } from '../../../composables/useConfirm.js';
 import UiSelect from '../../../components/ui/UiSelect.vue';
 import UiSwitch from '../../../components/ui/UiSwitch.vue';
 import UiRadioGroup from '../../../components/ui/UiRadioGroup.vue';
+import VoicePickerList from '../../../components/VoicePickerList.vue';
 
 const tabs = [
   { id: 'general', label: '常规与外观', icon: Palette },
-  { id: 'assistant', label: '助理与人设', icon: Bot },
-  { id: 'voice', label: '语音与中控台', icon: Mic },
   { id: 'workspace', label: '工作区与权限', icon: FolderCog },
   { id: 'backup', label: '备份与诊断', icon: ShieldCheck },
 ];
 const activeTab = ref('general');
+const scrollRef = ref(null);
+useKeepScroll(scrollRef);
 
 const { theme, themes, setTheme } = useTheme();
 const voiceDevices = ref([]);
@@ -558,6 +388,34 @@ async function loadSettings() {
   }
   permissions.value = (await api('/api/permissions').catch(() => null))?.summary;
   if (us) usageSummary.value = `${Number(us.input || 0) + Number(us.output || 0)} tokens`;
+}
+
+const WARMTH_PRESETS = {
+  warm: {
+    label: '温暖亲切',
+    tone: '温和、耐心，像熟悉的朋友一样说话',
+    prompt: '像熟悉的朋友一样交流：先接住对方的情绪或意图，再给结论；自然、不客套，不用“作为 AI”“很高兴为您服务”这类客服腔；用户严肃时少开玩笑。好消息可以真心替对方高兴，坏消息先说实话再一起想办法。',
+  },
+  neutral: {
+    label: '中性客观',
+    tone: '简洁、直接，先给结论再给理由',
+    prompt: '交流自然、礼貌，不客套；先回应对方，再给结论。',
+  },
+  professional: {
+    label: '专业严谨',
+    tone: '专业、严谨，给依据、边界和下一步',
+    prompt: '交流专业、清楚、尊重对方；少用套话，不假装亲密。',
+  },
+};
+
+const activeWarmthPreset = computed(() => WARMTH_PRESETS[form.warmth] || WARMTH_PRESETS.neutral);
+
+function onWarmthChange(nextWarmth) {
+  form.warmth = nextWarmth;
+  const preset = WARMTH_PRESETS[nextWarmth];
+  if (preset?.tone) {
+    form.tone = preset.tone;
+  }
 }
 
 async function saveProfile() {
@@ -909,8 +767,8 @@ onMounted(() => {
   border: 1px solid var(--border);
   flex: none;
 }
-.theme-swatch.light { background: linear-gradient(135deg, #ffffff 50%, #e2e8f0 50%); }
-.theme-swatch.dark { background: linear-gradient(135deg, #0f172a 50%, #1e293b 50%); }
+.theme-swatch.light { background: linear-gradient(135deg, #ffffff 50%, #e5e5e5 50%); }
+.theme-swatch.dark { background: linear-gradient(135deg, #151515 50%, #262626 50%); }
 .perm-summary {
   display: flex;
   gap: 20px;
@@ -984,6 +842,28 @@ onMounted(() => {
 }
 .danger-text {
   color: var(--danger, #ef4444);
+}
+.prompt-preview-box {
+  margin-top: 6px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px dashed var(--border);
+  background: var(--bg-soft, rgba(128, 128, 128, 0.05));
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.prompt-preview-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.prompt-preview-text {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--text-secondary);
 }
 .modal-backdrop {
   position: fixed;

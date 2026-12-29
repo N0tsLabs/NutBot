@@ -1,9 +1,9 @@
 <template>
-  <div class="page-view">
+  <div ref="scrollRef" class="page-view">
     <header class="page-head">
       <div>
         <h2>自动化与扩展</h2>
-        <p class="muted small">早晚简报配置、定时任务、事件规则、SKILL.md 技能与 MCP 服务管理</p>
+        <p class="muted small">早晚简报、定时任务、事件规则、流程编排、SKILL.md 技能与 MCP 服务管理</p>
       </div>
       <div class="page-actions">
         <button v-if="tab === 'schedules'" class="btn primary sm" type="button" @click="openCreateSchedule">
@@ -36,6 +36,9 @@
       </button>
       <button type="button" class="tab-btn" :class="{ active: tab === 'rules' }" @click="tab = 'rules'">
         事件规则 ({{ eventRules.length }})
+      </button>
+      <button type="button" class="tab-btn" :class="{ active: tab === 'flows' }" @click="tab = 'flows'">
+        流程编排 ({{ flows.length }})
       </button>
       <button type="button" class="tab-btn" :class="{ active: tab === 'skills' }" @click="tab = 'skills'">
         技能 ({{ skills.length }})
@@ -132,6 +135,9 @@
         </div>
       </div>
     </div>
+
+    <!-- 流程编排（模板与运行记录） -->
+    <FlowsPanel v-else-if="tab === 'flows'" />
 
     <!-- 技能 -->
     <div v-else-if="tab === 'skills'" class="cards-grid">
@@ -393,11 +399,15 @@ import { ref, onMounted } from 'vue';
 import { RefreshCw, Plus } from 'lucide-vue-next';
 import { api } from '../../../services/api.js';
 import { toast } from '../../../composables/useToast.js';
+import { useKeepScroll } from '../../../composables/useKeepScroll.js';
 import { confirmDialog } from '../../../composables/useConfirm.js';
 import UiSelect from '../../../components/ui/UiSelect.vue';
 import UiSwitch from '../../../components/ui/UiSwitch.vue';
+import FlowsPanel from '../../../components/automation/FlowsPanel.vue';
 
 const tab = ref('schedules');
+const scrollRef = ref(null);
+useKeepScroll(scrollRef);
 const schedules = ref([]);
 const skills = ref([]);
 const mcps = ref([]);

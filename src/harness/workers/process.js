@@ -10,11 +10,24 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { createStreamDecoder } from '../executors/decode.js';
 import { killTree } from '../executors/process.js';
 
 const IS_WIN = process.platform === 'win32';
+const WIN_HIDE_PRELOAD = IS_WIN
+  ? join(dirname(fileURLToPath(import.meta.url)), 'win-hide-child.cjs')
+  : '';
 let npmRootCache = null;
+let nodeBinaryCache = null;
+
+/** 在 Electron 内跑 npm CLI 脚本时必须用真实 node.exe（避免把 electron.exe 当 node 传错 argv）。 */
+function resolveNodeBinary() {
+  if (!process.versions?.electron) return process.execPath;
+  if (nodeBinaryCache !== null) return nodeBinaryCache;
+  nodeBinaryCache = whichAll('node')[0] || process.execPath;
+  return nodeBinaryCache;
+}
 
 function clean(value) {
   return String(value || '').replace(/\x1b\[[0-9;]*m/g, '').trim();
@@ -67,30 +80,38 @@ function npmRoot() {
 }
 
 /**
- * 对 npm 全局包，直接找到 package.json 里的 bin 文件，用 node 启动。
- * 这样 Windows 不需要经过 .cmd，也不会被 prompt 里的 & | 注入。
+ * 对 npm 全局包，直接找到 package.json 里的 bin 文件和版本号。
+ * 这样 Windows 不需要经过 .cmd，也不需要为了读版本号每分钟拉起包装脚本导致孙进程闪黑窗。
  */
-function npmEntry(pkg, binName) {
-  if (!pkg) return '';
+function npmInfo(pkg, binName) {
+  if (!pkg) return { entry: '', version: '' };
   const root = npmRoot();
-  if (!root) return '';
+  if (!root) return { entry: '', version: '' };
   const dir = join(root, ...pkg.split('/'));
   const manifest = join(dir, 'package.json');
-  if (!existsSync(manifest)) return '';
+  if (!existsSync(manifest)) return { entry: '', version: '' };
   try {
     const json = JSON.parse(readFileSync(manifest, 'utf8'));
     const bin = typeof json.bin === 'string' ? json.bin : json.bin?.[binName];
-    if (!bin) return '';
-    const entry = join(dir, bin);
-    return existsSync(entry) ? entry : '';
+    const entry = bin ? join(dir, bin) : '';
+    return {
+      entry: entry && existsSync(entry) ? entry : '',
+      version: String(json.version || '').trim(),
+    };
   } catch {
-    return '';
+    return { entry: '', version: '' };
   }
+}
+
+function nodeWrapperArgs(entry) {
+  return IS_WIN && WIN_HIDE_PRELOAD && existsSync(WIN_HIDE_PRELOAD)
+    ? ['--require', WIN_HIDE_PRELOAD, entry]
+    : [entry];
 }
 
 /**
  * @param {any} def 注册表里的引擎定义
- * @returns {{ command: string, prefixArgs: string[], path: string, via: 'npm'|'native'|'cmd'|'' }}
+ * @returns {{ command: string, prefixArgs: string[], path: string, via: 'npm'|'native'|'cmd'|'', pkgVersion?: string }}
  */
 export function resolveExecutable(def) {
   const candidates = [
@@ -102,11 +123,11 @@ export function resolveExecutable(def) {
   for (const candidate of candidates) {
     if (/[\\/]/.test(candidate) && existsSync(candidate)) {
       if (IS_WIN && /\.(cmd|bat)$/i.test(candidate)) {
-        const entry = npmEntry(def?.install?.npm, def?.command);
+        const { entry, version } = npmInfo(def?.install?.npm, def?.command);
         if (entry) {
           return /\.(js|mjs|cjs)$/i.test(entry)
-            ? { command: process.execPath, prefixArgs: [entry], path: candidate, via: 'npm' }
-            : { command: entry, prefixArgs: [], path: candidate, via: 'npm' };
+            ? { command: resolveNodeBinary(), prefixArgs: nodeWrapperArgs(entry), path: candidate, via: 'npm', pkgVersion: version }
+            : { command: entry, prefixArgs: [], path: candidate, via: 'npm', pkgVersion: version };
         }
         return { command: candidate, prefixArgs: [], path: candidate, via: 'cmd' };
       }
@@ -114,15 +135,15 @@ export function resolveExecutable(def) {
     }
   }
 
-  // 2. npm 包入口（最稳，Windows 也适用）。
-  const entry = npmEntry(def?.install?.npm, def?.command);
+  // 2. npm 包入口（最稳，Windows 也适用，并直接携带 package.json 版本号）。
+  const { entry, version } = npmInfo(def?.install?.npm, def?.command);
   if (entry) {
     const found = candidates.map((candidate) => whichAll(candidate)[0]).find(Boolean) || entry;
     // 有些包（例如 Claude Code 新版本）直接提供原生 exe，不能再交给 node。
     if (/\.(js|mjs|cjs)$/i.test(entry)) {
-      return { command: process.execPath, prefixArgs: [entry], path: found, via: 'npm' };
+      return { command: resolveNodeBinary(), prefixArgs: nodeWrapperArgs(entry), path: found, via: 'npm', pkgVersion: version };
     }
-    return { command: entry, prefixArgs: [], path: found, via: 'npm' };
+    return { command: entry, prefixArgs: [], path: found, via: 'npm', pkgVersion: version };
   }
 
   // 3. PATH 查找。
@@ -146,6 +167,10 @@ export function resolveExecutable(def) {
 
 export function commandVersion(resolved, args = ['--version'], timeout = 5000) {
   if (!resolved?.command) return { value: '', error: 'not found' };
+  // npm 全局包直接从 package.json 读版本号，零进程派生，彻底杜绝 Codex/Copilot 包装脚本闪黑窗
+  if (resolved.pkgVersion) {
+    return { value: resolved.pkgVersion, error: '' };
+  }
   try {
     const result = spawnSync(resolved.command, [...(resolved.prefixArgs || []), ...args], {
       encoding: 'utf8',

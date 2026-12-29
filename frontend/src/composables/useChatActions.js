@@ -26,9 +26,8 @@ export async function sendMessage(text, onSent) {
   if (chat.sending || (!content && !pending.length)) return;
   const reply = chat.replyTo;
   const sid = chat.sessionId;
-  const interrupt = chat.pending && sid === 'main';
-  if (interrupt && !await confirmDialog('停止当前回答并发送新消息？')) return;
-  const body = { sid, text: content, images: [], files: [], interrupt, autoApprove: chat.approvalMode === 'auto' };
+  // 真人助理异步模式：允许在助理忙碌时直接追加发送，不再弹窗强制打断
+  const body = { sid, text: content, images: [], files: [], interrupt: false, autoApprove: chat.approvalMode === 'auto' };
   if (reply?.id) body.replyTo = {
     messageId: reply.id, targetSessionId: reply.taskCard?.id || reply.sessionId || sid,
     title: reply.taskCard?.title || reply.title || '引用消息', quote: String(reply.text || reply.content || '').slice(0, 500),
@@ -96,10 +95,9 @@ export async function handleCommand(cmd) {
   if (cmd === 'stop') return stopChat();
   if (cmd === 'goal') { chat.showGoal = true; return; }
   if (cmd === 'model') {
-    const select = document.querySelector('.composer .model-select');
-    if (!select) return toast('请先到「模型与员工」配置模型', true);
-    select.focus();
-    try { select.showPicker?.(); } catch { /* 可用方向键选择 */ }
+    const trigger = document.querySelector('.composer-box .model-select .ui-select-trigger');
+    if (!trigger) return toast('请先到「模型与 Agent」配置模型', true);
+    trigger.click();
     return;
   }
   try {

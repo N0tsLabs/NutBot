@@ -53,6 +53,25 @@ jobs:
             release/latest-mac.yml
           if-no-files-found: error
 
+  linux:
+    name: Linux
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run dist:linux
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: |
+            release/*.AppImage
+            release/latest-linux.yml
+          if-no-files-found: error
+
   android:
     name: Android
     runs-on: ubuntu-latest
@@ -119,7 +138,7 @@ jobs:
   release:
     name: GitHub Release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [windows, macos, android, backend]
+    needs: [windows, macos, linux, android, backend]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4

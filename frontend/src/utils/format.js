@@ -2,28 +2,120 @@ const TOOL_LABELS = {
   read_file: '读取文件',
   write_file: '写入文件',
   edit_file: '编辑文件',
-  list_dir: '列出目录',
+  copy_file: '复制文件',
+  list_dir: '查看目录',
+  glob: '查找文件',
   search_files: '搜索文件',
-  grep: '搜索文本',
+  grep: '搜索内容',
+  run: '执行命令',
   shell: '执行命令',
-  run_command: '运行命令',
+  run_command: '执行命令',
   opencode: 'OpenCode 执行',
+  browser: '操作浏览器',
   browser_open: '打开网页',
   browser_click: '点击元素',
   browser_type: '输入内容',
   browser_screenshot: '网页截图',
   builtin_browser: '内置浏览器',
+  phone_status: '检查手机',
+  phone_tree: '读取手机界面',
   phone_tap: '手机点击',
   phone_swipe: '手机滑动',
   phone_type: '手机输入',
+  phone_key: '手机按键',
+  phone_open_app: '打开手机应用',
   phone_screenshot: '手机截屏',
+  screenshot_computer: '截取电脑屏幕',
+  send_photo: '发送图片',
   memory_save: '写入记忆',
+  memory_write: '写入记忆',
   memory_search: '检索记忆',
+  memory_undo: '撤销记忆',
   web_search: '网络搜索',
-  web_fetch: '抓取网页',
+  web_fetch: '联网查询',
+  spawn_task: '派发任务',
   spawn_subagent: '派发子任务',
+  list_tasks: '查看任务列表',
+  read_task: '查看任务进度',
+  wait_tasks: '等待任务完成',
+  message_task: '向任务发消息',
+  cancel_task: '取消任务',
+  review_task: '验收任务',
+  reject_task: '打回任务',
+  finish_task: '提交任务验收',
+  report_progress: '上报进展',
+  list_team: '查看团队员工',
+  manage_team: '管理员工',
+  manage_project: '管理项目',
+  manage_schedule: '管理定时任务',
+  manage_skills: '管理技能',
+  manage_mcp: '管理扩展服务',
+  manage_flow: '管理流程',
+  list_devices: '查看在线设备',
+  update_persona: '更新助理设定',
+  todo_write: '更新执行计划',
   schedule_task: '创建定时任务',
 };
+
+function shortPath(p) {
+  const s = String(p || '').replace(/\\/g, '/').replace(/\/+$/, '');
+  if (!s) return '';
+  const parts = s.split('/').filter(Boolean);
+  return parts.length > 3 ? `…/${parts.slice(-2).join('/')}` : s;
+}
+
+export function toolHumanSummary(name, args = {}) {
+  if (!args || typeof args !== 'object') return '';
+  if (name === 'web_fetch' && args.url) {
+    try {
+      const u = new URL(String(args.url));
+      const p = u.pathname && u.pathname !== '/' ? u.pathname.slice(0, 28) : '';
+      return `${u.hostname}${p}`;
+    } catch {
+      return String(args.url).slice(0, 48);
+    }
+  }
+  if (['list_dir', 'read_file', 'write_file', 'edit_file', 'copy_file'].includes(name) && args.path) {
+    const p = shortPath(args.path);
+    return args.dest ? `${p} → ${shortPath(args.dest)}` : p;
+  }
+  if (name === 'run' || name === 'shell' || name === 'run_command') {
+    let cmd = String(args.command || '').trim();
+    // 去掉开头常见的 cd ...; 前缀，直接突出核心命令
+    cmd = cmd.replace(/^cd\s+[^;&]+(?:&&|;)\s*/i, '');
+    if (/^Get-ChildItem/i.test(cmd)) return '列出目录文件';
+    if (/^Start-Sleep/i.test(cmd)) {
+      const sec = cmd.match(/Seconds\s+(\d+)/i)?.[1];
+      return sec ? `等待 ${sec} 秒并检查结果` : '等待后台执行';
+    }
+    if (/^Get-Process/i.test(cmd)) return '检查/清理后台进程';
+    return cmd.length > 52 ? `${cmd.slice(0, 52)}…` : cmd;
+  }
+  if (name === 'spawn_task') {
+    const title = String(args.title || args.objective || '').slice(0, 32);
+    const w = args.worker || args.engine;
+    return w ? `${title} · ${w}` : title;
+  }
+  if (name === 'wait_tasks') {
+    const n = Array.isArray(args.ids) ? args.ids.length : 1;
+    return `等待 ${n} 个后台任务`;
+  }
+  if (name === 'read_task' || name === 'cancel_task' || name === 'review_task') {
+    const target = String(args.id || '').slice(0, 24);
+    if (name === 'review_task' && args.decision) {
+      return `${args.decision === 'accept' ? '通过' : '打回'} ${target}`.trim();
+    }
+    return target;
+  }
+  if (args.title) return String(args.title).slice(0, 44);
+  if (args.query) return String(args.query).slice(0, 44);
+  if (args.pattern) return String(args.pattern).slice(0, 44);
+  if (args.path) return shortPath(args.path);
+  if (args.url) return String(args.url).slice(0, 48);
+  if (args.action) return String(args.action);
+  if (args.text) return String(args.text).slice(0, 44);
+  return '';
+}
 
 export function toolLabel(name) {
   if (!name) return '工具调用';

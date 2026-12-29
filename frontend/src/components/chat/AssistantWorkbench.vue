@@ -1,10 +1,10 @@
 <template>
-  <aside class="workbench" :style="{ width: `${width}px` }">
+  <aside class="workbench" :class="{ embedded }" :style="embedded ? null : { width: `${width}px` }">
     <!-- 左侧拖拽分隔条 -->
-    <div class="wb-resizer" title="拖拽调整宽度" @mousedown="startResize" />
+    <div v-if="!embedded" class="wb-resizer" title="拖拽调整宽度" @mousedown="startResize" />
 
     <!-- 顶栏 Tab + 关闭按钮 -->
-    <header class="wb-header">
+    <header v-if="!embedded" class="wb-header">
       <div class="wb-tabs">
         <button
           type="button"
@@ -86,9 +86,9 @@
             <div v-else class="code-scroll">
               <table class="code-table mono">
                 <tbody>
-                  <tr v-for="(line, idx) in codeLines" :key="idx">
+                  <tr v-for="(lineHtml, idx) in highlightedLines" :key="idx">
                     <td class="line-no">{{ idx + 1 }}</td>
-                    <td class="line-code">{{ line || ' ' }}</td>
+                    <td class="line-code" v-html="lineHtml" />
                   </tr>
                 </tbody>
               </table>
@@ -103,10 +103,56 @@
 
     <!-- Tab 2：内置浏览器 -->
     <div v-show="activeTab === 'browser'" class="wb-browser-pane">
-      <div class="bb-toolbar">
-        <button class="btn ghost sm" type="button" title="后退" @click="browserAction('back')">‹</button>
-        <button class="btn ghost sm" type="button" title="前进" @click="browserAction('forward')">›</button>
-        <button class="btn ghost sm" type="button" title="刷新" @click="browserAction('reload')">⟳</button>
+      <!-- AI 观察 / 接管控制条 -->
+      <div v-if="isDesktop" class="bb-control-bar" :class="controlMode">
+        <div class="bb-ctrl-left">
+          <span class="bb-ctrl-dot" :class="[controlMode, { busy: Boolean(aiActionLabel) }]" />
+          <span class="bb-ctrl-text">
+            <template v-if="controlMode === 'takeover'">你已接管浏览器操作</template>
+            <template v-else-if="aiActionLabel">{{ aiActionLabel }}</template>
+            <template v-else>AI 演示模式（只读，悬停画面或点右侧可接管）</template>
+          </span>
+        </div>
+        <button
+          v-if="controlMode === 'observe'"
+          class="btn sm bb-takeover-btn"
+          type="button"
+          @click="setControlMode('takeover')"
+        >
+          接管操作
+        </button>
+        <button
+          v-else
+          class="btn ghost sm bb-release-btn"
+          type="button"
+          @click="setControlMode('observe')"
+        >
+          交还 AI
+        </button>
+      </div>
+
+      <div class="bb-toolbar" :class="{ locked: controlMode === 'observe' }">
+        <button
+          class="btn ghost sm"
+          type="button"
+          :disabled="controlMode === 'observe'"
+          title="后退"
+          @click="browserAction('back')"
+        >‹</button>
+        <button
+          class="btn ghost sm"
+          type="button"
+          :disabled="controlMode === 'observe'"
+          title="前进"
+          @click="browserAction('forward')"
+        >›</button>
+        <button
+          class="btn ghost sm"
+          type="button"
+          :disabled="controlMode === 'observe'"
+          title="刷新"
+          @click="browserAction('reload')"
+        >⟳</button>
         <button
           class="btn ghost sm"
           type="button"
@@ -119,8 +165,9 @@
         <input
           v-model="address"
           class="input bb-addr"
-          placeholder="输入网址，回车打开"
-          @keyup.enter="navigate"
+          :readonly="controlMode === 'observe'"
+          :placeholder="controlMode === 'observe' ? 'AI 只读展示中（点「接管操作」后可输入网址）' : '输入网址，回车打开'"
+          @keyup.enter="controlMode === 'takeover' && navigate()"
         />
       </div>
       <div ref="browserBodyRef" class="bb-viewport">
@@ -139,11 +186,13 @@ import { api } from '../../services/api.js';
 import { desktop, isDesktop } from '../../services/desktop.js';
 import { addFiles } from '../../composables/useChatActions.js';
 import { toast } from '../../composables/useToast.js';
+import { highlightLines } from '../../utils/highlight.js';
 
 const props = defineProps({
   visible: { type: Boolean, default: false },
   activeTab: { type: String, default: 'files' },
   width: { type: Number, default: 480 },
+  embedded: { type: Boolean, default: false },
 });
 
 const emit = defineEmits(['update:activeTab', 'update:width', 'close']);
@@ -225,9 +274,10 @@ async function openFile(path) {
   }
 }
 
-const codeLines = computed(() => {
+const highlightedLines = computed(() => {
   const content = fileData.value?.content ?? '';
-  return content.split(/\r?\n/);
+  if (!content) return [];
+  return highlightLines(content, selectedPath.value);
 });
 
 async function copyCode() {
@@ -244,8 +294,12 @@ async function copyCode() {
 /* ---------------- 内置浏览器 ---------------- */
 const address = ref('');
 const picking = ref(false);
+const controlMode = ref('observe'); // 'observe' | 'takeover'
+const aiActionLabel = ref('');
 const browserBodyRef = ref(null);
 let resizeObserver = null;
+let unsubBrowserEvents = null;
+let syncTimer = null;
 
 function syncBrowserBounds() {
   if (!isDesktop) return;
@@ -261,6 +315,23 @@ function syncBrowserBounds() {
     width: Math.max(200, Math.round(rect.width)),
     height: Math.max(150, Math.round(rect.height)),
   });
+}
+
+function scheduleSyncBounds() {
+  nextTick(() => syncBrowserBounds());
+  if (syncTimer) clearTimeout(syncTimer);
+  // 侧边栏有 220ms 滑出动画，动画结束后再校准一次保证像素级贴合
+  syncTimer = setTimeout(() => syncBrowserBounds(), 250);
+}
+
+async function setControlMode(mode) {
+  if (!isDesktop) return;
+  try {
+    const res = await desktop?.builtinBrowser?.setControlMode?.(mode);
+    controlMode.value = res?.controlMode || mode;
+  } catch (err) {
+    toast(err.message || '切换控制模式失败', true);
+  }
 }
 
 async function browserAction(name, args) {
@@ -325,7 +396,7 @@ function startResize(e) {
 }
 
 watch(
-  () => [props.visible, props.activeTab],
+  () => [props.visible, props.activeTab, props.width],
   ([vis, tab]) => {
     if (vis && tab === 'files' && !dirCache['']) {
       void loadDir('');
@@ -334,7 +405,7 @@ watch(
       void browserAction('pickcancel');
       picking.value = false;
     }
-    nextTick(() => syncBrowserBounds());
+    scheduleSyncBounds();
   },
   { immediate: true },
 );
@@ -345,11 +416,27 @@ onMounted(() => {
     resizeObserver = new ResizeObserver(() => syncBrowserBounds());
     resizeObserver.observe(browserBodyRef.value);
   }
+  if (isDesktop && desktop?.builtinBrowser) {
+    void desktop.builtinBrowser.status?.().then((st) => {
+      if (st?.url) address.value = st.url;
+      if (st?.controlMode) controlMode.value = st.controlMode;
+    }).catch(() => {});
+    unsubBrowserEvents = desktop.builtinBrowser.onEvent?.((ev) => {
+      if (!ev) return;
+      if (ev.url) address.value = ev.url;
+      if (ev.type === 'mode' && ev.mode) controlMode.value = ev.mode;
+      if (ev.type === 'open' && ev.controlMode) controlMode.value = ev.controlMode;
+      if (ev.type === 'ai-action') aiActionLabel.value = ev.label || '';
+    });
+  }
+  scheduleSyncBounds();
 });
 
 onUnmounted(() => {
+  if (syncTimer) clearTimeout(syncTimer);
   window.removeEventListener('resize', syncBrowserBounds);
   resizeObserver?.disconnect();
+  if (typeof unsubBrowserEvents === 'function') unsubBrowserEvents();
   if (isDesktop) void desktop.builtinBrowser?.hide();
 });
 </script>
@@ -365,6 +452,14 @@ onUnmounted(() => {
   background: var(--bg-surface);
   min-width: 320px;
   max-width: 780px;
+}
+.workbench.embedded {
+  flex: 1;
+  width: 100%;
+  min-width: 0;
+  max-width: none;
+  min-height: 0;
+  border-left: none;
 }
 .wb-resizer {
   position: absolute;
@@ -439,14 +534,17 @@ onUnmounted(() => {
   flex: 1;
   min-height: 0;
   display: flex;
-  flex-direction: column;
+  flex-direction: row;
+  overflow: hidden;
 }
 .wb-tree-list {
-  flex: 0 0 38%;
-  min-height: 140px;
+  width: 210px;
+  flex: none;
   overflow-y: auto;
+  overflow-x: hidden;
   padding: 6px 4px;
-  border-bottom: 1px solid var(--border-soft);
+  border-right: 1px solid var(--border-soft);
+  background: var(--bg-sidebar);
 }
 .tree-row {
   width: 100%;
@@ -558,6 +656,69 @@ onUnmounted(() => {
   display: flex;
   flex-direction: column;
 }
+.bb-control-bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border-soft);
+  background: var(--bg-elevated);
+  font-size: 12px;
+}
+.bb-control-bar.takeover {
+  background: rgba(34, 197, 94, 0.08);
+}
+.bb-ctrl-left {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+.bb-ctrl-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex: none;
+  background: var(--accent, #3b82f6);
+}
+.bb-ctrl-dot.takeover {
+  background: var(--success, #22c55e);
+}
+.bb-ctrl-dot.busy {
+  box-shadow: 0 0 8px var(--accent, #3b82f6);
+  animation: bb-pulse 1.2s ease-in-out infinite;
+}
+@keyframes bb-pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.45; transform: scale(0.82); }
+}
+.bb-ctrl-text {
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.bb-takeover-btn {
+  flex: none;
+  height: 24px;
+  padding: 0 10px;
+  font-size: 11.5px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  border: 1px solid var(--accent-soft);
+}
+.bb-takeover-btn:hover {
+  background: var(--accent);
+  color: #fff;
+}
+.bb-release-btn {
+  flex: none;
+  height: 24px;
+  padding: 0 10px;
+  font-size: 11.5px;
+}
 .bb-toolbar {
   flex: none;
   display: flex;
@@ -565,6 +726,10 @@ onUnmounted(() => {
   gap: 4px;
   padding: 8px 10px;
   border-bottom: 1px solid var(--border-soft);
+}
+.bb-toolbar.locked .bb-addr {
+  opacity: 0.72;
+  cursor: default;
 }
 .bb-addr {
   flex: 1;

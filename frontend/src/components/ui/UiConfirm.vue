@@ -6,8 +6,8 @@
         class="ui-confirm-backdrop"
         role="dialog"
         aria-modal="true"
+        :aria-label="confirmState.title"
         @click.self="resolveConfirm(false)"
-        @keydown.esc="resolveConfirm(false)"
       >
         <div class="ui-confirm-card">
           <div class="ui-confirm-head">
@@ -17,17 +17,34 @@
           </div>
           <p class="ui-confirm-msg">{{ confirmState.message }}</p>
           <div class="ui-confirm-foot">
-            <button class="btn ghost sm" type="button" @click="resolveConfirm(false)">
-              {{ confirmState.cancelText }}
-            </button>
-            <button
-              class="btn sm"
-              :class="confirmState.danger ? 'danger' : 'primary'"
-              type="button"
-              @click="resolveConfirm(true)"
-            >
-              {{ confirmState.confirmText }}
-            </button>
+            <span class="ui-confirm-hint">← → 选择 · Enter 确认 · Esc 取消</span>
+            <div class="ui-confirm-actions">
+              <button
+                ref="cancelBtn"
+                class="btn ghost sm"
+                :class="{ 'kbd-selected': selected === 'cancel' }"
+                type="button"
+                @mouseenter="selected = 'cancel'"
+                @focus="selected = 'cancel'"
+                @click="resolveConfirm(false)"
+              >
+                {{ confirmState.cancelText }}
+              </button>
+              <button
+                ref="confirmBtn"
+                class="btn sm"
+                :class="[
+                  confirmState.danger ? 'danger' : 'primary',
+                  { 'kbd-selected': selected === 'confirm' },
+                ]"
+                type="button"
+                @mouseenter="selected = 'confirm'"
+                @focus="selected = 'confirm'"
+                @click="resolveConfirm(true)"
+              >
+                {{ confirmState.confirmText }}
+              </button>
+            </div>
           </div>
         </div>
       </div>
@@ -36,8 +53,79 @@
 </template>
 
 <script setup>
+import { ref, watch, nextTick, onUnmounted } from 'vue';
 import { AlertTriangle, HelpCircle } from 'lucide-vue-next';
 import { confirmState, resolveConfirm } from '../../composables/useConfirm.js';
+
+const cancelBtn = ref(null);
+const confirmBtn = ref(null);
+const selected = ref('confirm');
+let prevFocused = null;
+
+function focusSelected() {
+  const el = selected.value === 'cancel' ? cancelBtn.value : confirmBtn.value;
+  el?.focus?.();
+}
+
+function onKeydown(e) {
+  if (!confirmState.open) return;
+  if (e.key === 'Escape') {
+    e.preventDefault();
+    e.stopPropagation();
+    resolveConfirm(false);
+    return;
+  }
+  if (e.key === 'ArrowLeft') {
+    e.preventDefault();
+    e.stopPropagation();
+    selected.value = 'cancel';
+    focusSelected();
+    return;
+  }
+  if (e.key === 'ArrowRight') {
+    e.preventDefault();
+    e.stopPropagation();
+    selected.value = 'confirm';
+    focusSelected();
+    return;
+  }
+  if (e.key === 'Tab') {
+    e.preventDefault();
+    e.stopPropagation();
+    selected.value = selected.value === 'cancel' ? 'confirm' : 'cancel';
+    focusSelected();
+    return;
+  }
+  if (e.key === 'Enter' || e.key === ' ') {
+    e.preventDefault();
+    e.stopPropagation();
+    resolveConfirm(selected.value === 'confirm');
+  }
+}
+
+watch(
+  () => confirmState.open,
+  async (open) => {
+    if (open) {
+      prevFocused = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      selected.value = confirmState.defaultAction || (confirmState.danger ? 'cancel' : 'confirm');
+      window.addEventListener('keydown', onKeydown, true);
+      await nextTick();
+      focusSelected();
+    } else {
+      window.removeEventListener('keydown', onKeydown, true);
+      if (prevFocused && typeof prevFocused.focus === 'function') {
+        prevFocused.focus();
+      }
+      prevFocused = null;
+    }
+  },
+  { immediate: true },
+);
+
+onUnmounted(() => {
+  window.removeEventListener('keydown', onKeydown, true);
+});
 </script>
 
 <style scoped>
@@ -53,7 +141,7 @@ import { confirmState, resolveConfirm } from '../../composables/useConfirm.js';
 }
 .ui-confirm-card {
   width: 100%;
-  max-width: 400px;
+  max-width: 420px;
   background: var(--bg-elevated);
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
@@ -86,9 +174,37 @@ import { confirmState, resolveConfirm } from '../../composables/useConfirm.js';
 }
 .ui-confirm-foot {
   display: flex;
-  justify-content: flex-end;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 6px;
+}
+.ui-confirm-hint {
+  font-size: 11px;
+  color: var(--text-muted);
+  user-select: none;
+  white-space: nowrap;
+}
+.ui-confirm-actions {
+  display: flex;
+  align-items: center;
   gap: 8px;
-  margin-top: 4px;
+  flex: none;
+}
+.ui-confirm-actions .btn {
+  outline: none;
+  transition: box-shadow 0.14s ease, background 0.14s ease, border-color 0.14s ease;
+}
+.ui-confirm-actions .btn.ghost.kbd-selected {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+  box-shadow: 0 0 0 2px var(--bg-elevated), 0 0 0 3.5px var(--border-strong);
+}
+.ui-confirm-actions .btn.primary.kbd-selected {
+  box-shadow: 0 0 0 2px var(--bg-elevated), 0 0 0 3.5px var(--accent);
+}
+.ui-confirm-actions .btn.danger.kbd-selected {
+  box-shadow: 0 0 0 2px var(--bg-elevated), 0 0 0 3.5px var(--danger);
 }
 .confirm-fade-enter-active,
 .confirm-fade-leave-active {

@@ -44,24 +44,14 @@
       </div>
     </div>
 
-    <!-- 状态标签 + 实时识别字幕 -->
+    <!-- 唯一极简状态指示（无冗余英文和重复字幕） -->
     <div class="orb-readout">
       <Transition name="fade-up" mode="out-in">
-        <div :key="phaseLabel" class="orb-phase-pill mono">
+        <div :key="phaseLabel" class="orb-phase-pill">
           <span class="phase-dot" />
           <span>{{ phaseLabel }}</span>
         </div>
       </Transition>
-
-      <div class="orb-speech-slot">
-        <Transition name="fade-up" mode="out-in">
-          <div v-if="liveSpeechText" key="live" class="live-speech">
-            <span>“{{ liveSpeechText }}”</span>
-            <span v-if="phase === 'listening'" class="speech-caret" aria-hidden="true" />
-          </div>
-          <div v-else key="hint" class="orb-sub">{{ hintText }}</div>
-        </Transition>
-      </div>
     </div>
   </div>
 </template>
@@ -86,14 +76,14 @@ const canvasRef = ref(null);
 let rafId = 0;
 
 const PHASE_META = computed(() => ({
-  off: { label: '语音已关闭', hint: '点击开启语音对话，开启后仅在中控台接收语音' },
-  paused: { label: '语音已暂停', hint: '回到中控台窗口后即可唤醒' },
-  idle: { label: 'STANDBY · 待命', hint: `唤醒词「${props.wakeWord}」· 可连着说需求，也可按住空格说话` },
-  loading: { label: 'BOOTING · 启动中', hint: '语音引擎加载中…' },
-  listening: { label: 'LISTENING · 聆听中', hint: '请说话，正在实时拾音识别…' },
-  thinking: { label: 'REASONING · 思考中', hint: '正在推演与调用工具…' },
-  speaking: { label: 'SPEAKING · 回应中', hint: '正在语音播报（按空格可打断）' },
-  error: { label: 'OFFLINE · 语音未就绪', hint: '检查麦克风权限或语音设置' },
+  off: { label: '语音未开启', hint: '点击开启语音对话' },
+  paused: { label: '已暂停监听', hint: '回到中控台窗口后即可唤醒' },
+  idle: { label: `待命中 · 喊「${props.wakeWord}」唤醒`, hint: `喊「${props.wakeWord}」或按住空格说话` },
+  loading: { label: '启动中…', hint: '正在加载语音引擎' },
+  listening: { label: '正在听你说…', hint: '请直接说话' },
+  thinking: { label: '正在处理…', hint: '正在理解并处理你的指令' },
+  speaking: { label: '正在回复', hint: '开口说话或按空格可随时打断' },
+  error: { label: '语音未就绪', hint: '请检查麦克风权限或语音设置' },
 }));
 
 const phaseLabel = computed(() => PHASE_META.value[props.phase]?.label || PHASE_META.value.idle.label);
