@@ -22,7 +22,7 @@ import { N0tsError } from './errors.js';
 import { randomId, randomToken } from './ids.js';
 import { generateDeviceKeys } from './e2e.js';
 
-export const VERSION = '0.0.2';
+export const VERSION = '0.0.1';
 export const DEFAULT_PORT = 17890;
 export const HARNESS_FILE_VERSION = 2;
 

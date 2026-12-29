@@ -1,14 +1,12 @@
 <div align="center">
 
-<img src="docs/brand/logo-512.png" width="96" height="96" alt="NutBot logo" />
+<img src="docs/brand/logo-512.png" width="88" height="88" alt="NutBot logo" />
 
 <h1>NutBot / 坚果助手</h1>
 
-<p><strong>真正记得你，也能替你动手的个人助理。</strong></p>
+<p><strong>一个真正记得你、能统筹本机所有 AI Agent 替你干活的跨设备个人助理。</strong></p>
 
-<p>当前版本：<code>0.0.2</code></p>
-
-<p>记忆永久保留，在所有设备同步；Windows、macOS、Android 都能执行。</p>
+<p>版本：<code>0.0.1</code> · Windows · macOS · Linux · Android 同源一体</p>
 
 <p>
   <a href="https://github.com/N0tsLabs/NutBot/actions/workflows/ci.yml"><img src="https://github.com/N0tsLabs/NutBot/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
@@ -16,139 +14,82 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License: MIT"></a>
 </p>
 
-<p><a href="https://github.com/N0tsLabs/NutBot/releases/latest">下载</a> · <a href="docs/">文档</a> · <a href="docs/security.md">安全</a></p>
+<p><a href="#下载">下载</a> · <a href="#核心特色">核心特色</a> · <a href="#快速开始">快速开始</a> · <a href="docs/">文档</a> · <a href="docs/security.md">安全</a></p>
 
 </div>
 
-## 它和普通聊天助手有什么不同
+---
 
-### 1. 记忆不是聊天记录
+![工作台主界面](docs/assets/readme/workspace-chat.png)
 
-你说过的偏好、工作、城市、习惯，会进入长期记忆并永久保留。不是聊天记录，也不是会话摘要。
+## 核心特色
 
-不随会话结束消失，不按设备分开；主机、笔记本、手机看到的是同一份记忆。
+### 1. 主助理统筹 + 调度本机 29 款外部 Agent Harness
+你只需要对主助理交代目标：
+- **简单任务**：直接由内置执行器快速完成（查资料、整理文件、定时提醒、操作浏览器）。
+- **复杂项目**：建立项目上下文，自动或按 `@指定` 调度你电脑上已安装的 **Claude Code、Codex、DeepSeek Harness、Gemini CLI、Kimi Code、Qwen Code、CodeBuddy / WorkBuddy、OpenCode、GitHub Copilot CLI** 等 29 款国内外 CLI 工具执行，实时回传过程、工具调用与 Git Diff，并在同一界面多标签页接管对话。
+- **开箱体检**：自动检测本机已安装与登录状态，支持一键安装、登录引导、单引擎/批量连通性实测与故障修复。
 
-![记忆在所有设备同步](docs/assets/readme/memory-sync.png)
+![模型与外部 Harness 管理](docs/assets/readme/engines-harness.png)
 
-### 2. 能操作任意设备
+### 2. 三层长期记忆 + 自动维护「关于你」画像
+- 记忆不是聊天记录，而是跨设备 OpLog 同步的长期档案：内置 **称呼、性别、工作、城市、习惯、偏好、作息、兴趣、爱好、目标、重要的人** 11 项标准化画像，随对话自动更新。
+- 对话时按关键词与预算上限按需召回，既能长期记住你，又不浪费上下文 Token；支持今日记忆一键撤销与情景记忆沉淀。
 
-不是只给建议。助理可以在目标设备上直接动手：
+![记忆管理与个人画像](docs/assets/readme/memory-profile.png)
 
-- **电脑**：读写文件、跑命令、跑测试、操作浏览器；
-- **Android**：读屏、点击、输入、滑动、截图；不是投屏，是在手机上本地执行，每一步都可以审批；
-- 每台设备都能执行，服务器只负责协调。
+### 3. 可视化浏览器自动化 + 随时接管
+- **内置浏览器侧边栏**：AI 操作网页时自动从右侧平滑滑出，内置 **AI 虚拟光标、元素高亮、点击波纹、逐字输入与页面扫描光效**；默认只读防误触，鼠标悬停画面即可一键 **「接管操作」** 或交还 AI。
+- **真实浏览器模式**：原生集成 **OpenCode Browse**（MCP + 浏览器扩展），直接复用日常浏览器登录态。
 
-![电脑和 Android 都是执行端](docs/assets/readme/device-control.svg)
+### 4. 专属助理人设 + 语音中控台
+- 独立的 **「我的助理」** 页面：自定义助理名称、称呼、亲和度（实时预览内置提示词并联动说话风格）、行为规矩。
+- **语音中控台**：支持自定义唤醒词、多级环境降噪、实时音频频谱、流式边说边播、随时语音打断与口令退出监听。
+
+![我的助理与人设配置](docs/assets/readme/assistant-persona.png)
+
+### 5. 跨设备互联与 IM 渠道
+- **全端同源**：Windows、macOS、Linux、Android 共用同一套前端与内核，手机端自适应抽屉与单列排版；电脑与手机皆可作为执行端。
+- **消息渠道**：支持 **QQ、飞书（扫码一键接入）、企业微信、Telegram、Webhook**，以及定时任务、SKILL.md 技能与 MCP 扩展。
+
+---
 
 ## 下载
 
-从 [Releases](https://github.com/N0tsLabs/NutBot/releases/latest) 下载：
+从 [Releases](https://github.com/N0tsLabs/NutBot/releases/latest) 获取对应平台安装包：
 
-| 平台 | 文件 |
-|---|---|
-| Windows | `NutBot-Portable-*.exe` |
-| macOS Intel | `NutBot-*-mac-x64.dmg` |
-| macOS Apple Silicon | `NutBot-*-mac-arm64.dmg` |
-| Android | `NutBot-Android-*.apk` |
-
-Windows 是便携版，不需要安装；数据在 exe 同目录。macOS 首次打开请右键 → 打开。Android 使用已签名 release APK，可直接安装。
-
-> 版本号由维护者决定，以 Release 页面为准。
+| 平台 | 文件 | 说明 |
+| :--- | :--- | :--- |
+| **Windows** | `NutBot-Portable-*.exe` / `NutBot-Setup-*.exe` | 便携版免安装，数据随 exe 目录走 |
+| **macOS** | `NutBot-*-mac-arm64.dmg` / `x64.dmg` | 首次打开请右键 → 打开 |
+| **Linux** | `NutBot-*-linux-*.AppImage` | 赋予执行权限后直接运行 |
+| **Android** | `NutBot-Android-*.apk` | 已签名 APK，可直接安装 |
 
 ## 快速开始
 
-1. 启动 NutBot。
-2. 选择运行方式：
+1. 启动软件，选择运行模式：**仅本机使用** / **创建主机（多设备同步）** / **加入已有主机**。
+2. 在 **「引擎」** 页面配置任意兼容 OpenAI / Anthropic / DeepSeek / Ollama 的模型服务商，或直接启用本机已安装的外部 Agent CLI。
+3. 回到 **「对话」** 开始向你的助理下达任务。
 
-| 方式 | 含义 |
-|---|---|
-| **仅本机使用** | 数据只在这台电脑，不需要配置其他设备 |
-| **创建主机** | 这台电脑保存数据；设置加入密码后，其他设备可加入 |
-| **加入另一台设备** | 连接已有的主机，共用同一份人格、记忆和会话 |
+## 从源码运行与打包
 
-3. 配置模型（可以先用本机 Ollama / LM Studio，也可以稍后再配）。
-4. 开始对话。
-
-「仅本机使用」不需要加入密码；之后想加设备，到「连接」页设置密码，其他设备输入地址 + 密码即可加入。没设置密码时其他设备不能加入。连接页也能看到本机地址和已经接入的电脑和手机：
-
-![连接页](docs/assets/readme/devices.png)
-
-## 其他能力
-
-- **多设备任务**：把任务派给任意设备，并行执行，再统一验收。
-- **固定员工**：给不同岗位绑定不同模型、提示词和工具；一个员工可以同时做多个任务，模型被限流时自动排队。
-- **子 Agent**：每个任务会话可以自己拆出临时子 Agent 并行做事，只把摘要回给父会话，不占办公室工位。
-- **自动化**：定时任务、事件触发、技能、MCP 配置。
-- **简报与复盘**：每天 08:30 早晨简报、21:00 每日复盘、周日 18:00 每周复盘；只在固定时间或事件发生时找你，不随机闲聊。
-- **审批收件箱**：电脑、浏览器、手机看到同一个审批队列；手机通知可以直接允许或拒绝。
-- **文件时光机**：写入/编辑文件前保存快照，可查看 diff 并恢复。
-- **权限中心**：按设备和能力查看读写文件、命令、浏览器、手机操作分别需要什么授权。
-- **内置员工**：通用、开发、设计、杂务；杂务默认优先挑便宜模型。
-- **决策圆桌**：遇到高风险、信息不足或方案冲突的决策，让 2-3 个模型独立判断、互相质疑，再由裁判收敛；参与模型在「模型 → 决策圆桌」里选。结果卡片会按席位列出各自结论、理由、风险和置信度，再给裁判汇总；确实需要你拍板时，卡片和输入框上方都会出现「需要你决定」，可以直接按推荐执行，也可以告诉助理“这类以后你定 / 先问我”。
-- **技能规范**：兼容 SKILL.md / Agent Skills，可导入导出。
-- **消息渠道**：QQ、飞书、企业微信、Telegram。
-- **浏览器自动化**：`real` 模式通过 OpenCode Browse 扩展操作已登录的真实浏览器；`builtin` 模式用桌面内置浏览器，并在小窗里实时显示 AI 的操作过程。没有添加浏览器插件时，到 <https://opencode.ai/product/browse> 添加。
-- **设计模式**：内置浏览器里点「⌖」再点页面元素，会把 HTML、关键 CSS、尺寸和元素截图直接附加到对话输入框，适合让设计师/前端员工按真实组件改样式。
-- **可选 OpenCode**：检测到就用，没装或关掉就回退到内置执行器。
-- **本地优先**：不需要云端账号；模型 Key 和记忆都在自己的机器上。
-
-## 数据在哪
-
-桌面版的数据跟着软件目录走：
-
-| 平台 | 数据位置 |
-|---|---|
-| Windows 便携版 | exe 同目录 |
-| macOS | `.app` 同目录 |
-| Linux AppImage | AppImage 文件同目录 |
-| Android | 系统应用私有目录 |
-
-```text
-harness.json     身份、密钥、UI token
-data/            记忆、会话、任务、审计、附件
-logs/            运行日志
-electron/        Chromium 缓存、localStorage
-```
-
-整个目录就是备份，换电脑时复制整个目录即可。
-
-> 旧安装版如果曾把数据放在 `%APPDATA%\N0tsBot`，首次启动新版会自动迁移。
-> macOS 放在 `/Applications` 这种只读目录时会回退到 `~/Library/Application Support/N0tsBot`；想完全便携，把 `.app` 放到可写目录。
-
-## 从源码运行 / 打包
+需要 Node.js 20.11+：
 
 ```bash
 npm ci
-npm start        # 开发运行
+npm run dev                  # 开发运行桌面端
 
-npm run dist:win              # Windows 便携版
-npm run dist:mac              # macOS Intel + Apple Silicon（需要 Mac）
-npm run dist:android          # Android debug APK
-npm run dist:android:release  # Android release APK（需要 keystore）
+npm run dist:win             # 打包 Windows
+npm run dist:mac             # 打包 macOS
+npm run dist:linux           # 打包 Linux AppImage
+npm run dist:android         # 打包 Android APK
 ```
 
-需要 Node.js 20.11+。完整打包和签名见 [docs/build.md](docs/build.md)。
+## 文档与安全
 
-## 文档
-
-| 文档 | 内容 |
-|---|---|
-| [docs/build.md](docs/build.md) | Windows / macOS / Android 打包与签名 |
-| [docs/server.md](docs/server.md) | 主机部署、HTTPS、PM2/systemd、限流 |
-| [docs/security.md](docs/security.md) | 安全模型、威胁与边界 |
-| [docs/architecture.md](docs/architecture.md) | Harness、同步、任务路由 |
-| [docs/assistant.md](docs/assistant.md) | 人格、记忆、语音、模型 |
-| [docs/mobile.md](docs/mobile.md) | Android 端与手机控制 |
-| [docs/im.md](docs/im.md) | QQ / 飞书 / 企业微信 / Telegram 渠道 |
-
-## 安全
-
-- 任务在自身工作区内可以自动执行；跨工作区写文件、跨设备操作、手机操作和配置变更默认需要审批；`full` 模式只建议在隔离环境使用。
-- 内置浏览器使用独立 profile，默认不带真实登录态；只有 `real` 模式会使用你日常浏览器的登录态。
-- 主机加入密码、共享密钥轮换、设备名册；公网部署请使用 HTTPS 或 Tailscale。
-- Android 端只允许本机 `127.0.0.1` 使用 HTTP；连接其它电脑/服务器必须使用 HTTPS（网络配置和 Node 侧会双重校验）。
-- `harness.json` 和备份等同于密码，不要提交到 Git、不要发到聊天里。
-- 发现陌生设备立即移除并轮换密钥。
+- 本地优先，所有记忆、密钥与配置均保存在本机目录（`harness.json` 与 `data/`），无需云端账号。
+- 高风险操作（跨目录写文件、命令执行、浏览器操作、跨设备操作）默认需确认审批，支持单次放行或本对话放行。
+- 详细文档：[打包与签名](docs/build.md) · [服务端部署](docs/server.md) · [安全模型](docs/security.md) · [系统架构](docs/architecture.md) · [Android 端](docs/mobile.md) · [IM 渠道](docs/im.md)
 
 ## License
 

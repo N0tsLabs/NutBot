@@ -6,8 +6,8 @@
  * 通过 --require 注入此脚本，为所有子进程派生默认补齐 windowsHide: true。
  */
 if (process.platform === 'win32') {
-  const cp = require('node:child_process');
-  const wrap = (fn) => function patchedSpawn(command, args, options) {
+  const cp = /** @type {any} */ (require('node:child_process'));
+  const wrap = (fn) => Object.assign(function patchedSpawn(command, args, options) {
     if (Array.isArray(args)) {
       const opts = options && typeof options === 'object' ? { windowsHide: true, ...options } : { windowsHide: true };
       return fn.call(this, command, args, opts);
@@ -16,7 +16,7 @@ if (process.platform === 'win32') {
       return fn.call(this, command, { windowsHide: true, ...args });
     }
     return fn.call(this, command, [], { windowsHide: true });
-  };
+  }, fn);
   cp.spawn = wrap(cp.spawn);
   cp.spawnSync = wrap(cp.spawnSync);
   cp.execFile = wrap(cp.execFile);

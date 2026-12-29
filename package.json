@@ -1,6 +1,6 @@
 {
   "name": "n0tsbot",
-  "version": "0.0.2",
+  "version": "0.0.1",
   "description": "坚果助手 N0tsBot — 装在每台电脑上的个人助理：配对之后共享同一个 Harness，人格、配置、记忆自动同步。",
   "type": "module",
   "bin": {
